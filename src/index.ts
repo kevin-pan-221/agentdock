@@ -14,14 +14,19 @@ import { CodexAppServer, CodexRunner } from "./agents/codex.js";
 import { loadConfig } from "./config.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
 import { Prompts } from "./discord/prompts.js";
+import { pickGuild, resolveOwner } from "./discord/identity.js";
 import { ensureSetup, type GuildSetup } from "./discord/setup.js";
 import { Store } from "./store.js";
 import { TaskError, TaskManager } from "./tasks.js";
 
 const config = loadConfig();
 const store = new Store(join(config.DATA_DIR, "state.sqlite"));
-const canUse = (userId: string) => userId === config.OWNER_DISCORD_ID || store.hasAccess(userId);
-const prompts = new Prompts((userId) => userId === config.OWNER_DISCORD_ID, canUse);
+// Both are settled once the bot connects; until then nothing is handled.
+let ownerId = "";
+let guild: Guild | undefined;
+const isOwner = (userId: string) => ownerId !== "" && userId === ownerId;
+const canUse = (userId: string) => isOwner(userId) || store.hasAccess(userId);
+const prompts = new Prompts(isOwner, canUse);
 const tasks = new TaskManager(
   store,
   {
@@ -37,7 +42,6 @@ const client = new Client({
   allowedMentions: { parse: [] },
 });
 
-let guild: Guild | undefined;
 let setupPromise: Promise<GuildSetup> | undefined;
 /** Runs setup once, and again after a failure or when /setup asks. */
 const setup = (force = false): Promise<GuildSetup> => {
@@ -53,16 +57,21 @@ const context: CommandContext = {
   store,
   tasks,
   alerts,
-  ownerId: config.OWNER_DISCORD_ID,
+  get ownerId() {
+    return ownerId;
+  },
   defaultAgent: config.DEFAULT_AGENT,
   canUse,
   setup: () => setup(true),
 };
 
 client.once(Events.ClientReady, async (ready) => {
-  guild = await ready.guilds.fetch(config.GUILD_ID).catch(() => undefined);
-  if (!guild) {
-    console.error(`The bot isn't in server ${config.GUILD_ID}. Invite it, then restart.`);
+  try {
+    ownerId = resolveOwner(config.OWNER_DISCORD_ID, await ready.application.fetch());
+    guild = await ready.guilds.fetch(pickGuild(config.GUILD_ID, await ready.guilds.fetch()));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    await shutdown(1);
     return;
   }
   await guild.commands.set(COMMANDS);
@@ -77,11 +86,11 @@ client.once(Events.ClientReady, async (ready) => {
     if (thread?.isThread())
       await thread.send("-# The bot restarted while this was running. Mention me to continue.").catch(() => {});
   }
-  console.log(`Ready as ${ready.user.tag} in ${guild.name}${tasksChannel ? `, tasks in #${tasksChannel.name}` : ""}.`);
+  console.log(`Ready as ${ready.user.tag} in ${guild.name} (owner: ${ownerId})${tasksChannel ? `, tasks in #${tasksChannel.name}` : ""}.`);
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
-  if (interaction.guildId !== config.GUILD_ID) return;
+  if (!guild || interaction.guildId !== guild.id) return;
   try {
     if (await prompts.handle(interaction)) return;
     if (interaction.isAutocomplete()) await handleAutocomplete(interaction, context);
@@ -92,7 +101,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 });
 
 client.on(Events.MessageCreate, async (message) => {
-  if (message.author.bot || message.guildId !== config.GUILD_ID || !client.user) return;
+  if (message.author.bot || !guild || message.guildId !== guild.id || !client.user) return;
   if (!message.mentions.users.has(client.user.id) || !message.channel.isThread()) return;
   const thread = message.channel;
   if (!canUse(message.author.id)) {
@@ -133,13 +142,13 @@ async function adoptPost(thread: AnyThreadChannel, message: Message, text: strin
 }
 
 let stopping = false;
-async function shutdown() {
+async function shutdown(code = 0) {
   if (stopping) return;
   stopping = true;
   await tasks.shutdown().catch(() => {});
   await client.destroy();
   store.close();
-  process.exit(0);
+  process.exit(code);
 }
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());

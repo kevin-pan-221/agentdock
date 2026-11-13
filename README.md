@@ -15,11 +15,11 @@ The bot runs on the machine that has the agents installed and signed in. Agent l
 
    ```sh
    npm ci
-   cp .env.example .env   # then fill in DISCORD_TOKEN, OWNER_DISCORD_ID and GUILD_ID
+   cp .env.example .env   # then paste in DISCORD_TOKEN
    npm start
    ```
 
-On first start the bot creates a `#tasks` forum (or a text channel where forums aren't available), `#alerts`, and an **Agent Users** role, and registers its slash commands.
+The owner is whoever owns the bot application in the developer portal, and the server is the one you invited it to; set `OWNER_DISCORD_ID` or `GUILD_ID` in `.env` to override either. On first start the bot creates a `#tasks` forum (or a text channel where forums aren't available), `#alerts`, and an **Agent Users** role, and registers its slash commands.
 
 ## Using it
 
@@ -32,7 +32,7 @@ On first start the bot creates a `#tasks` forum (or a text channel where forums 
 
 ### Access
 
-Only the owner (`OWNER_DISCORD_ID`) can use the bot at first. `/access grant user:@someone` lets someone start tasks and answer questions; approvals always stay with the owner. `/access revoke` and `/access list` undo and show it.
+Only the owner can use the bot at first. `/access grant user:@someone` lets someone start tasks and answer questions; approvals always stay with the owner. `/access revoke` and `/access list` undo and show it.
 
 ### Pull request alerts
 
