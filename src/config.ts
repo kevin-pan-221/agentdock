@@ -17,7 +17,19 @@ const Env = z.object({
     .string()
     .transform((path) => resolve(path === "~" || path.startsWith("~/") ? homedir() + path.slice(1) : path))
     .optional(),
-  DEFAULT_AGENT: z.enum(["claude", "codex"]).default("claude"),
+  /** Agents AgentDock runs itself, for its owner: claude, codex, claude,codex, or none. */
+  LOCAL_AGENTS: z
+    .string()
+    .default("claude,codex")
+    .transform((value) => (value.trim() === "none" ? [] : value.split(",").map((name) => name.trim())))
+    .pipe(z.array(z.enum(["claude", "codex"]))),
+  /** Where connectors reach AgentDock. Only this machine by default; a tunnel or proxy exposes it. */
+  PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+  HOST: z.string().default("127.0.0.1"),
+  /** The public address of PORT, e.g. https://agentdock.example.com, shown in connect commands. */
+  PUBLIC_URL: z.string().url().optional(),
+  /** How others run the connector, e.g. `npx @you/agentdock`. Defaults to this copy, which only works here. */
+  CONNECT_COMMAND: z.string().optional(),
   /** Leave unset to use each CLI's own default model. */
   CLAUDE_MODEL: z.string().min(1).optional(),
   CODEX_MODEL: z.string().min(1).optional(),

@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Interaction, Message } from "discord.js";
+import { Access } from "../src/access.js";
+import type { Provider, TurnResult } from "../src/agents/types.js";
+import { Prompts } from "../src/discord/prompts.js";
+import type { Voices } from "../src/discord/voices.js";
+import type { AgentHost, HostTurn } from "../src/hosts/types.js";
+import { Router } from "../src/router.js";
+import { Store, type Agent } from "../src/store.js";
+
+const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false };
+
+function harness(projects: string[], options: { online?: boolean } = {}) {
+  const store = new Store(":memory:");
+  store.saveAgent(amysCodex);
+  const turns: (HostTurn & { provider: Provider })[] = [];
+  const finishers: ((result: TurnResult) => void)[] = [];
+  const host: AgentHost = {
+    online: options.online ?? true,
+    projects: async () => projects,
+    runTurn: (provider, turn) => {
+      turns.push({ ...turn, provider });
+      turn.handlers.onText("on it");
+      return new Promise((resolve) => finishers.push(resolve));
+    },
+  };
+  const replies: string[] = [];
+  const voiced: string[] = [];
+  const voices = { sink: async () => ({ send: async (content: string) => (voiced.push(content), { edit: async () => {} }) }) } as unknown as Voices;
+  const router = new Router(store, (id) => (id === "d1" ? host : undefined), new Prompts(), new Access(() => "kevin", () => "role"), voices);
+
+  const history = new Map<string, unknown>([
+    ["100", { id: "100", content: "the login page 500s", cleanContent: "the login page 500s", author: { displayName: "Kevin" }, createdTimestamp: 1 }],
+    ["101", { id: "101", content: "Fixed it, see auth.ts", cleanContent: "Fixed it, see auth.ts", webhookId: "w", author: { username: "kevin.pan's Claude", displayName: "kevin.pan's Claude" }, createdTimestamp: 2 }],
+  ]);
+  const sent: { content: string }[] = [];
+  const thread = {
+    id: "thread1",
+    name: "New task",
+    parent: null,
+    isThread: () => true,
+    guild: { members: { fetch: async (id: string) => ({ displayName: id === "amy" ? "Amy" : "Bob" }) } },
+    messages: { fetch: async () => history },
+    send: async (message: { content: string }) => (sent.push(message), { id: "picker" }),
+    setName: async (name: string) => void (thread.name = name),
+  };
+  let nextId = 200;
+  const ping = async (userId: string, text: string, roles = ["role"]) => {
+    const message = {
+      id: String(nextId++),
+      author: { id: userId },
+      member: { roles },
+      channel: thread,
+      reply: async ({ content }: { content: string }) => void replies.push(content),
+      react: async () => {},
+    } as unknown as Message;
+    await router.handle(message, [store.agent(amysCodex.id)!], text);
+  };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle };
+}
+
+test("a ping runs the agent in its only project, with the thread so far as context", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "can you double-check that fix?");
+  await h.settle();
+  assert.equal(h.turns.length, 1);
+  assert.equal(h.turns[0]?.project, "api");
+  assert.equal(h.turns[0]?.provider, "codex");
+  assert.match(h.turns[0]!.prompt, /Kevin: the login page 500s\nkevin\.pan's Claude: Fixed it, see auth\.ts/);
+  assert.match(h.turns[0]!.prompt, /Amy \(on Discord\): can you double-check that fix\?$/);
+  assert.equal(h.thread.name, "can you double-check that fix?");
+  assert.equal(h.store.session("thread1", amysCodex.id)?.status, "working");
+
+  // Pinged again while busy: it waits, then both go in together.
+  await h.ping("amy", "and add a test");
+  await h.ping("amy", "and update the docs");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  await h.settle();
+  assert.equal(h.turns.length, 2);
+  assert.match(h.turns[1]!.prompt, /and add a test\n\nand update the docs$/);
+  assert.equal(h.turns[1]?.sessionId, "s1");
+  assert.match(h.voiced.join("\n"), /on it/);
+});
+
+test("someone else can't ping an agent until its owner shares it", async () => {
+  const h = harness(["api"]);
+  await h.ping("bob", "run the migrations");
+  assert.equal(h.turns.length, 0);
+  assert.match(h.replies[0] ?? "", /isn't shared/);
+
+  h.store.saveAgent({ ...amysCodex, shared: true });
+  await h.ping("bob", "run the migrations");
+  await h.settle();
+  assert.equal(h.turns.length, 1);
+});
+
+test("an offline agent says so instead of staying silent", async () => {
+  const h = harness(["api"], { online: false });
+  await h.ping("amy", "hello?");
+  assert.match(h.replies[0] ?? "", /offline/);
+  assert.equal(h.turns.length, 0);
+});
+
+test("with several projects, the agent asks which one and starts once it's picked", async () => {
+  const h = harness(["api", "web"]);
+  await h.ping("amy", "tidy the styles");
+  assert.equal(h.turns.length, 0);
+  assert.match(h.sent[0]?.content ?? "", /Which project should \*\*amy's Codex\*\* work in/);
+
+  const pick = (userId: string) => {
+    const replies: string[] = [];
+    const interaction = {
+      isStringSelectMenu: () => true,
+      customId: `pick:${amysCodex.id}`,
+      channelId: "thread1",
+      channel: h.thread,
+      user: { id: userId },
+      values: ["web"],
+      update: async () => {},
+      reply: async ({ content }: { content: string }) => void replies.push(content),
+    } as unknown as Interaction;
+    return { interaction, replies };
+  };
+  const bob = pick("bob");
+  await h.router.handlePicker(bob.interaction);
+  assert.match(bob.replies[0] ?? "", /Only/);
+
+  await h.router.handlePicker(pick("amy").interaction);
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "web");
+  assert.equal(h.store.session("thread1", amysCodex.id)?.project, "web");
+});

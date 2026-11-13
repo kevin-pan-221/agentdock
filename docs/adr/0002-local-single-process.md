@@ -1,6 +1,6 @@
 # ADR 0002: One local process for v1
 
-Date: 2026-11-13. Status: accepted. Supersedes [ADR 0001](0001-local-discord-agents.md) for v1.
+Date: 2026-11-13. Status: superseded by [ADR 0003](0003-router-and-connectors.md).
 
 ## Context
 

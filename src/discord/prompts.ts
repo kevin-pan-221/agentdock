@@ -15,21 +15,26 @@ import {
   type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
 } from "discord.js";
-import type { Access } from "../access.js";
 import type { Answers, ApprovalDecision, ApprovalRequest, Question } from "../agents/types.js";
 
 export interface PromptChannel {
   send(options: {
     content: string;
     components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
-    allowedMentions: { parse: [] };
+    allowedMentions: { parse: []; users?: string[] };
   }): Promise<Message>;
+}
+
+/** Who a prompt is for, and which agent is asking. */
+export interface PromptAudience {
+  agentName: string;
+  /** Approvals: the agent's owner, since it's their machine. Questions: also whoever pinged it. */
+  userIds: string[];
 }
 
 interface Pending {
   kind: "approval" | "question";
-  /** Who started the task; they (and the owner) may approve its actions. */
-  taskOwnerId: string;
+  audience: PromptAudience;
   message: Message;
   question?: Question;
   resolve(value: string[]): void;
@@ -44,17 +49,16 @@ function fenced(text: string, max = 1400): string {
 }
 
 /**
- * Approval buttons and agent questions posted into a task thread. Approvals answer to whoever
- * started the task and the owner; anyone allowed to use the agents may answer its questions.
+ * Approval buttons and agent questions, posted into the thread by AgentDock itself. Only the
+ * people in the prompt's audience can answer it: an agent's actions are approved by the person
+ * whose machine it runs on.
  */
 export class Prompts {
   private readonly pending = new Map<string, Pending>();
 
-  constructor(private readonly access: Access) {}
-
   async approval(
     channel: PromptChannel,
-    taskOwnerId: string,
+    audience: PromptAudience,
     request: ApprovalRequest,
     signal: AbortSignal,
   ): Promise<ApprovalDecision> {
@@ -68,19 +72,19 @@ export class Prompts {
       new ButtonBuilder().setCustomId(`approval:${id}:deny`).setLabel("Deny").setStyle(ButtonStyle.Danger),
     );
     const content = [
-      `**Approval needed: ${request.title}**`,
+      `${audience.userIds.map((id) => `<@${id}>`).join(" ")} **${audience.agentName}** needs approval: **${request.title}**`,
       fenced(request.detail),
       ...(request.reason ? [`-# ${request.reason.replace(/\n/g, " ")}`] : []),
     ].join("\n");
-    const message = await channel.send({ content, components: [row], allowedMentions: NO_MENTIONS });
-    const [decision] = await this.wait(id, { kind: "approval", taskOwnerId, message }, signal);
+    const message = await channel.send({ content, components: [row], allowedMentions: { parse: [], users: audience.userIds } });
+    const [decision] = await this.wait(id, { kind: "approval", audience, message }, signal);
     return (decision as ApprovalDecision | undefined) ?? "deny";
   }
 
   /** Asks each question in turn and collects the answers by question ID. */
   async questions(
     channel: PromptChannel,
-    taskOwnerId: string,
+    audience: PromptAudience,
     questions: Question[],
     signal: AbortSignal,
   ): Promise<Answers> {
@@ -132,9 +136,12 @@ export class Prompts {
       const descriptions = question.options
         .filter((option) => option.description)
         .map((option) => `- **${option.label}**: ${option.description}`);
-      const content = [`**${question.header || "Question"}:** ${question.question}`, ...descriptions].join("\n");
+      const content = [
+        `**${audience.agentName}** asks — **${question.header || "Question"}:** ${question.question}`,
+        ...descriptions,
+      ].join("\n");
       const message = await channel.send({ content, components: rows.slice(0, 5), allowedMentions: NO_MENTIONS });
-      answers[question.id] = await this.wait(id, { kind: "question", taskOwnerId, message, question }, signal);
+      answers[question.id] = await this.wait(id, { kind: "question", audience, message, question }, signal);
     }
     return answers;
   }
@@ -149,17 +156,10 @@ export class Prompts {
       await interaction.reply({ content: "This prompt is no longer waiting for an answer.", flags: MessageFlags.Ephemeral });
       return true;
     }
-    const { id: userId } = interaction.user;
-    const allowed =
-      pending.kind === "approval"
-        ? this.access.canApprove(userId, interaction.member, pending.taskOwnerId)
-        : this.access.canUse(userId, interaction.member);
-    if (!allowed) {
+    if (!pending.audience.userIds.includes(interaction.user.id)) {
+      const who = pending.audience.userIds.map((userId) => `<@${userId}>`).join(" or ");
       await interaction.reply({
-        content:
-          pending.kind === "approval"
-            ? `Only <@${pending.taskOwnerId}>, who started this task, or the bot's owner can approve this.`
-            : "You need the AgentDock User role to use these agents.",
+        content: `Only ${who} can answer this for **${pending.audience.agentName}**.`,
         allowedMentions: NO_MENTIONS,
         flags: MessageFlags.Ephemeral,
       });

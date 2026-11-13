@@ -65,7 +65,7 @@ export async function ensureSetup(guild: Guild, store: Store): Promise<GuildSetu
       return await guild.channels.create({
         name: "tasks",
         type: ChannelType.GuildForum,
-        topic: "One post per task. Start one with /task or a new post, pick a project, then mention the bot.",
+        topic: "One post per task. Open one with /task, then ping an agent such as @someone's Codex.",
         availableTags: [...AGENT_TAGS, ...STATUS_TAGS].map((name) => ({ name })),
         reason: "Agent Discord setup",
       });
@@ -74,7 +74,7 @@ export async function ensureSetup(guild: Guild, store: Store): Promise<GuildSetu
       return guild.channels.create({
         name: "tasks",
         type: ChannelType.GuildText,
-        topic: "Each task is a thread. Start one with /task.",
+        topic: "Each task is a thread. Open one with /task, then ping an agent.",
         reason: "Agent Discord setup",
       });
     }

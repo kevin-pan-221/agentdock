@@ -3,35 +3,88 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Provider } from "./agents/types.js";
 
-/** `new` tasks are still choosing a project and agent and haven't run yet. */
-export type TaskStatus = "new" | "working" | "waiting" | "done" | "stopped" | "failed";
+/** AgentDock's own machine; its agents run in-process, so it has no token. */
+export const LOCAL_DEVICE = "local";
 
-export interface Task {
-  threadId: string;
-  provider: Provider;
-  /** Name of the project folder; null until one is picked. */
-  project: string | null;
+export interface Device {
+  id: string;
   ownerId: string;
-  /** The agent's own session or thread ID, so follow-ups continue the same conversation. */
-  sessionId: string | null;
-  status: TaskStatus;
-  title: string;
-  /** The setup card's message, which is locked once the task starts. */
-  cardId: string | null;
+  label: string;
 }
 
-interface TaskRow {
-  thread_id: string;
+export interface Agent {
+  /** `<device>:<provider>`; one agent per provider per machine. */
+  id: string;
+  deviceId: string;
+  ownerId: string;
   provider: Provider;
-  project: string | null;
-  owner_id: string;
-  session_id: string | null;
-  status: TaskStatus;
-  title: string;
-  card_id: string | null;
+  /** What people type after @, e.g. "amy's Codex". */
+  name: string;
+  /** The mentionable role that stands in for the agent. */
+  roleId: string;
+  /** Whether people besides its owner may ping it. */
+  shared: boolean;
 }
 
-/** Local state: setup IDs, each task's settings and agent session, and alert hooks. */
+/** `new` sessions are still choosing a project and haven't run yet. */
+export type SessionStatus = "new" | "working" | "waiting" | "done" | "stopped" | "failed";
+
+/** One agent's work in one thread. */
+export interface Session {
+  threadId: string;
+  agentId: string;
+  project: string | null;
+  /** The agent's own session ID, so follow-ups continue the same conversation. */
+  sessionId: string | null;
+  status: SessionStatus;
+  /** The newest thread message this agent has been shown, so later pings only add what's new. */
+  seenMessageId: string | null;
+}
+
+export interface Thread {
+  threadId: string;
+  ownerId: string;
+}
+
+interface AgentRow {
+  id: string;
+  device_id: string;
+  owner_id: string;
+  provider: Provider;
+  name: string;
+  role_id: string;
+  shared: number;
+}
+
+interface SessionRow {
+  thread_id: string;
+  agent_id: string;
+  project: string | null;
+  session_id: string | null;
+  status: SessionStatus;
+  seen_message_id: string | null;
+}
+
+const toAgent = (row: AgentRow): Agent => ({
+  id: row.id,
+  deviceId: row.device_id,
+  ownerId: row.owner_id,
+  provider: row.provider,
+  name: row.name,
+  roleId: row.role_id,
+  shared: row.shared === 1,
+});
+
+const toSession = (row: SessionRow): Session => ({
+  threadId: row.thread_id,
+  agentId: row.agent_id,
+  project: row.project,
+  sessionId: row.session_id,
+  status: row.status,
+  seenMessageId: row.seen_message_id,
+});
+
+/** Local state: setup IDs, connected machines and their agents, each agent's work per thread, and alert hooks. */
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -39,24 +92,37 @@ export class Store {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA journal_mode = WAL");
-    // The first version kept workspaces, grants, and tasks without a project or setup card.
-    // None of that carries over to project folders and roles, so those tables start fresh.
-    const columns = this.db.prepare("SELECT name FROM pragma_table_info('tasks')").all() as { name: string }[];
-    if (columns.some((column) => column.name === "workspace"))
-      this.db.exec("DROP TABLE tasks; DROP TABLE IF EXISTS workspaces; DROP TABLE IF EXISTS access;");
+    // Earlier versions kept workspaces, grants, and one agent per task; none of it carries over to
+    // connected agents, so those tables are dropped. Saved channel and role IDs are kept.
+    this.db.exec("DROP TABLE IF EXISTS tasks; DROP TABLE IF EXISTS workspaces; DROP TABLE IF EXISTS access;");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS tasks (
-        thread_id TEXT PRIMARY KEY,
-        provider TEXT NOT NULL,
-        project TEXT,
+      CREATE TABLE IF NOT EXISTS alert_hooks (repo TEXT PRIMARY KEY, hook_id INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS devices (
+        id TEXT PRIMARY KEY,
         owner_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE
+      );
+      CREATE TABLE IF NOT EXISTS agents (
+        id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        name TEXT NOT NULL,
+        role_id TEXT NOT NULL,
+        shared INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS threads (thread_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS sessions (
+        thread_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        project TEXT,
         session_id TEXT,
         status TEXT NOT NULL,
-        title TEXT NOT NULL,
-        card_id TEXT
+        seen_message_id TEXT,
+        PRIMARY KEY (thread_id, agent_id)
       );
-      CREATE TABLE IF NOT EXISTS alert_hooks (repo TEXT PRIMARY KEY, hook_id INTEGER NOT NULL);
     `);
   }
 
@@ -75,55 +141,102 @@ export class Store {
       .run(key, value);
   }
 
-  createTask(task: Pick<Task, "threadId" | "provider" | "project" | "ownerId" | "title">) {
+  createDevice(device: Device & { tokenHash: string }) {
+    this.db
+      .prepare("INSERT INTO devices (id, owner_id, label, token_hash) VALUES (?, ?, ?, ?)")
+      .run(device.id, device.ownerId, device.label, device.tokenHash);
+  }
+
+  deviceByTokenHash(tokenHash: string): Device | undefined {
+    const row = this.db.prepare("SELECT id, owner_id, label FROM devices WHERE token_hash = ?").get(tokenHash) as
+      | { id: string; owner_id: string; label: string }
+      | undefined;
+    return row && { id: row.id, ownerId: row.owner_id, label: row.label };
+  }
+
+  device(id: string): Device | undefined {
+    const row = this.db.prepare("SELECT id, owner_id, label FROM devices WHERE id = ?").get(id) as
+      | { id: string; owner_id: string; label: string }
+      | undefined;
+    return row && { id: row.id, ownerId: row.owner_id, label: row.label };
+  }
+
+  /** Forgets a machine: its token stops working. */
+  removeDevice(id: string) {
+    this.db.prepare("DELETE FROM devices WHERE id = ?").run(id);
+  }
+
+  saveAgent(agent: Agent) {
     this.db
       .prepare(
-        "INSERT OR IGNORE INTO tasks (thread_id, provider, project, owner_id, session_id, status, title) VALUES (?, ?, ?, ?, NULL, 'new', ?)",
+        `INSERT INTO agents (id, device_id, owner_id, provider, name, role_id, shared) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, role_id = excluded.role_id, shared = excluded.shared`,
       )
-      .run(task.threadId, task.provider, task.project, task.ownerId, task.title);
+      .run(agent.id, agent.deviceId, agent.ownerId, agent.provider, agent.name, agent.roleId, agent.shared ? 1 : 0);
   }
 
-  setTaskSetup(threadId: string, setup: Pick<Task, "provider" | "project">) {
-    this.db.prepare("UPDATE tasks SET provider = ?, project = ? WHERE thread_id = ?").run(setup.provider, setup.project, threadId);
+  agent(id: string): Agent | undefined {
+    const row = this.db.prepare("SELECT * FROM agents WHERE id = ?").get(id) as AgentRow | undefined;
+    return row && toAgent(row);
   }
 
-  setTaskCard(threadId: string, cardId: string) {
-    this.db.prepare("UPDATE tasks SET card_id = ? WHERE thread_id = ?").run(cardId, threadId);
+  agentByRole(roleId: string): Agent | undefined {
+    const row = this.db.prepare("SELECT * FROM agents WHERE role_id = ?").get(roleId) as AgentRow | undefined;
+    return row && toAgent(row);
   }
 
-  setTaskTitle(threadId: string, title: string) {
-    this.db.prepare("UPDATE tasks SET title = ? WHERE thread_id = ?").run(title, threadId);
+  agents(): Agent[] {
+    return (this.db.prepare("SELECT * FROM agents ORDER BY name").all() as unknown as AgentRow[]).map(toAgent);
   }
 
-  task(threadId: string): Task | undefined {
-    const row = this.db.prepare("SELECT * FROM tasks WHERE thread_id = ?").get(threadId) as TaskRow | undefined;
-    return row && {
-      threadId: row.thread_id,
-      provider: row.provider,
-      project: row.project,
-      ownerId: row.owner_id,
-      sessionId: row.session_id,
-      status: row.status,
-      title: row.title,
-      cardId: row.card_id,
-    };
+  agentsForDevice(deviceId: string): Agent[] {
+    return (this.db.prepare("SELECT * FROM agents WHERE device_id = ? ORDER BY name").all(deviceId) as unknown as AgentRow[]).map(
+      toAgent,
+    );
   }
 
-  setTaskSession(threadId: string, sessionId: string) {
-    this.db.prepare("UPDATE tasks SET session_id = ? WHERE thread_id = ?").run(sessionId, threadId);
+  removeAgent(id: string) {
+    this.db.prepare("DELETE FROM agents WHERE id = ?").run(id);
+    this.db.prepare("DELETE FROM sessions WHERE agent_id = ?").run(id);
   }
 
-  setTaskStatus(threadId: string, status: TaskStatus) {
-    this.db.prepare("UPDATE tasks SET status = ? WHERE thread_id = ?").run(status, threadId);
+  createThread(thread: Thread) {
+    this.db.prepare("INSERT OR IGNORE INTO threads (thread_id, owner_id) VALUES (?, ?)").run(thread.threadId, thread.ownerId);
   }
 
-  /** Tasks that were mid-turn when the bot last stopped. */
-  interruptedTasks(): string[] {
-    return (
-      this.db.prepare("SELECT thread_id FROM tasks WHERE status IN ('working', 'waiting')").all() as {
-        thread_id: string;
-      }[]
-    ).map((row) => row.thread_id);
+  thread(threadId: string): Thread | undefined {
+    const row = this.db.prepare("SELECT thread_id, owner_id FROM threads WHERE thread_id = ?").get(threadId) as
+      | { thread_id: string; owner_id: string }
+      | undefined;
+    return row && { threadId: row.thread_id, ownerId: row.owner_id };
+  }
+
+  session(threadId: string, agentId: string): Session | undefined {
+    const row = this.db.prepare("SELECT * FROM sessions WHERE thread_id = ? AND agent_id = ?").get(threadId, agentId) as
+      | SessionRow
+      | undefined;
+    return row && toSession(row);
+  }
+
+  sessions(threadId: string): Session[] {
+    return (this.db.prepare("SELECT * FROM sessions WHERE thread_id = ?").all(threadId) as unknown as SessionRow[]).map(toSession);
+  }
+
+  saveSession(session: Session) {
+    this.db
+      .prepare(
+        `INSERT INTO sessions (thread_id, agent_id, project, session_id, status, seen_message_id) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id, agent_id) DO UPDATE SET project = excluded.project, session_id = excluded.session_id,
+           status = excluded.status, seen_message_id = excluded.seen_message_id`,
+      )
+      .run(session.threadId, session.agentId, session.project, session.sessionId, session.status, session.seenMessageId);
+  }
+
+  /** Sessions that were mid-turn when AgentDock last stopped. */
+  interruptedSessions(): Session[] {
+    return (this.db.prepare("SELECT * FROM sessions WHERE status IN ('working', 'waiting')").all() as unknown as SessionRow[]).map(
+      toSession,
+    );
   }
 
   setAlertHook(repo: string, hookId: number) {
@@ -133,9 +246,7 @@ export class Store {
   }
 
   alertHook(repo: string): number | undefined {
-    const row = this.db.prepare("SELECT hook_id FROM alert_hooks WHERE repo = ?").get(repo) as
-      | { hook_id: number }
-      | undefined;
+    const row = this.db.prepare("SELECT hook_id FROM alert_hooks WHERE repo = ?").get(repo) as { hook_id: number } | undefined;
     return row?.hook_id;
   }
 
@@ -144,8 +255,6 @@ export class Store {
   }
 
   alertRepos(): string[] {
-    return (this.db.prepare("SELECT repo FROM alert_hooks ORDER BY repo").all() as { repo: string }[]).map(
-      (row) => row.repo,
-    );
+    return (this.db.prepare("SELECT repo FROM alert_hooks ORDER BY repo").all() as { repo: string }[]).map((row) => row.repo);
   }
 }
