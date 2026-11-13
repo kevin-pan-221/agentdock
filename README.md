@@ -30,7 +30,7 @@ Agents are named after you (your server nickname, or your Discord name), e.g. **
 - `/agents share agent:…` with no person shares it with everyone who has the AgentDock User role.
 - `/agents unshare` undoes either. Approvals always come to you, whoever pinged.
 
-`/agents list` shows every agent, whether it's online, and who it's shared with; `/agents remove` deletes one. Each folder inside the projects folder is a project; agents can't reach anything outside it.
+`/agents list` shows every agent, whether it's online, and who it's shared with. `/agents rename` gives one a new name; `/agents remove` deletes one. Each folder inside the projects folder is a project; agents can't reach anything outside it.
 
 ## Running AgentDock
 

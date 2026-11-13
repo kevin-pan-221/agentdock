@@ -40,6 +40,15 @@ export const COMMANDS = [
     )
     .addSubcommand((sub) =>
       sub
+        .setName("rename")
+        .setDescription("Rename one of your agents")
+        .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true))
+        .addStringOption((option) =>
+          option.setName("name").setDescription("New name, e.g. Kevin's reviewer").setRequired(true).setMinLength(2).setMaxLength(80),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
         .setName("remove")
         .setDescription("Remove one of your agents")
         .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true)),
@@ -171,6 +180,14 @@ async function agentsCommand(interaction: ChatInputCommandInteraction, context: 
   if (!agent) return reply(interaction, `There's no agent called **${name}**.`);
   const mayManage = agent.ownerId === userId || (sub === "remove" && context.access.isOwner(userId));
   if (!mayManage) return reply(interaction, `**${agent.name}** belongs to <@${agent.ownerId}>.`);
+  if (sub === "rename") {
+    const previous = agent.name;
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const problem = await context.registry.rename(agent, interaction.options.getString("name", true));
+    if (problem) return reply(interaction, `Couldn't rename **${previous}**: ${problem}`);
+    const renamed = context.store.agent(agent.id);
+    return reply(interaction, `**${previous}** is now <@&${renamed?.roleId}>. Ping it by its new name.`);
+  }
   const user = interaction.options.getUser("user");
   if (user?.id === agent.ownerId) return reply(interaction, `**${agent.name}** is yours; you can always ping it.`);
   if (user?.bot) return reply(interaction, "Bots can't use agents.");
