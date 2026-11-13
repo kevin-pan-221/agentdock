@@ -13,7 +13,7 @@ AgentDock is the only bot. Each person runs a small connector (`agentdock connec
 - **Agents are roles.** Each connected agent gets a mentionable role with its name; `@amy's Codex` is a role mention. Replies go through a channel webhook with the agent's name, so each agent reads like its own bot.
 - **Pairing.** `/agents connect` hands out a one-time code (10 minutes). The connector trades it for a token that it keeps in `~/.agentdock/` (mode 600); AgentDock stores only its hash. Removing a machine's last agent forgets the token.
 - **The fence stays on the machine.** Connectors report project names, never paths, and resolve a name to a folder themselves, inside their projects folder only.
-- **Owners decide.** An agent answers only to its owner until shared, and its approvals always go to its owner, never to AgentDock's owner.
+- **Owners decide.** An agent answers only to its owner until shared, with everyone or with the holders of its own users role, and its approvals always go to its owner, never to AgentDock's owner.
 - **Context.** AgentDock reads thread messages (Message Content intent) and gives each pinged agent what was said since it last looked, so agents can follow each other.
 
 ## Consequences

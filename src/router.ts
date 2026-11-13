@@ -285,7 +285,7 @@ export class Router {
   private intro(userId: string): string {
     const agents = this.store.agents().filter((agent) => agent.ownerId === userId || agent.shared);
     const list = agents.length ? agents.map((agent) => `<@&${agent.roleId}>`).join(", ") : "none yet: connect yours with `/agents connect`";
-    return `Task opened by <@${userId}>. Ping an agent with what you'd like done.\n-# Agents you can use: ${list}`;
+    return `Task opened by <@${userId}>. Ping an agent with what you'd like done.\n-# Yours and agents shared with everyone: ${list}`;
   }
 
   private async setTag(thread: AnyThreadChannel, status: SessionStatus) {

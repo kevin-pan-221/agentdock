@@ -32,6 +32,7 @@ export class Registry {
         name,
         roleId: existing?.roleId ?? "",
         shared: existing?.shared ?? false,
+        usersRoleId: existing?.usersRoleId ?? null,
       };
       await this.ensureRole(agent);
       added.push({ provider, name });
@@ -46,8 +47,10 @@ export class Registry {
 
   /** Removes an agent and its role; a machine left with no agents is disconnected for good. */
   async remove(agent: Agent): Promise<{ machineRemoved: boolean }> {
-    const role = agent.roleId ? await this.guild()?.roles.fetch(agent.roleId).catch(() => null) : null;
-    await role?.delete("Agent removed").catch(() => {});
+    for (const roleId of [agent.roleId, agent.usersRoleId]) {
+      const role = roleId ? await this.guild()?.roles.fetch(roleId).catch(() => null) : null;
+      await role?.delete("Agent removed").catch(() => {});
+    }
     this.store.removeAgent(agent.id);
     const machineRemoved = agent.deviceId !== LOCAL_DEVICE && !this.store.agentsForDevice(agent.deviceId).length;
     if (machineRemoved) this.store.removeDevice(agent.deviceId);
@@ -56,6 +59,28 @@ export class Registry {
 
   setShared(agent: Agent, shared: boolean) {
     this.store.saveAgent({ ...agent, shared });
+  }
+
+  /** Lets one person ping the agent by giving them its users role, made on first use. */
+  async shareWith(agent: Agent, userId: string) {
+    const guild = this.guild();
+    if (!guild) throw new Error("AgentDock isn't connected to the server yet.");
+    let role = agent.usersRoleId ? await guild.roles.fetch(agent.usersRoleId).catch(() => null) : null;
+    if (!role) {
+      role = await guild.roles.create({ name: `${agent.name} · users`.slice(0, 100), mentionable: false, reason: "Who may use this agent" });
+      this.store.saveAgent({ ...agent, usersRoleId: role.id });
+    }
+    const member = await guild.members.fetch(userId);
+    await member.roles.add(role, `Shared ${agent.name}`);
+  }
+
+  async unshareWith(agent: Agent, userId: string): Promise<boolean> {
+    const guild = this.guild();
+    if (!guild || !agent.usersRoleId) return false;
+    const member = await guild.members.fetch(userId).catch(() => null);
+    if (!member?.roles.cache.has(agent.usersRoleId)) return false;
+    await member.roles.remove(agent.usersRoleId, `Stopped sharing ${agent.name}`);
+    return true;
   }
 
   private async ensureRole(agent: Agent) {

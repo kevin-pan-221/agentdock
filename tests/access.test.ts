@@ -13,10 +13,12 @@ test("the AgentDock User role grants use; an agent answers to its owner until sh
   assert.equal(access.canUse("bob", withRoles("other")), false);
   assert.equal(access.canUse("bob", null), false);
 
-  const amysAgent = { ownerId: "amy", shared: false };
+  const amysAgent = { ownerId: "amy", shared: false, usersRoleId: "amys-users" };
   assert.equal(access.canPing("amy", withRoles("role"), amysAgent), true);
   assert.equal(access.canPing("bob", withRoles("role"), amysAgent), false, "not shared yet");
   assert.equal(access.canPing("bob", withRoles("role"), { ...amysAgent, shared: true }), true);
+  assert.equal(access.canPing("cat", withRoles("role", "amys-users"), amysAgent), true, "shared with Cat through the agent's users role");
+  assert.equal(access.canPing("cat", withRoles("amys-users"), amysAgent), false, "still needs the AgentDock User role");
   assert.equal(access.canPing("amy", withRoles(), amysAgent), false, "losing the role stops even your own agents");
   assert.equal(access.canPing("owner", null, amysAgent), false, "the bot's owner doesn't get into Amy's machine");
 });
