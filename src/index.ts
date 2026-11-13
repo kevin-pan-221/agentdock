@@ -9,11 +9,20 @@ import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from
 import { Prompts } from "./discord/prompts.js";
 import { pickGuild, resolveOwner } from "./discord/identity.js";
 import { ensureSetup, type GuildSetup } from "./discord/setup.js";
+import { acquireLock } from "./lock.js";
 import { Projects } from "./projects.js";
 import { Store } from "./store.js";
 import { TaskError, TaskManager } from "./tasks.js";
 
 const config = loadConfig();
+const releaseLock = (() => {
+  try {
+    return acquireLock(config.DATA_DIR);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
+})();
 const store = new Store(join(config.DATA_DIR, "state.sqlite"));
 // Both are settled once the bot connects; until then nothing is handled.
 let ownerId = "";
@@ -135,6 +144,7 @@ async function shutdown(code = 0) {
   await tasks.shutdown().catch(() => {});
   await client.destroy();
   store.close();
+  releaseLock();
   process.exit(code);
 }
 process.on("SIGINT", () => void shutdown());
