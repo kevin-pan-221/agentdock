@@ -57,6 +57,24 @@ export class Registry {
     return { machineRemoved };
   }
 
+  /** Renames an agent and its roles. Returns why the name can't be used, if it can't. */
+  async rename(agent: Agent, requested: string): Promise<string | undefined> {
+    const name = requested.trim().replace(/\s+/g, " ");
+    const taken = this.store.agents().filter((other) => other.id !== agent.id).map((other) => other.name);
+    const problem = agentNameProblem(name, taken);
+    if (problem) return problem;
+    const guild = this.guild();
+    for (const [roleId, roleName] of [
+      [agent.roleId, name],
+      [agent.usersRoleId, `${name} · users`],
+    ] as const) {
+      const role = roleId ? await guild?.roles.fetch(roleId).catch(() => null) : null;
+      await role?.setName(roleName.slice(0, 100), "Agent renamed");
+    }
+    this.store.saveAgent({ ...agent, name });
+    return undefined;
+  }
+
   setShared(agent: Agent, shared: boolean) {
     this.store.saveAgent({ ...agent, shared });
   }
@@ -106,4 +124,17 @@ export class Registry {
       if (!taken.has(candidate.toLowerCase())) return candidate.slice(0, 100);
     }
   }
+}
+
+/**
+ * An agent's name is a role (what people type after @) and a webhook username, so it has to fit
+ * both: Discord caps webhook names at 80 characters and refuses ones containing "discord" or "clyde".
+ */
+export function agentNameProblem(name: string, taken: string[]): string | undefined {
+  if (name.length < 2 || name.length > 80) return "Use 2 to 80 characters.";
+  if (/[@#:`]/.test(name)) return "Leave out @, #, : and backticks.";
+  if (/discord|clyde/i.test(name)) return "Discord doesn't allow names containing \"discord\" or \"clyde\".";
+  if (/^(everyone|here)$/i.test(name)) return "That name is reserved by Discord.";
+  if (taken.some((other) => other.toLowerCase() === name.toLowerCase())) return "Another agent already has that name.";
+  return undefined;
 }
