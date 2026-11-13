@@ -8,7 +8,7 @@ import {
 } from "discord.js";
 import type { Store } from "../store.js";
 
-export const ROLE_NAME = "Agent Users";
+export const ROLE_NAME = "AgentDock User";
 export const STATUS_TAGS = ["Working", "Needs you", "Done", "Stopped", "Failed"] as const;
 export type StatusTag = (typeof STATUS_TAGS)[number];
 export const AGENT_TAGS = ["Claude Code", "Codex"] as const;

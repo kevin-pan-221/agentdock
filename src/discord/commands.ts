@@ -6,8 +6,8 @@ import {
   SlashCommandBuilder,
   type AutocompleteInteraction,
   type ChatInputCommandInteraction,
-  type GuildMember,
 } from "discord.js";
+import type { Access } from "../access.js";
 import { AlertError, type Alerts } from "../alerts.js";
 import { PROVIDER_NAMES, type Provider } from "../agents/types.js";
 import type { Store } from "../store.js";
@@ -59,22 +59,6 @@ export const COMMANDS = [
     )
     .addSubcommand((sub) => sub.setName("list").setDescription("List workspaces")),
   new SlashCommandBuilder()
-    .setName("access")
-    .setDescription("Who besides the owner may use the agents (owner only)")
-    .addSubcommand((sub) =>
-      sub
-        .setName("grant")
-        .setDescription("Let someone start tasks and answer agent questions")
-        .addUserOption((option) => option.setName("user").setDescription("Who").setRequired(true)),
-    )
-    .addSubcommand((sub) =>
-      sub
-        .setName("revoke")
-        .setDescription("Take access away")
-        .addUserOption((option) => option.setName("user").setDescription("Who").setRequired(true)),
-    )
-    .addSubcommand((sub) => sub.setName("list").setDescription("List who has access")),
-  new SlashCommandBuilder()
     .setName("alerts")
     .setDescription("GitHub pull request alerts in #alerts (owner only)")
     .addSubcommand((sub) =>
@@ -99,13 +83,13 @@ export interface CommandContext {
   store: Store;
   tasks: TaskManager;
   alerts: Alerts;
-  ownerId: string;
+  access: Access;
   defaultAgent: Provider;
-  canUse(userId: string): boolean;
-  setup(): Promise<GuildSetup>;
+  /** Finds or creates the channels and role; `force` re-checks them. */
+  setup(force?: boolean): Promise<GuildSetup>;
 }
 
-const OWNER_ONLY = new Set(["workspace", "access", "alerts", "setup"]);
+const OWNER_ONLY = new Set(["workspace", "alerts", "setup"]);
 
 export function expandPath(input: string): string {
   const trimmed = input.trim();
@@ -129,9 +113,15 @@ export async function handleAutocomplete(interaction: AutocompleteInteraction, c
 
 export async function handleCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {
   const userId = interaction.user.id;
-  const isOwner = userId === context.ownerId;
-  if (OWNER_ONLY.has(interaction.commandName) ? !isOwner : !context.canUse(userId)) {
-    await reply(interaction, OWNER_ONLY.has(interaction.commandName) ? "Only the owner can do that." : "You don't have access to these agents. Ask the owner for /access grant.");
+  const ownerOnly = OWNER_ONLY.has(interaction.commandName);
+  if (ownerOnly ? !context.access.isOwner(userId) : !context.access.canUse(userId, interaction.member)) {
+    const { role } = await context.setup().catch(() => ({ role: undefined }));
+    await reply(
+      interaction,
+      ownerOnly
+        ? "Only the bot's owner can do that."
+        : `You need the ${role ? `<@&${role.id}>` : "AgentDock User"} role to use these agents.`,
+    );
     return;
   }
   try {
@@ -140,13 +130,11 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
         return await taskCommand(interaction, context);
       case "workspace":
         return await workspaceCommand(interaction, context);
-      case "access":
-        return await accessCommand(interaction, context);
       case "alerts":
         return await alertsCommand(interaction, context);
       case "setup": {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const setup = await context.setup();
+        const setup = await context.setup(true);
         return await interaction.editReply(`Ready: ${setup.tasks}, ${setup.alerts} and the **${setup.role.name}** role.`);
       }
     }
@@ -184,7 +172,7 @@ async function taskCommand(interaction: ChatInputCommandInteraction, context: Co
   const task = context.store.task(interaction.channelId);
   if (sub === "stop") {
     if (!task) return reply(interaction, "Run this inside a task's thread.");
-    if (interaction.user.id !== task.ownerId && interaction.user.id !== context.ownerId)
+    if (interaction.user.id !== task.ownerId && !context.access.isOwner(interaction.user.id))
       return reply(interaction, "Only whoever started this task, or the owner, can stop it.");
     const stopped = context.tasks.stop(task.threadId);
     await interaction.reply(stopped ? `Stopping… (<@${interaction.user.id}>)` : "Nothing is running here.");
@@ -224,27 +212,6 @@ async function workspaceCommand(interaction: ChatInputCommandInteraction, contex
   }
   const list = context.store.workspaces().map((workspace) => `- \`${workspace.alias}\` → \`${workspace.path}\``);
   return reply(interaction, list.length ? list.join("\n") : "No workspaces yet. Add one with /workspace add.");
-}
-
-async function accessCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {
-  const sub = interaction.options.getSubcommand();
-  if (sub === "list") {
-    const users = context.store.grantees();
-    return reply(interaction, [`<@${context.ownerId}> (owner)`, ...users.map((id) => `<@${id}>`)].join("\n"));
-  }
-  const user = interaction.options.getUser("user", true);
-  if (user.id === context.ownerId) return reply(interaction, "The owner always has access.");
-  if (user.bot) return reply(interaction, "Bots can't be given access.");
-  const { role } = await context.setup();
-  const member = (await interaction.guild?.members.fetch(user.id).catch(() => null)) as GuildMember | null;
-  if (sub === "grant") {
-    context.store.grant(user.id);
-    await member?.roles.add(role).catch(() => {});
-    return reply(interaction, `<@${user.id}> can now start tasks and answer agent questions. Approvals stay with you.`);
-  }
-  const removed = context.store.revoke(user.id);
-  await member?.roles.remove(role).catch(() => {});
-  return reply(interaction, removed ? `Removed access for <@${user.id}>.` : `<@${user.id}> didn't have access.`);
 }
 
 async function alertsCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {

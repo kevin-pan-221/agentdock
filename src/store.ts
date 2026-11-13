@@ -31,7 +31,7 @@ interface TaskRow {
   title: string;
 }
 
-/** Local state: which folders agents may work in, who may use them, and each task's session. */
+/** Local state: which folders agents may work in, setup IDs, and each task's session. */
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -41,7 +41,6 @@ export class Store {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS workspaces (alias TEXT PRIMARY KEY, path TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS access (user_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (
         thread_id TEXT PRIMARY KEY,
@@ -78,24 +77,6 @@ export class Store {
   workspaces(): Workspace[] {
     const rows = this.db.prepare("SELECT alias, path FROM workspaces ORDER BY alias").all() as unknown as Workspace[];
     return rows.map((row) => ({ alias: row.alias, path: row.path }));
-  }
-
-  grant(userId: string) {
-    this.db.prepare("INSERT OR IGNORE INTO access (user_id) VALUES (?)").run(userId);
-  }
-
-  revoke(userId: string): boolean {
-    return this.db.prepare("DELETE FROM access WHERE user_id = ?").run(userId).changes > 0;
-  }
-
-  hasAccess(userId: string): boolean {
-    return this.db.prepare("SELECT 1 FROM access WHERE user_id = ?").get(userId) !== undefined;
-  }
-
-  grantees(): string[] {
-    return (this.db.prepare("SELECT user_id FROM access ORDER BY user_id").all() as { user_id: string }[]).map(
-      (row) => row.user_id,
-    );
   }
 
   setting(key: string): string | undefined {

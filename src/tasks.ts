@@ -136,8 +136,8 @@ export class TaskManager {
       handlers: {
         onText: (delta) => reply.append(delta),
         onActivity: (summary) => reply.note(summary),
-        approve: (request, signal) => waitForPerson(() => this.prompts.approval(thread, request, signal)),
-        ask: (questions, signal) => waitForPerson(() => this.prompts.questions(thread, questions, signal)),
+        approve: (request, signal) => waitForPerson(() => this.prompts.approval(thread, task.ownerId, request, signal)),
+        ask: (questions, signal) => waitForPerson(() => this.prompts.questions(thread, task.ownerId, questions, signal)),
       },
     });
 

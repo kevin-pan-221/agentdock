@@ -15,6 +15,7 @@ import {
   type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
 } from "discord.js";
+import type { Access } from "../access.js";
 import type { Answers, ApprovalDecision, ApprovalRequest, Question } from "../agents/types.js";
 
 export interface PromptChannel {
@@ -27,6 +28,8 @@ export interface PromptChannel {
 
 interface Pending {
   kind: "approval" | "question";
+  /** Who started the task; they (and the owner) may approve its actions. */
+  taskOwnerId: string;
   message: Message;
   question?: Question;
   resolve(value: string[]): void;
@@ -41,18 +44,20 @@ function fenced(text: string, max = 1400): string {
 }
 
 /**
- * Approval buttons and agent questions posted into a task thread. Approvals answer to the
- * owner only; anyone allowed to use the agents may answer its questions.
+ * Approval buttons and agent questions posted into a task thread. Approvals answer to whoever
+ * started the task and the owner; anyone allowed to use the agents may answer its questions.
  */
 export class Prompts {
   private readonly pending = new Map<string, Pending>();
 
-  constructor(
-    private readonly canApprove: (userId: string) => boolean,
-    private readonly canAnswer: (userId: string) => boolean,
-  ) {}
+  constructor(private readonly access: Access) {}
 
-  async approval(channel: PromptChannel, request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> {
+  async approval(
+    channel: PromptChannel,
+    taskOwnerId: string,
+    request: ApprovalRequest,
+    signal: AbortSignal,
+  ): Promise<ApprovalDecision> {
     const id = randomUUID();
     const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
       new ButtonBuilder().setCustomId(`approval:${id}:allow`).setLabel("Approve").setStyle(ButtonStyle.Success),
@@ -68,12 +73,17 @@ export class Prompts {
       ...(request.reason ? [`-# ${request.reason.replace(/\n/g, " ")}`] : []),
     ].join("\n");
     const message = await channel.send({ content, components: [row], allowedMentions: NO_MENTIONS });
-    const [decision] = await this.wait(id, { kind: "approval", message }, signal);
+    const [decision] = await this.wait(id, { kind: "approval", taskOwnerId, message }, signal);
     return (decision as ApprovalDecision | undefined) ?? "deny";
   }
 
   /** Asks each question in turn and collects the answers by question ID. */
-  async questions(channel: PromptChannel, questions: Question[], signal: AbortSignal): Promise<Answers> {
+  async questions(
+    channel: PromptChannel,
+    taskOwnerId: string,
+    questions: Question[],
+    signal: AbortSignal,
+  ): Promise<Answers> {
     const answers: Answers = {};
     for (const question of questions) {
       if (signal.aborted) break;
@@ -124,7 +134,7 @@ export class Prompts {
         .map((option) => `- **${option.label}**: ${option.description}`);
       const content = [`**${question.header || "Question"}:** ${question.question}`, ...descriptions].join("\n");
       const message = await channel.send({ content, components: rows.slice(0, 5), allowedMentions: NO_MENTIONS });
-      answers[question.id] = await this.wait(id, { kind: "question", message, question }, signal);
+      answers[question.id] = await this.wait(id, { kind: "question", taskOwnerId, message, question }, signal);
     }
     return answers;
   }
@@ -139,10 +149,18 @@ export class Prompts {
       await interaction.reply({ content: "This prompt is no longer waiting for an answer.", flags: MessageFlags.Ephemeral });
       return true;
     }
-    const allowed = pending.kind === "approval" ? this.canApprove(interaction.user.id) : this.canAnswer(interaction.user.id);
+    const { id: userId } = interaction.user;
+    const allowed =
+      pending.kind === "approval"
+        ? this.access.canApprove(userId, interaction.member, pending.taskOwnerId)
+        : this.access.canUse(userId, interaction.member);
     if (!allowed) {
       await interaction.reply({
-        content: pending.kind === "approval" ? "Only the owner can approve agent actions." : "You don't have access to these agents.",
+        content:
+          pending.kind === "approval"
+            ? `Only <@${pending.taskOwnerId}>, who started this task, or the bot's owner can approve this.`
+            : "You need the AgentDock User role to use these agents.",
+        allowedMentions: NO_MENTIONS,
         flags: MessageFlags.Ephemeral,
       });
       return true;
