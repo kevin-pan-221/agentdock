@@ -12,7 +12,7 @@ The bot is a single Node process that runs on the machine with the agents. It co
 
 - State is a local SQLite file: workspaces, access grants, task sessions, and alert hooks.
 - Agents run only in folders the owner added with `/workspace add`. Discord input never supplies a path, executable, or environment variable.
-- Approvals answer to the owner alone. Granted users can start tasks and answer questions.
+- Access is a Discord role, AgentDock User, so it's given and taken away with Discord's own tools. Role holders can start tasks, answer questions, and approve actions in tasks they started; the owner can approve anywhere and alone manages workspaces and alerts.
 - GitHub alerts use a Discord channel webhook's `/github` endpoint, registered on the repository with the owner's `gh` login. Nothing has to be reachable from the internet.
 
 ## Consequences

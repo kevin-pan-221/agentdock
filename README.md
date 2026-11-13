@@ -19,7 +19,7 @@ The bot runs on the machine that has the agents installed and signed in. Agent l
    npm start
    ```
 
-The owner is whoever owns the bot application in the developer portal, and the server is the one you invited it to; set `OWNER_DISCORD_ID` or `GUILD_ID` in `.env` to override either. On first start the bot creates a `#tasks` forum (or a text channel where forums aren't available), `#alerts`, and an **Agent Users** role, and registers its slash commands.
+The owner is whoever owns the bot application in the developer portal, and the server is the one you invited it to; set `OWNER_DISCORD_ID` or `GUILD_ID` in `.env` to override either. On first start the bot creates a `#tasks` forum (or a text channel where forums aren't available), `#alerts`, and an **AgentDock User** role, and registers its slash commands.
 
 ## Using it
 
@@ -32,7 +32,9 @@ The owner is whoever owns the bot application in the developer portal, and the s
 
 ### Access
 
-Only the owner can use the bot at first. `/access grant user:@someone` lets someone start tasks and answer questions; approvals always stay with the owner. `/access revoke` and `/access list` undo and show it.
+Give someone the **AgentDock User** role (Server Settings → Members, or right-click them → Roles) and they can start tasks, follow up, answer the agent's questions, and approve or deny actions in tasks they started. Take the role away and they lose all of that at once. You, the owner, can approve in any task and are the only one who can manage workspaces, alerts and `/setup`. Anyone with Discord's Manage Roles permission can hand out the role, so keep that permission to people you trust.
+
+Agents run on your machine as you, so only give the role to people you'd let run commands in your workspaces.
 
 ### Pull request alerts
 

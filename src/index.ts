@@ -8,6 +8,7 @@ import {
   type Guild,
   type Message,
 } from "discord.js";
+import { Access } from "./access.js";
 import { Alerts } from "./alerts.js";
 import { ClaudeRunner } from "./agents/claude.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
@@ -24,9 +25,8 @@ const store = new Store(join(config.DATA_DIR, "state.sqlite"));
 // Both are settled once the bot connects; until then nothing is handled.
 let ownerId = "";
 let guild: Guild | undefined;
-const isOwner = (userId: string) => ownerId !== "" && userId === ownerId;
-const canUse = (userId: string) => isOwner(userId) || store.hasAccess(userId);
-const prompts = new Prompts(isOwner, canUse);
+const access = new Access(() => ownerId, () => store.setting("roleId"));
+const prompts = new Prompts(access);
 const tasks = new TaskManager(
   store,
   {
@@ -57,12 +57,9 @@ const context: CommandContext = {
   store,
   tasks,
   alerts,
-  get ownerId() {
-    return ownerId;
-  },
   defaultAgent: config.DEFAULT_AGENT,
-  canUse,
-  setup: () => setup(true),
+  access,
+  setup,
 };
 
 client.once(Events.ClientReady, async (ready) => {
@@ -104,8 +101,8 @@ client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot || !guild || message.guildId !== guild.id || !client.user) return;
   if (!message.mentions.users.has(client.user.id) || !message.channel.isThread()) return;
   const thread = message.channel;
-  if (!canUse(message.author.id)) {
-    await message.reply("You don't have access to these agents. Ask the owner for /access grant.").catch(() => {});
+  if (!access.canUse(message.author.id, message.member)) {
+    await message.reply("You need the AgentDock User role to use these agents.").catch(() => {});
     return;
   }
   const text = message.content.replace(new RegExp(`<@!?${client.user.id}>`, "g"), "").trim();
