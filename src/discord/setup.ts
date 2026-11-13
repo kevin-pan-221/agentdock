@@ -9,7 +9,7 @@ import {
 import type { Store } from "../store.js";
 
 export const ROLE_NAME = "AgentDock User";
-export const STATUS_TAGS = ["Working", "Needs you", "Done", "Stopped", "Failed"] as const;
+export const STATUS_TAGS = ["New", "Working", "Needs you", "Done", "Stopped", "Failed"] as const;
 export type StatusTag = (typeof STATUS_TAGS)[number];
 export const AGENT_TAGS = ["Claude Code", "Codex"] as const;
 
@@ -62,7 +62,7 @@ export async function ensureSetup(guild: Guild, store: Store): Promise<GuildSetu
       return await guild.channels.create({
         name: "tasks",
         type: ChannelType.GuildForum,
-        topic: "One post per task. Start with /task start, or make a post that mentions the bot.",
+        topic: "One post per task. Start one with /task or a new post, pick a project, then mention the bot.",
         availableTags: [...AGENT_TAGS, ...STATUS_TAGS].map((name) => ({ name })),
         reason: "Agent Discord setup",
       });
@@ -71,7 +71,7 @@ export async function ensureSetup(guild: Guild, store: Store): Promise<GuildSetu
       return guild.channels.create({
         name: "tasks",
         type: ChannelType.GuildText,
-        topic: "Each task is a thread. Start one with /task start.",
+        topic: "Each task is a thread. Start one with /task.",
         reason: "Agent Discord setup",
       });
     }

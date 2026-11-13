@@ -10,9 +10,9 @@ ADR 0001 proposed a hosted control service plus a connector on each machine, joi
 
 The bot is a single Node process that runs on the machine with the agents. It connects to Discord as a normal bot and drives the agents directly: Claude Code through the Claude Agent SDK, Codex through `codex app-server` over stdio. Agent logins stay where the CLIs keep them; the bot never reads them.
 
-- State is a local SQLite file: workspaces, setup IDs, task sessions, and alert hooks.
-- Agents run only in folders the owner added with `/workspace add`. Discord input never supplies a path, executable, or environment variable.
-- Access is a Discord role, AgentDock User, so it's given and taken away with Discord's own tools. Role holders can start tasks, answer questions, and approve actions in tasks they started; the owner can approve anywhere and alone manages workspaces and alerts.
+- State is a local SQLite file: setup IDs, each task's project, agent and session, and alert hooks.
+- Agents run only in a folder directly inside `PROJECTS_DIR`, picked from a menu. Discord input never supplies a path, executable, or environment variable.
+- Access is a Discord role, AgentDock User, so it's given and taken away with Discord's own tools. Role holders can start tasks, answer questions, and approve actions in tasks they started; the owner can approve anywhere and alone manages alerts.
 - GitHub alerts use a Discord channel webhook's `/github` endpoint, registered on the repository with the owner's `gh` login. Nothing has to be reachable from the internet.
 
 ## Consequences

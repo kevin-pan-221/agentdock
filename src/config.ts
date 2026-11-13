@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { z } from "zod";
 
 const snowflake = z.string().regex(/^\d{17,20}$/, "must be a Discord ID (Developer Mode > Copy ID)");
@@ -10,6 +12,11 @@ const Env = z.object({
   GUILD_ID: snowflake.optional(),
   /** Where the bot keeps its SQLite state. Relative to the project folder. */
   DATA_DIR: z.string().default(".data"),
+  /** Every folder inside it is a project agents can work in. Defaults to just the bot's own folder. */
+  PROJECTS_DIR: z
+    .string()
+    .transform((path) => resolve(path === "~" || path.startsWith("~/") ? homedir() + path.slice(1) : path))
+    .optional(),
   DEFAULT_AGENT: z.enum(["claude", "codex"]).default("claude"),
   /** Leave unset to use each CLI's own default model. */
   CLAUDE_MODEL: z.string().min(1).optional(),
