@@ -1,36 +1,29 @@
 {
-  "name": "discord-control-plane",
+  "name": "agent-discord",
   "private": true,
   "type": "module",
-  "workspaces": [
-    "apps/*",
-    "packages/*"
-  ],
   "engines": {
     "node": ">=22.13"
   },
   "scripts": {
-    "dev": "tsx watch apps/control/src/index.ts",
-    "connector": "tsx apps/connector/src/index.ts",
-    "migrate": "tsx packages/db/src/migrate.ts",
+    "start": "node --env-file=.env --import tsx src/index.ts",
+    "dev": "node --env-file=.env --import tsx --watch src/index.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "tsx --test tests/*.test.ts",
     "check": "npm run lint && npm run typecheck && npm test"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.323",
     "discord.js": "14.28.1",
-    "pg": "8.16.3",
-    "ws": "8.23.0",
+    "tsx": "4.20.6",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "22.19.0",
-    "@types/pg": "8.15.6",
-    "@types/ws": "8.18.1",
     "eslint": "9.39.1",
-    "tsx": "4.20.6",
     "typescript": "5.9.3",
     "typescript-eslint": "8.46.4"
-  }
+  },
+  "description": "A Discord bot that runs your own Codex and Claude Code agents on your machine."
 }

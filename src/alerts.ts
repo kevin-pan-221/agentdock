@@ -1,0 +1,93 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import type { TextChannel } from "discord.js";
+import type { Store } from "./store.js";
+
+const run = promisify(execFile);
+
+export const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
+export const ALERT_EVENTS = ["pull_request", "pull_request_review", "pull_request_review_comment"];
+
+export class AlertError extends Error {}
+
+/** Runs the local GitHub CLI, which uses the owner's own `gh auth login`. */
+export type GhRunner = (args: string[]) => Promise<string>;
+
+export const gh: GhRunner = async (args) => {
+  try {
+    const { stdout } = await run("gh", args, { timeout: 30_000 });
+    return stdout;
+  } catch (cause) {
+    const error = cause as NodeJS.ErrnoException & { stderr?: string };
+    if (error.code === "ENOENT") throw new AlertError("The GitHub CLI (`gh`) isn't installed on this machine.");
+    const detail = (error.stderr ?? error.message).trim().split("\n").slice(-2).join(" ");
+    const hint = /admin:repo_hook|404|403/.test(detail)
+      ? " You may need `gh auth refresh -s admin:repo_hook`, and admin access to the repository."
+      : "";
+    throw new AlertError(`GitHub said: ${detail}.${hint}`);
+  }
+};
+
+/**
+ * Sends a repository's pull request activity to #alerts. GitHub posts straight to a Discord
+ * channel webhook's `/github` endpoint, so nothing here needs to be reachable from the internet.
+ */
+export class Alerts {
+  constructor(
+    private readonly store: Store,
+    private readonly runGh: GhRunner = gh,
+  ) {}
+
+  async connect(repo: string, channel: TextChannel): Promise<"connected" | "already"> {
+    if (!REPO_PATTERN.test(repo)) throw new AlertError("Use the form `owner/name`, e.g. `octocat/hello-world`.");
+    if (this.store.alertHook(repo) !== undefined) return "already";
+    const url = await this.webhookUrl(channel);
+    const args = [
+      "api",
+      "--method",
+      "POST",
+      `repos/${repo}/hooks`,
+      "-f",
+      "name=web",
+      "-F",
+      "active=true",
+      "-f",
+      `config[url]=${url}/github`,
+      "-f",
+      "config[content_type]=json",
+      ...ALERT_EVENTS.flatMap((event) => ["-f", `events[]=${event}`]),
+    ];
+    const created = JSON.parse(await this.runGh(args)) as { id?: number };
+    if (typeof created.id !== "number") throw new AlertError("GitHub didn't return a webhook ID.");
+    this.store.setAlertHook(repo, created.id);
+    return "connected";
+  }
+
+  async disconnect(repo: string): Promise<boolean> {
+    const hookId = this.store.alertHook(repo);
+    if (hookId === undefined) return false;
+    try {
+      await this.runGh(["api", "--method", "DELETE", `repos/${repo}/hooks/${hookId}`]);
+    } catch (error) {
+      // Already deleted on GitHub: forget it here too.
+      if (!(error instanceof AlertError && /404|Not Found/.test(error.message))) throw error;
+    }
+    this.store.removeAlertHook(repo);
+    return true;
+  }
+
+  repos(): string[] {
+    return this.store.alertRepos();
+  }
+
+  /** Reuses the bot's webhook on #alerts, creating one the first time. */
+  private async webhookUrl(channel: TextChannel): Promise<string> {
+    const savedId = this.store.setting("alertsWebhookId");
+    const hooks = await channel.fetchWebhooks();
+    const existing = savedId ? hooks.get(savedId) : undefined;
+    if (existing?.url) return existing.url;
+    const created = await channel.createWebhook({ name: "GitHub", reason: "Pull request alerts" });
+    this.store.setSetting("alertsWebhookId", created.id);
+    return created.url;
+  }
+}

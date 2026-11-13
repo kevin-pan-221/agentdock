@@ -1,0 +1,61 @@
+export type Provider = "claude" | "codex";
+
+export const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude Code", codex: "Codex" };
+
+/** Something the agent wants to do that needs the owner's permission first. */
+export interface ApprovalRequest {
+  /** Short label, e.g. "Run a command" or "Edit files". */
+  title: string;
+  /** What exactly will happen: the command, the files, or the tool input. */
+  detail: string;
+  reason?: string;
+}
+
+export type ApprovalDecision = "allow" | "allow_for_task" | "deny";
+
+export interface Question {
+  id: string;
+  header: string;
+  question: string;
+  options: { label: string; description: string }[];
+  multiSelect: boolean;
+}
+
+/** Answers by question ID; free-text answers are a single entry. */
+export type Answers = Record<string, string[]>;
+
+export interface TurnHandlers {
+  /** Streamed assistant text, in order. */
+  onText(delta: string): void;
+  /** A one-line summary of a tool call, e.g. "Running `npm test`". */
+  onActivity(summary: string): void;
+  approve(request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision>;
+  ask(questions: Question[], signal: AbortSignal): Promise<Answers>;
+}
+
+export interface TurnResult {
+  status: "completed" | "interrupted" | "failed";
+  /** The agent's session ID, to continue the conversation on the next turn. */
+  sessionId: string | null;
+  error?: string;
+}
+
+export interface TurnOptions {
+  /** Continue this session; omit to start a new one. */
+  sessionId: string | null;
+  cwd: string;
+  prompt: string;
+  handlers: TurnHandlers;
+  signal: AbortSignal;
+}
+
+export interface AgentRunner {
+  runTurn(options: TurnOptions): Promise<TurnResult>;
+  close?(): Promise<void>;
+}
+
+/** Keeps a summary readable in a single Discord line. */
+export function clip(text: string, max = 120): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
