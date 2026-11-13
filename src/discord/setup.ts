@@ -9,6 +9,8 @@ import {
 import type { Store } from "../store.js";
 
 export const ROLE_NAME = "AgentDock User";
+/** What the first version called the role. */
+const OLD_ROLE_NAME = "Agent Users";
 export const STATUS_TAGS = ["New", "Working", "Needs you", "Done", "Stopped", "Failed"] as const;
 export type StatusTag = (typeof STATUS_TAGS)[number];
 export const AGENT_TAGS = ["Claude Code", "Codex"] as const;
@@ -51,6 +53,7 @@ export async function ensureSetup(guild: Guild, store: Store): Promise<GuildSetu
     const existing = guild.roles.cache.find((candidate) => candidate.name === ROLE_NAME);
     return existing ?? guild.roles.create({ name: ROLE_NAME, mentionable: false, reason: "Agent Discord setup" });
   }, (id) => guild.roles.fetch(id));
+  if (role.name === OLD_ROLE_NAME) await role.setName(ROLE_NAME, "Renamed for AgentDock").catch(() => {});
 
   const tasks = await findOrCreate<TasksChannel>(store, "tasksChannelId", async () => {
     const existing = guild.channels.cache.find(

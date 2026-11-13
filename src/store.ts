@@ -38,8 +38,13 @@ export class Store {
   constructor(file: string) {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
+    this.db.exec("PRAGMA journal_mode = WAL");
+    // The first version kept workspaces, grants, and tasks without a project or setup card.
+    // None of that carries over to project folders and roles, so those tables start fresh.
+    const columns = this.db.prepare("SELECT name FROM pragma_table_info('tasks')").all() as { name: string }[];
+    if (columns.some((column) => column.name === "workspace"))
+      this.db.exec("DROP TABLE tasks; DROP TABLE IF EXISTS workspaces; DROP TABLE IF EXISTS access;");
     this.db.exec(`
-      PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (
         thread_id TEXT PRIMARY KEY,
