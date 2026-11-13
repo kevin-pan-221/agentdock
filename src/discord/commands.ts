@@ -76,7 +76,7 @@ export const COMMANDS = [
         ),
     )
     .addSubcommand((sub) => sub.setName("list").setDescription("List connected repositories")),
-  new SlashCommandBuilder().setName("setup").setDescription("Re-create #tasks, #alerts and the Agent Users role if missing"),
+  new SlashCommandBuilder().setName("setup").setDescription("Re-create #tasks, #alerts and the AgentDock User role if missing"),
 ].map((command) => command.toJSON());
 
 export interface CommandContext {

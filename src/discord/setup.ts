@@ -37,7 +37,7 @@ export const REQUIRED_PERMISSIONS = [
 
 /**
  * Creates the #tasks channel (a forum, or a text channel with threads where forums aren't
- * available), #alerts, and the Agent Users role, reusing any that already exist.
+ * available), #alerts, and the AgentDock User role, reusing any that already exist.
  */
 export async function ensureSetup(guild: Guild, store: Store): Promise<GuildSetup> {
   const me = await guild.members.fetchMe();
