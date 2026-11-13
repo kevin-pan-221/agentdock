@@ -1,18 +1,24 @@
-import { join } from "node:path";
-import { Client, Events, GatewayIntentBits, type AnyThreadChannel, type Guild } from "discord.js";
+import { hostname } from "node:os";
+import { join, resolve } from "node:path";
+import { Client, Events, GatewayIntentBits, type Guild } from "discord.js";
 import { Access } from "./access.js";
 import { Alerts } from "./alerts.js";
 import { ClaudeRunner } from "./agents/claude.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
+import type { AgentRunner, Provider } from "./agents/types.js";
 import { loadConfig } from "./config.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
-import { Prompts } from "./discord/prompts.js";
 import { pickGuild, resolveOwner } from "./discord/identity.js";
+import { Prompts } from "./discord/prompts.js";
 import { ensureSetup, type GuildSetup } from "./discord/setup.js";
+import { Voices } from "./discord/voices.js";
+import { LocalHost } from "./hosts/local.js";
+import { DeviceServer } from "./hosts/remote.js";
 import { acquireLock } from "./lock.js";
 import { Projects } from "./projects.js";
-import { Store } from "./store.js";
-import { TaskError, TaskManager } from "./tasks.js";
+import { Registry } from "./registry.js";
+import { Router } from "./router.js";
+import { LOCAL_DEVICE, Store, type Agent } from "./store.js";
 
 const config = loadConfig();
 const releaseLock = (() => {
@@ -28,22 +34,23 @@ const store = new Store(join(config.DATA_DIR, "state.sqlite"));
 let ownerId = "";
 let guild: Guild | undefined;
 const access = new Access(() => ownerId, () => store.setting("roleId"));
-const prompts = new Prompts(access);
-const tasks = new TaskManager(
-  store,
-  {
-    claude: new ClaudeRunner(config.CLAUDE_MODEL),
-    codex: new CodexRunner(new CodexAppServer(config.CODEX_PATH), config.CODEX_MODEL),
-  },
-  prompts,
-  new Projects(config.PROJECTS_DIR),
-  access,
-  config.DEFAULT_AGENT,
-);
+
+const localRunners: Partial<Record<Provider, AgentRunner>> = {};
+if (config.LOCAL_AGENTS.includes("claude")) localRunners.claude = new ClaudeRunner(config.CLAUDE_MODEL);
+if (config.LOCAL_AGENTS.includes("codex"))
+  localRunners.codex = new CodexRunner(new CodexAppServer(config.CODEX_PATH), config.CODEX_MODEL);
+const localHost = new LocalHost(localRunners, new Projects(config.PROJECTS_DIR));
+
+const registry = new Registry(store, () => guild);
+const devices = new DeviceServer(store, (machine) => registry.register(machine));
+const host = (deviceId: string) => (deviceId === LOCAL_DEVICE ? localHost : devices.hosts.get(deviceId));
+const prompts = new Prompts();
+const router = new Router(store, host, prompts, access, new Voices(store));
 const alerts = new Alerts(store);
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages],
+  // Message content lets AgentDock see @agent role mentions and pass the thread to agents as context.
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
   allowedMentions: { parse: [] },
 });
 
@@ -58,11 +65,21 @@ const setup = (): Promise<GuildSetup> => {
   return setupPromise;
 };
 
+const serverUrl = config.PUBLIC_URL
+  ? `${config.PUBLIC_URL.replace(/^http/, "ws").replace(/\/+$/, "")}/connect`
+  : `ws://localhost:${config.PORT}/connect`;
+const connectCommand = config.CONNECT_COMMAND ?? `node ${resolve("bin/agentdock.mjs")}`;
+
 const context: CommandContext = {
   store,
-  tasks,
+  router,
+  registry,
+  devices,
   alerts,
   access,
+  connectLine: (code) => `${connectCommand} connect ${code} --server ${serverUrl}`,
+  reachable: config.PUBLIC_URL !== undefined,
+  online: (agent: Agent) => host(agent.deviceId)?.online ?? false,
   setup,
 };
 
@@ -80,20 +97,35 @@ client.once(Events.ClientReady, async (ready) => {
     console.error(error instanceof Error ? error.message : error);
     return { tasks: undefined };
   });
+  await registry.ensureRoles().catch((error: unknown) => console.error("Couldn't check agent roles", error));
+  if (localHost.providers.length)
+    await registry
+      .register({ deviceId: LOCAL_DEVICE, ownerId, label: hostname(), providers: localHost.providers })
+      .catch((error: unknown) => console.error("Couldn't add AgentDock's own agents", error));
   // Turns cut off by the last shutdown can't resume mid-way; say so where they were running.
-  for (const threadId of store.interruptedTasks()) {
-    store.setTaskStatus(threadId, "stopped");
-    const thread = await client.channels.fetch(threadId).catch(() => null);
-    if (thread?.isThread())
-      await thread.send("-# The bot restarted while this was running. Mention me to continue.").catch(() => {});
+  for (const session of store.interruptedSessions()) {
+    store.saveSession({ ...session, status: "stopped" });
+    const agent = store.agent(session.agentId);
+    const thread = await client.channels.fetch(session.threadId).catch(() => null);
+    if (thread?.isThread() && agent)
+      await thread.send(`-# AgentDock restarted while **${agent.name}** was working. Ping it to continue.`).catch(() => {});
   }
-  console.log(`Ready as ${ready.user.tag} in ${guild.name} (owner: ${ownerId})${tasksChannel ? `, tasks in #${tasksChannel.name}` : ""}.`);
+  try {
+    const port = await devices.listen(config.PORT, config.HOST);
+    console.log(`Connectors can reach AgentDock at ${serverUrl} (listening on ${config.HOST}:${port}).`);
+  } catch (error) {
+    console.error(`Couldn't listen for connectors on ${config.HOST}:${config.PORT}: ${error instanceof Error ? error.message : error}`);
+  }
+  const names = store.agents().map((agent) => agent.name);
+  console.log(
+    `Ready as ${ready.user.tag} in ${guild.name} (owner: ${ownerId})${tasksChannel ? `, tasks in #${tasksChannel.name}` : ""}. Agents: ${names.join(", ") || "none"}.`,
+  );
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!guild || interaction.guildId !== guild.id) return;
   try {
-    if ((await prompts.handle(interaction)) || (await tasks.handleCard(interaction))) return;
+    if ((await prompts.handle(interaction)) || (await router.handlePicker(interaction))) return;
     if (interaction.isAutocomplete()) await handleAutocomplete(interaction, context);
     else if (interaction.isChatInputCommand()) await handleCommand(interaction, context);
   } catch (error) {
@@ -102,38 +134,25 @@ client.on(Events.InteractionCreate, async (interaction) => {
 });
 
 client.on(Events.MessageCreate, async (message) => {
-  if (message.author.bot || !guild || message.guildId !== guild.id || !client.user) return;
-  if (!message.mentions.users.has(client.user.id) || !message.channel.isThread()) return;
-  const thread = message.channel;
+  if (message.author.bot || message.webhookId || !guild || message.guildId !== guild.id || !client.user) return;
+  const agents = message.mentions.roles.map((role) => store.agentByRole(role.id)).filter((agent) => agent !== undefined);
+  const mentionsBot = message.mentions.users.has(client.user.id);
+  if (!agents.length && !mentionsBot) return;
   if (!access.canUse(message.author.id, message.member)) {
-    await message.reply("You need the AgentDock User role to use these agents.").catch(() => {});
+    await message.reply("You need the AgentDock User role to use AgentDock's agents.").catch(() => {});
     return;
   }
-  const text = message.content.replace(new RegExp(`<@!?${client.user.id}>`, "g"), "").trim();
+  const text = message.content.replace(/<@[!&]?\d+>/g, "").trim();
   try {
-    if (!store.task(thread.id)) {
-      if (!(await isUserPost(thread))) return;
-      await tasks.attach(thread);
+    if (!text) return;
+    if (!(await router.handle(message, agents, text))) {
+      const yours = store.agents().filter((agent) => agent.ownerId === message.author.id || agent.shared);
+      const list = yours.length ? yours.map((agent) => `<@&${agent.roleId}>`).join(", ") : "none yet: connect yours with `/agents connect`";
+      await message.reply({ content: `Ping an agent rather than me. Agents you can use: ${list}`, allowedMentions: { parse: [] } });
     }
-    if (text) await tasks.prompt(thread, message, text);
   } catch (error) {
-    await message.reply(error instanceof TaskError ? error.message : "Something went wrong; the details are in the bot's log.").catch(() => {});
-    if (!(error instanceof TaskError)) console.error("Message handling failed", error);
-  }
-});
-
-/** Someone made a post in the #tasks forum themselves (posts from /task are already tasks). */
-async function isUserPost(thread: AnyThreadChannel): Promise<boolean> {
-  const { tasks: tasksChannel } = await setup();
-  return thread.parentId === tasksChannel.id && thread.ownerId !== client.user?.id;
-}
-
-client.on(Events.ThreadCreate, async (thread, newlyCreated) => {
-  if (!newlyCreated || !guild || thread.guildId !== guild.id) return;
-  try {
-    if (await isUserPost(thread)) await tasks.attach(thread);
-  } catch (error) {
-    console.error("Couldn't set up a new post", error);
+    console.error("Message handling failed", error);
+    await message.reply("Something went wrong; the details are in AgentDock's log.").catch(() => {});
   }
 });
 
@@ -141,7 +160,9 @@ let stopping = false;
 async function shutdown(code = 0) {
   if (stopping) return;
   stopping = true;
-  await tasks.shutdown().catch(() => {});
+  router.shutdown();
+  await localHost.close().catch(() => {});
+  await devices.close().catch(() => {});
   await client.destroy();
   store.close();
   releaseLock();
@@ -150,4 +171,14 @@ async function shutdown(code = 0) {
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
 
-await client.login(config.DISCORD_TOKEN);
+try {
+  await client.login(config.DISCORD_TOKEN);
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(
+    /disallowed intents/i.test(message)
+      ? "Turn on Message Content Intent: Discord developer portal > your AgentDock app > Bot > Privileged Gateway Intents, then start again."
+      : `Couldn't log in to Discord: ${message}`,
+  );
+  await shutdown(1);
+}

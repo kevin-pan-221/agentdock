@@ -6,18 +6,37 @@ import {
 } from "discord.js";
 import type { Access } from "../access.js";
 import { AlertError, type Alerts } from "../alerts.js";
-import { PROVIDER_NAMES } from "../agents/types.js";
-import type { Store } from "../store.js";
-import { TaskError, type TaskManager } from "../tasks.js";
+import type { DeviceServer } from "../hosts/remote.js";
+import type { Registry } from "../registry.js";
+import type { Router } from "../router.js";
+import { LOCAL_DEVICE, type Agent, type Store } from "../store.js";
 import type { GuildSetup } from "./setup.js";
 
 export const COMMANDS = [
   new SlashCommandBuilder()
     .setName("task")
-    .setDescription("Open a new task thread; pick a project and agent there")
-    .addStringOption((option) => option.setName("title").setDescription("Optional; otherwise named after your first message")),
-  new SlashCommandBuilder().setName("stop").setDescription("Stop the agent working in this task"),
-  new SlashCommandBuilder().setName("status").setDescription("Show this task, or every task that's running"),
+    .setDescription("Open a task thread, then ping an agent in it")
+    .addStringOption((option) => option.setName("title").setDescription("Optional; otherwise named after your first request")),
+  new SlashCommandBuilder().setName("stop").setDescription("Stop the agents working in this thread"),
+  new SlashCommandBuilder().setName("status").setDescription("Show the agents in this thread, or every thread with one working"),
+  new SlashCommandBuilder()
+    .setName("agents")
+    .setDescription("Connect and manage the agents on your machines")
+    .addSubcommand((sub) => sub.setName("connect").setDescription("Get a command that connects your machine's Claude Code or Codex"))
+    .addSubcommand((sub) => sub.setName("list").setDescription("Every connected agent and whether it's online"))
+    .addSubcommand((sub) =>
+      sub
+        .setName("share")
+        .setDescription("Let everyone with the AgentDock User role ping one of your agents")
+        .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true))
+        .addBooleanOption((option) => option.setName("shared").setDescription("Shared with everyone (default) or just you").setRequired(false)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("remove")
+        .setDescription("Remove one of your agents")
+        .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true)),
+    ),
   new SlashCommandBuilder()
     .setName("alerts")
     .setDescription("GitHub pull request alerts in #alerts (owner only)")
@@ -31,29 +50,40 @@ export const COMMANDS = [
       sub
         .setName("disconnect")
         .setDescription("Stop alerts for a repository")
-        .addStringOption((option) =>
-          option.setName("repo").setDescription("owner/name").setRequired(true).setAutocomplete(true),
-        ),
+        .addStringOption((option) => option.setName("repo").setDescription("owner/name").setRequired(true).setAutocomplete(true)),
     )
     .addSubcommand((sub) => sub.setName("list").setDescription("List connected repositories")),
 ].map((command) => command.toJSON());
 
 export interface CommandContext {
   store: Store;
-  tasks: TaskManager;
+  router: Router;
+  registry: Registry;
+  devices: DeviceServer;
   alerts: Alerts;
   access: Access;
+  /** The command someone runs to connect a machine with this pairing code. */
+  connectLine(code: string): string;
+  /** False when other machines can't reach AgentDock yet (no PUBLIC_URL). */
+  reachable: boolean;
+  online(agent: Agent): boolean;
   setup(): Promise<GuildSetup>;
 }
 
 export async function handleAutocomplete(interaction: AutocompleteInteraction, context: CommandContext) {
   const typed = interaction.options.getFocused().toLowerCase();
+  const names =
+    interaction.commandName === "alerts"
+      ? context.alerts.repos()
+      : context.store
+          .agents()
+          .filter((agent) => agent.ownerId === interaction.user.id || context.access.isOwner(interaction.user.id))
+          .map((agent) => agent.name);
   await interaction.respond(
-    context.alerts
-      .repos()
-      .filter((repo) => repo.toLowerCase().includes(typed))
+    names
+      .filter((name) => name.toLowerCase().includes(typed))
       .slice(0, 25)
-      .map((repo) => ({ name: repo, value: repo })),
+      .map((name) => ({ name, value: name })),
   );
 }
 
@@ -64,9 +94,7 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
     const { role } = await context.setup().catch(() => ({ role: undefined }));
     await reply(
       interaction,
-      ownerOnly
-        ? "Only the bot's owner can do that."
-        : `You need the ${role ? `<@&${role.id}>` : "AgentDock User"} role to use these agents.`,
+      ownerOnly ? "Only the bot's owner can do that." : `You need the ${role ? `<@&${role.id}>` : "AgentDock User"} role to use AgentDock.`,
     );
     return;
   }
@@ -75,42 +103,72 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
       case "task": {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const { tasks } = await context.setup();
-        const thread = await context.tasks.create(tasks, userId, interaction.options.getString("title"));
-        return await interaction.editReply(`Opened ${thread}. Pick a project there, then mention me.`);
+        const thread = await context.router.open(tasks, userId, interaction.options.getString("title"));
+        return await interaction.editReply(`Opened ${thread}. Ping an agent there to start.`);
       }
-      case "stop":
-        return await stopCommand(interaction, context);
-      case "status":
-        return await statusCommand(interaction, context);
+      case "stop": {
+        const stopped = context.router.stop(interaction.channelId, userId);
+        if (!stopped.length) return reply(interaction, "Nothing you can stop is running here.");
+        return await interaction.reply({ content: `Stopping ${stopped.join(", ")}… (<@${userId}>)`, allowedMentions: { parse: [] } });
+      }
+      case "status": {
+        const lines = context.router.status(interaction.channelId);
+        if (lines.length) return reply(interaction, lines.join("\n"));
+        const running = context.router.running();
+        return reply(interaction, running.length ? running.map((id) => `- <#${id}>`).join("\n") : "No agents are working right now.");
+      }
+      case "agents":
+        return await agentsCommand(interaction, context);
       case "alerts":
         return await alertsCommand(interaction, context);
     }
   } catch (error) {
-    const known = error instanceof TaskError || error instanceof AlertError;
+    const known = error instanceof AlertError;
     if (!known) console.error(`/${interaction.commandName} failed`, error);
-    await reply(interaction, known ? error.message : "Something went wrong; the details are in the bot's log.");
+    await reply(interaction, known ? error.message : "Something went wrong; the details are in AgentDock's log.");
   }
 }
 
-async function stopCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {
-  const task = context.store.task(interaction.channelId);
-  if (!task) return reply(interaction, "Run this inside a task's thread.");
-  if (interaction.user.id !== task.ownerId && !context.access.isOwner(interaction.user.id))
-    return reply(interaction, "Only whoever opened this task, or the bot's owner, can stop it.");
-  if (!context.tasks.stop(task.threadId)) return reply(interaction, "Nothing is running here.");
-  await interaction.reply({ content: `Stopping… (<@${interaction.user.id}>)`, allowedMentions: { parse: [] } });
-}
-
-async function statusCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {
-  const task = context.store.task(interaction.channelId);
-  if (task) {
-    // A task still marked working with no live turn was cut off by a restart.
-    const status = task.status === "working" && !context.tasks.isRunning(task.threadId) ? "stopped" : task.status;
-    const where = task.project ? ` in \`${task.project}\`` : "";
-    return reply(interaction, `**${PROVIDER_NAMES[task.provider]}**${where} · ${status} · opened by <@${task.ownerId}>`);
+async function agentsCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {
+  const sub = interaction.options.getSubcommand();
+  const userId = interaction.user.id;
+  if (sub === "connect") {
+    const code = context.devices.createPairing(userId);
+    const lines = [
+      "Run this on the machine with your Claude Code or Codex, in the folder that holds your repos:",
+      "```",
+      context.connectLine(code),
+      "```",
+      "-# The code works once, for 10 minutes. Your agents show up here as soon as it connects; keep it running.",
+    ];
+    if (!context.reachable)
+      lines.push("-# Other machines can't reach AgentDock yet, so for now this only works on AgentDock's own machine. The owner sets PUBLIC_URL to fix that.");
+    return reply(interaction, lines.join("\n"));
   }
-  const running = context.tasks.running();
-  return reply(interaction, running.length ? running.map((id) => `- <#${id}>`).join("\n") : "No tasks are running.");
+  if (sub === "list") {
+    const agents = context.store.agents();
+    if (!agents.length) return reply(interaction, "No agents yet. Connect yours with `/agents connect`.");
+    const lines = agents.map((agent) => {
+      const state = context.online(agent) ? "🟢 online" : "⚫ offline";
+      const sharing = agent.shared ? "shared" : "owner only";
+      return `<@&${agent.roleId}> · <@${agent.ownerId}> · ${state} · ${sharing}`;
+    });
+    return reply(interaction, lines.join("\n"));
+  }
+  const name = interaction.options.getString("agent", true);
+  const agent = context.store.agents().find((candidate) => candidate.name === name);
+  if (!agent) return reply(interaction, `There's no agent called **${name}**.`);
+  const mayManage = agent.ownerId === userId || (sub === "remove" && context.access.isOwner(userId));
+  if (!mayManage) return reply(interaction, `**${agent.name}** belongs to <@${agent.ownerId}>.`);
+  if (sub === "share") {
+    const shared = interaction.options.getBoolean("shared") ?? true;
+    context.registry.setShared(agent, shared);
+    return reply(interaction, shared ? `Anyone with the AgentDock User role can now ping **${agent.name}**. Approvals still come to you.` : `Only you can ping **${agent.name}** now.`);
+  }
+  const { machineRemoved } = await context.registry.remove(agent);
+  if (machineRemoved) context.devices.hosts.get(agent.deviceId)?.close();
+  const local = agent.deviceId === LOCAL_DEVICE ? " It comes back when AgentDock restarts, unless it's removed from LOCAL_AGENTS." : "";
+  return reply(interaction, `Removed **${agent.name}**.${machineRemoved ? " That machine is disconnected; connecting it again needs a new code." : ""}${local}`);
 }
 
 async function alertsCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {

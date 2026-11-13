@@ -1,52 +1,50 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { Store } from "../src/store.js";
+import { Store, type Agent } from "../src/store.js";
 
-test("tasks start new, then keep their setup, session and status", () => {
+const agent: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false };
+
+test("machines, agents and per-thread sessions round-trip", () => {
   const store = new Store(":memory:");
-  store.createTask({ threadId: "t", provider: "claude", project: null, ownerId: "1", title: "New task" });
-  assert.equal(store.task("t")?.status, "new");
-  assert.deepEqual(store.interruptedTasks(), [], "a task that hasn't started isn't interrupted");
+  store.createDevice({ id: "d1", ownerId: "amy", label: "laptop", tokenHash: "h" });
+  assert.equal(store.deviceByTokenHash("h")?.id, "d1");
+  store.saveAgent(agent);
+  store.saveAgent({ ...agent, shared: true });
+  assert.deepEqual(store.agentByRole("r1"), { ...agent, shared: true });
+  assert.deepEqual(store.agentsForDevice("d1").map((saved) => saved.name), ["amy's Codex"]);
 
-  store.setTaskSetup("t", { provider: "codex", project: "api" });
-  store.setTaskCard("t", "card");
-  store.setTaskStatus("t", "working");
-  assert.deepEqual(store.interruptedTasks(), ["t"]);
-  store.setTaskSession("t", "s1");
-  store.setTaskStatus("t", "done");
-  assert.deepEqual(store.task("t"), {
-    threadId: "t", provider: "codex", project: "api", ownerId: "1", sessionId: "s1", status: "done", title: "New task", cardId: "card",
-  });
-  assert.deepEqual(store.interruptedTasks(), []);
+  store.saveSession({ threadId: "t", agentId: agent.id, project: "api", sessionId: null, status: "working", seenMessageId: "5" });
+  assert.equal(store.interruptedSessions().length, 1);
+  store.saveSession({ threadId: "t", agentId: agent.id, project: "api", sessionId: "s1", status: "done", seenMessageId: "9" });
+  assert.deepEqual(store.session("t", agent.id)?.sessionId, "s1");
+  assert.equal(store.interruptedSessions().length, 0);
+
+  store.removeAgent(agent.id);
+  assert.equal(store.sessions("t").length, 0);
+  store.removeDevice("d1");
+  assert.equal(store.deviceByTokenHash("h"), undefined);
   store.close();
 });
 
-test("a database from the first version is upgraded, keeping its settings", async () => {
-  const { DatabaseSync } = await import("node:sqlite");
-  const { mkdtempSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
+test("a database from an earlier version keeps its settings and drops the old task tables", () => {
   const file = join(mkdtempSync(join(tmpdir(), "store-")), "state.sqlite");
   const old = new DatabaseSync(file);
   old.exec(`
     CREATE TABLE workspaces (alias TEXT PRIMARY KEY, path TEXT NOT NULL);
-    CREATE TABLE access (user_id TEXT PRIMARY KEY);
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE tasks (thread_id TEXT PRIMARY KEY, provider TEXT NOT NULL, workspace TEXT NOT NULL,
-      owner_id TEXT NOT NULL, session_id TEXT, status TEXT NOT NULL, title TEXT NOT NULL);
+    CREATE TABLE tasks (thread_id TEXT PRIMARY KEY, provider TEXT NOT NULL, workspace TEXT NOT NULL);
     INSERT INTO settings VALUES ('tasksChannelId', '123');
-    INSERT INTO tasks VALUES ('old', 'claude', 'api', '1', NULL, 'working', 'Old');
   `);
   old.close();
-
   const store = new Store(file);
   assert.equal(store.setting("tasksChannelId"), "123");
-  assert.equal(store.task("old"), undefined);
-  store.createTask({ threadId: "t", provider: "claude", project: "api", ownerId: "1", title: "New" });
-  assert.equal(store.task("t")?.project, "api");
+  store.saveAgent(agent);
   store.close();
-  // Opening it again leaves the new tables alone.
   const again = new Store(file);
-  assert.equal(again.task("t")?.title, "New");
+  assert.equal(again.agent(agent.id)?.name, "amy's Codex", "reopening keeps the new tables");
   again.close();
 });

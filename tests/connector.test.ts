@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { AgentRunner, TurnHandlers, TurnOptions } from "../src/agents/types.js";
+import { Connector } from "../src/connector/client.js";
+import { LocalHost } from "../src/hosts/local.js";
+import { DeviceServer } from "../src/hosts/remote.js";
+import { Projects } from "../src/projects.js";
+import { Store } from "../src/store.js";
+
+/** A stand-in agent that asks to run `ls`, then reports what it was told. */
+const fakeAgent = (seen: TurnOptions[]): AgentRunner => ({
+  runTurn: async (options) => {
+    seen.push(options);
+    options.handlers.onActivity("Running `ls`");
+    const decision = await options.handlers.approve({ title: "Run a command", detail: "ls" }, options.signal);
+    options.handlers.onText(`decision=${decision}`);
+    return { status: "completed", sessionId: "s1" };
+  },
+});
+
+function events() {
+  let welcomed: (value: { names: string[]; token: string | undefined }) => void = () => {};
+  let rejected: (reason: string) => void = () => {};
+  return {
+    welcome: new Promise<{ names: string[]; token: string | undefined }>((resolve) => (welcomed = resolve)),
+    rejection: new Promise<string>((resolve) => (rejected = resolve)),
+    handlers: {
+      welcome: (agents: { name: string }[], token: string | undefined) => welcomed({ names: agents.map((agent) => agent.name), token }),
+      rejected: (reason: string) => rejected(reason),
+      disconnected: () => {},
+    },
+  };
+}
+
+test("a machine pairs with a code, runs a turn with an approval, and reconnects with its token", async () => {
+  const root = mkdtempSync(join(tmpdir(), "connector-"));
+  mkdirSync(join(root, "api"));
+  const store = new Store(":memory:");
+  const devices = new DeviceServer(store, async (machine) =>
+    machine.providers.map((provider) => ({ provider, name: `amy's ${provider}` })),
+  );
+  const port = await devices.listen(0, "127.0.0.1");
+  const url = `ws://127.0.0.1:${port}/connect`;
+  const seen: TurnOptions[] = [];
+  const host = new LocalHost({ codex: fakeAgent(seen) }, new Projects(root));
+
+  const code = devices.createPairing("amy");
+  const first = events();
+  const connector = new Connector(url, { code }, host, "laptop", first.handlers);
+  connector.start();
+  const { names, token } = await first.welcome;
+  assert.deepEqual(names, ["amy's codex"]);
+  assert.ok(token);
+
+  const [deviceId, remote] = [...devices.hosts.entries()][0]!;
+  assert.equal(store.device(deviceId)?.ownerId, "amy");
+  assert.deepEqual(await remote.projects(), ["api"]);
+
+  let text = "";
+  const activity: string[] = [];
+  const handlers: TurnHandlers = {
+    onText: (delta) => void (text += delta),
+    onActivity: (line) => void activity.push(line),
+    approve: async (request) => (request.detail === "ls" ? "allow_for_task" : "deny"),
+    ask: async () => ({}),
+  };
+  const result = await remote.runTurn("codex", { project: "api", sessionId: null, prompt: "go", handlers, signal: new AbortController().signal });
+  assert.deepEqual(result, { status: "completed", sessionId: "s1" });
+  assert.equal(seen[0]?.cwd, join(root, "api"));
+  assert.equal(text, "decision=allow_for_task");
+  assert.deepEqual(activity, ["Running `ls`"]);
+
+  // A project name that isn't a folder on that machine never runs.
+  const refused = await remote.runTurn("codex", { project: "../etc", sessionId: null, prompt: "go", handlers, signal: new AbortController().signal });
+  assert.equal(refused.status, "failed");
+  assert.equal(seen.length, 1);
+
+  connector.stop();
+  const again = events();
+  const reconnected = new Connector(url, { token: token! }, host, "laptop", again.handlers);
+  reconnected.start();
+  assert.deepEqual((await again.welcome).token, undefined, "the token is only handed out once");
+  reconnected.stop();
+
+  const used = events();
+  new Connector(url, { code }, host, "laptop", used.handlers).start();
+  assert.match(await used.rejection, /wrong or expired/, "a code works only once");
+
+  const forgotten = events();
+  store.removeDevice(deviceId);
+  new Connector(url, { token: token! }, host, "laptop", forgotten.handlers).start();
+  assert.match(await forgotten.rejection, /disconnected/);
+  await devices.close();
+});
+
+test("a turn on a machine that drops off fails instead of hanging", async () => {
+  const root = mkdtempSync(join(tmpdir(), "connector-"));
+  mkdirSync(join(root, "api"));
+  const devices = new DeviceServer(new Store(":memory:"), async () => [{ provider: "claude", name: "amy's Claude" }]);
+  const port = await devices.listen(0, "127.0.0.1");
+  const hanging: AgentRunner = { runTurn: (options) => new Promise((resolve) => options.signal.addEventListener("abort", () => resolve({ status: "interrupted", sessionId: null }))) };
+  const host = new LocalHost({ claude: hanging }, new Projects(root));
+  const ready = events();
+  const connector = new Connector(`ws://127.0.0.1:${port}/connect`, { code: devices.createPairing("amy") }, host, "laptop", ready.handlers);
+  connector.start();
+  await ready.welcome;
+  const remote = [...devices.hosts.values()][0]!;
+  const handlers: TurnHandlers = { onText: () => {}, onActivity: () => {}, approve: async () => "deny", ask: async () => ({}) };
+  const turn = remote.runTurn("claude", { project: "api", sessionId: "keep", prompt: "go", handlers, signal: new AbortController().signal });
+  setTimeout(() => connector.stop(), 50);
+  const result = await turn;
+  assert.equal(result.status, "failed");
+  assert.equal(result.sessionId, "keep", "the session survives for the next try");
+  await devices.close();
+});

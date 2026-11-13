@@ -1,0 +1,308 @@
+import {
+  ActionRowBuilder,
+  ChannelType,
+  ForumChannel,
+  MessageFlags,
+  StringSelectMenuBuilder,
+  type AnyThreadChannel,
+  type Collection,
+  type Interaction,
+  type Message,
+  type MessageActionRowComponentBuilder,
+} from "discord.js";
+import type { Access } from "./access.js";
+import { clip } from "./agents/types.js";
+import type { Prompts } from "./discord/prompts.js";
+import { LiveReply } from "./discord/render.js";
+import type { StatusTag, TasksChannel } from "./discord/setup.js";
+import type { Voices } from "./discord/voices.js";
+import type { AgentHost } from "./hosts/types.js";
+import type { Agent, Session, SessionStatus, Store } from "./store.js";
+
+const NO_MENTIONS = { parse: [] } as { parse: [] };
+const UNTITLED = "New task";
+/** How much of the thread an agent is shown when it's pinged. */
+const CONTEXT_MESSAGES = 50;
+const CONTEXT_CHARS = 12_000;
+
+const TAGS: Record<SessionStatus, StatusTag> = {
+  new: "New",
+  working: "Working",
+  waiting: "Needs you",
+  done: "Done",
+  stopped: "Stopped",
+  failed: "Failed",
+};
+
+interface ActiveTurn {
+  abort: AbortController;
+  /** Who pinged the agent this turn; they may stop it and answer its questions. */
+  userId: string;
+  queue: { text: string; userId: string; messageId: string }[];
+}
+
+/** A first ping that arrived before its agent knew which project to use. */
+interface WaitingForProject {
+  text: string;
+  userId: string;
+  messageId: string;
+}
+
+/**
+ * Sends each `@agent` ping in a thread to that agent's machine and streams the reply back under
+ * the agent's name. Every agent keeps its own session per thread, so several can work in one.
+ */
+export class Router {
+  private readonly active = new Map<string, ActiveTurn>();
+  private readonly waiting = new Map<string, WaitingForProject>();
+
+  constructor(
+    private readonly store: Store,
+    private readonly host: (deviceId: string) => AgentHost | undefined,
+    private readonly prompts: Prompts,
+    private readonly access: Access,
+    private readonly voices: Voices,
+  ) {}
+
+  /** Opens a task thread and lists the agents the person can ping in it. */
+  async open(channel: TasksChannel, userId: string, title: string | null): Promise<AnyThreadChannel> {
+    const name = (title && clip(title, 90)) || UNTITLED;
+    const intro = { content: this.intro(userId), allowedMentions: NO_MENTIONS };
+    const thread =
+      channel instanceof ForumChannel
+        ? await channel.threads.create({ name, message: intro, appliedTags: tagIds(channel, [TAGS.new]) })
+        : await channel.threads.create({ name, type: ChannelType.PublicThread });
+    if (!(channel instanceof ForumChannel)) await thread.send(intro);
+    this.store.createThread({ threadId: thread.id, ownerId: userId });
+    await thread.members.add(userId).catch(() => {});
+    return thread;
+  }
+
+  /** A message that pings one or more agents. Returns false when it pings none. */
+  async handle(message: Message, agents: Agent[], text: string): Promise<boolean> {
+    if (!agents.length) return false;
+    let thread: AnyThreadChannel;
+    if (message.channel.isThread()) thread = message.channel;
+    else if (message.channel.type === ChannelType.GuildText)
+      // A ping in a plain channel gets its own thread, so the work doesn't flood the channel.
+      thread = await message.startThread({ name: clip(text.split("\n")[0] || UNTITLED, 90) });
+    else return false;
+    this.store.createThread({ threadId: thread.id, ownerId: message.author.id });
+    for (const agent of agents) await this.ping(thread, agent, message, text);
+    return true;
+  }
+
+  /** Handles a project picker; false when the interaction isn't one. */
+  async handlePicker(interaction: Interaction): Promise<boolean> {
+    if (!interaction.isStringSelectMenu() || !interaction.customId.startsWith("pick:")) return false;
+    const agent = this.store.agent(interaction.customId.slice("pick:".length));
+    const threadId = interaction.channelId;
+    const key = `${threadId}:${agent?.id}`;
+    const waiting = this.waiting.get(key);
+    const reply = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: NO_MENTIONS });
+    if (!agent || !waiting) return reply("This choice has already been made."), true;
+    if (interaction.user.id !== waiting.userId && interaction.user.id !== agent.ownerId)
+      return reply(`Only <@${waiting.userId}> or <@${agent.ownerId}> can pick this.`), true;
+    const project = interaction.values[0];
+    if (!project) return true;
+    this.waiting.delete(key);
+    await interaction.update({ content: `**${agent.name}** will work in \`${project}\`.`, components: [], allowedMentions: NO_MENTIONS });
+    const session = this.session(threadId, agent);
+    this.store.saveSession({ ...session, project });
+    const thread = interaction.channel;
+    if (thread?.isThread()) void this.run(thread, agent, waiting);
+    return true;
+  }
+
+  /** Stops the agents working in a thread that this person may stop; returns their names. */
+  stop(threadId: string, userId: string): string[] {
+    const stopped: string[] = [];
+    for (const session of this.store.sessions(threadId)) {
+      const turn = this.active.get(`${threadId}:${session.agentId}`);
+      const agent = this.store.agent(session.agentId);
+      if (!turn || !agent) continue;
+      if (userId !== turn.userId && userId !== agent.ownerId && !this.access.isOwner(userId)) continue;
+      turn.queue.length = 0;
+      turn.abort.abort();
+      stopped.push(agent.name);
+    }
+    return stopped;
+  }
+
+  /** One line per agent that has worked in the thread. */
+  status(threadId: string): string[] {
+    return this.store.sessions(threadId).flatMap((session) => {
+      const agent = this.store.agent(session.agentId);
+      if (!agent) return [];
+      const running = this.active.has(`${threadId}:${agent.id}`);
+      const status = (session.status === "working" || session.status === "waiting") && !running ? "stopped" : session.status;
+      const offline = this.host(agent.deviceId)?.online ? "" : " · its machine is offline";
+      return [`**${agent.name}**${session.project ? ` in \`${session.project}\`` : ""} · ${status}${offline}`];
+    });
+  }
+
+  running(): string[] {
+    return [...new Set([...this.active.keys()].map((key) => key.split(":")[0]!))];
+  }
+
+  shutdown() {
+    for (const turn of this.active.values()) turn.abort.abort();
+  }
+
+  private async ping(thread: AnyThreadChannel, agent: Agent, message: Message, text: string) {
+    const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
+    if (!this.access.canPing(message.author.id, message.member, agent))
+      return reply(`**${agent.name}** runs on <@${agent.ownerId}>'s machine and isn't shared. They can share it with \`/agents share\`.`);
+    const host = this.host(agent.deviceId);
+    if (!host?.online)
+      return reply(`**${agent.name}** is offline: its machine isn't connected right now. <@${agent.ownerId}> can start it with \`agentdock start\`.`);
+    const key = `${thread.id}:${agent.id}`;
+    const ping = { text, userId: message.author.id, messageId: message.id };
+    const turn = this.active.get(key);
+    if (turn) {
+      turn.queue.push(ping);
+      await message.react("⏳").catch(() => {});
+      return;
+    }
+
+    const session = this.session(thread.id, agent);
+    const projects = await host.projects();
+    if (session.project && projects.includes(session.project)) return void this.run(thread, agent, ping);
+    if (session.project) await reply(`The project \`${session.project}\` is gone from ${agent.name}'s machine; pick another.`);
+    if (!projects.length) return reply(`**${agent.name}** has no project folders on its machine yet.`);
+    if (projects.length === 1) {
+      this.store.saveSession({ ...session, project: projects[0]! });
+      return void this.run(thread, agent, ping);
+    }
+    this.waiting.set(key, ping);
+    const menu = new StringSelectMenuBuilder()
+      .setCustomId(`pick:${agent.id}`)
+      .setPlaceholder("Pick a project")
+      .addOptions(projects.slice(0, 25).map((project) => ({ label: clip(project, 100), value: project })));
+    await thread.send({
+      content: `Which project should **${agent.name}** work in?`,
+      components: [new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(menu)],
+      allowedMentions: NO_MENTIONS,
+    });
+  }
+
+  private session(threadId: string, agent: Agent): Session {
+    return (
+      this.store.session(threadId, agent.id) ?? {
+        threadId,
+        agentId: agent.id,
+        project: null,
+        sessionId: null,
+        status: "new",
+        seenMessageId: null,
+      }
+    );
+  }
+
+  private async run(thread: AnyThreadChannel, agent: Agent, ping: WaitingForProject): Promise<void> {
+    const key = `${thread.id}:${agent.id}`;
+    const host = this.host(agent.deviceId);
+    const session = this.session(thread.id, agent);
+    if (!host || !session.project) return;
+    const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [] };
+    this.active.set(key, turn);
+    const prompt = await this.withContext(thread, agent, session, ping);
+    const save = (status: SessionStatus, sessionId = session.sessionId) => {
+      this.store.saveSession({ ...session, sessionId, status, seenMessageId: ping.messageId });
+      return this.setTag(thread, status);
+    };
+    if (thread.name === UNTITLED) await thread.setName(clip(ping.text.split("\n")[0] || UNTITLED, 90)).catch(() => {});
+    await save("working");
+    const reply = new LiveReply(await this.voices.sink(thread, agent));
+    const started = Date.now();
+    const audience = (userIds: string[]) => ({ agentName: agent.name, userIds: [...new Set(userIds)] });
+    const waitForPerson = async <T>(ask: () => Promise<T>): Promise<T> => {
+      await reply.flush();
+      await save("waiting");
+      try {
+        return await ask();
+      } finally {
+        if (!turn.abort.signal.aborted) await save("working");
+      }
+    };
+
+    const result = await host.runTurn(agent.provider, {
+      project: session.project,
+      sessionId: session.sessionId,
+      prompt,
+      signal: turn.abort.signal,
+      handlers: {
+        onText: (delta) => reply.append(delta),
+        onActivity: (summary) => reply.note(summary),
+        approve: (request, signal) =>
+          waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId]), request, signal)),
+        ask: (questions, signal) =>
+          waitForPerson(() => this.prompts.questions(thread, audience([ping.userId, agent.ownerId]), questions, signal)),
+      },
+    });
+
+    const took = formatDuration(Date.now() - started);
+    if (result.status === "completed") await reply.finish(`${took} · ping @${agent.name} to continue`);
+    else if (result.status === "interrupted") await reply.finish(`Stopped after ${took}.`);
+    else {
+      await reply.flush();
+      await thread.send({
+        content: `**${agent.name} couldn't finish:** ${clip(result.error ?? "unknown error", 1500)}`,
+        allowedMentions: NO_MENTIONS,
+      });
+    }
+    this.active.delete(key);
+    const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
+    await save(status, result.sessionId ?? session.sessionId);
+    // Pings that came in while the agent worked go to it together, in order.
+    const last = turn.queue.at(-1);
+    if (last) void this.run(thread, agent, { ...last, text: turn.queue.map((queued) => queued.text).join("\n\n") });
+  }
+
+  /**
+   * Adds what was said in the thread since this agent last looked, so an agent pinged after
+   * another can see that agent's replies and the people's messages in between.
+   */
+  private async withContext(thread: AnyThreadChannel, agent: Agent, session: Session, ping: WaitingForProject): Promise<string> {
+    // Discord fetches either before or after an ID, not between two, so take the latest and trim.
+    const fetched: Collection<string, Message> | null = await thread.messages
+      .fetch({ limit: CONTEXT_MESSAGES, before: ping.messageId })
+      .catch(() => null);
+    const seen = session.seenMessageId ? BigInt(session.seenMessageId) : 0n;
+    const lines = [...(fetched?.values() ?? [])]
+      .filter((message) => BigInt(message.id) > seen)
+      .filter((message) => message.content.trim() && !(message.webhookId && message.author.username === agent.name))
+      .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
+      .map((message) => `${message.member?.displayName ?? message.author.displayName}: ${message.cleanContent}`);
+    const author = (await thread.guild.members.fetch(ping.userId).catch(() => null))?.displayName ?? "Someone";
+    const request = `${author} (on Discord): ${ping.text}`;
+    if (!lines.length) return request;
+    let context = lines.join("\n");
+    if (context.length > CONTEXT_CHARS) context = `…${context.slice(-CONTEXT_CHARS)}`;
+    return `Recent messages in this Discord thread, oldest first:\n${context}\n\n${request}`;
+  }
+
+  private intro(userId: string): string {
+    const agents = this.store.agents().filter((agent) => agent.ownerId === userId || agent.shared);
+    const list = agents.length ? agents.map((agent) => `<@&${agent.roleId}>`).join(", ") : "none yet: connect yours with `/agents connect`";
+    return `Task opened by <@${userId}>. Ping an agent with what you'd like done.\n-# Agents you can use: ${list}`;
+  }
+
+  private async setTag(thread: AnyThreadChannel, status: SessionStatus) {
+    const parent = thread.parent;
+    if (!(parent instanceof ForumChannel)) return;
+    // With several agents in a thread, the tag shows whatever happened most recently.
+    await thread.setAppliedTags(tagIds(parent, [TAGS[status]])).catch(() => {});
+  }
+}
+
+function tagIds(forum: ForumChannel, names: string[]): string[] {
+  return forum.availableTags.filter((tag) => names.includes(tag.name)).map((tag) => tag.id);
+}
+
+export function formatDuration(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes}m ${seconds % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}

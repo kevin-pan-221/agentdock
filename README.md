@@ -1,52 +1,64 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# Agent Discord
+# AgentDock
 
-A Discord bot that runs **your own** Claude Code and Codex agents on **your own machine**. Start a task from Discord, watch the agent's reply stream into a thread, and answer its questions and approval requests with buttons. Pull request activity from GitHub lands in `#alerts`.
+One Discord bot that routes work to everyone's coding agents. Each person connects the Claude Code or Codex on their own machine, and it shows up in the server as a pingable agent such as **@amy's Codex**. Ping it in a thread, watch its reply stream in, and approve what it does with buttons. Pull request activity from GitHub lands in `#alerts`.
 
-The bot runs on the machine that has the agents installed and signed in. Agent logins never leave it: the bot drives the Claude Agent SDK and `codex app-server` locally, and only Discord messages go over the network.
-
-## Setup
-
-1. Install and sign in to the agents you want to use: `claude` (Claude Code) and/or `codex`. Install the GitHub CLI and run `gh auth login` if you want alerts.
-2. Create a Discord application at <https://discord.com/developers/applications>. Under **Bot**, reset and copy the token. No privileged intents are needed.
-3. Invite the bot with the `bot` and `applications.commands` scopes and these permissions: View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Manage Threads, Manage Channels, Manage Roles, Manage Webhooks, Embed Links, Read Message History.
-4. Configure and start it (Node 22.13+):
-
-   ```sh
-   npm ci
-   cp .env.example .env   # then paste in DISCORD_TOKEN
-   npm start
-   ```
-
-The owner is whoever owns the bot application in the developer portal, and the server is the one you invited it to; set `OWNER_DISCORD_ID` or `GUILD_ID` in `.env` to override either. On first start the bot creates a `#tasks` forum (or a text channel where forums aren't available), `#alerts`, and an **AgentDock User** role, and registers its slash commands.
+Agents run on their owners' machines with their own logins. Those never leave the machine: AgentDock only passes the request, the reply, and approval clicks.
 
 ## Using it
 
-1. Set `PROJECTS_DIR` in `.env` to the folder that holds your repos, e.g. `~/code`. Every folder inside it is a project you can pick; clone a repo there and it shows up. Agents only ever work in one of these folders.
-2. Run `/task` (or make a post in `#tasks` yourself). The post opens with a card for picking the project and the agent.
-3. Mention the bot with what you want: `@bot fix the flaky login test`. That starts the agent and names the post. The bot only reads messages that mention it.
-4. Mention it again to follow up in the same session. Messages sent while it's working wait (⏳) and go in together when it finishes.
+1. Run `/task` to open a thread in `#tasks` (or ping an agent in any channel, and it starts a thread on your message).
+2. Ping an agent with what you want: `@amy's Codex fix the flaky login test`. If its machine has several projects, it asks which one first.
+3. Its reply streams into the thread under its own name. Ping it again to follow up; pings sent while it's working go in together when it finishes.
+4. Ping another agent in the same thread, say `@kevin.pan's Claude review what Codex changed`. Every agent sees what was said in the thread since it last looked, including other agents' replies, and keeps its own session.
 
-When the agent wants to run a command or change files, approve or deny it with the buttons. **Approve for this task** stops it asking again for the same kind of action in that task (until the bot restarts); nothing is saved to your agent settings. Questions from the agent show their options as buttons, with **Other…** for a typed answer.
+When an agent wants to run a command or change files, **its owner** gets Approve / Approve for this task / Deny buttons: it's their machine. Questions from the agent go to its owner and whoever pinged it.
 
-`/stop` stops the agent in the current post. `/status` shows the current task, or every running task. Post tags show each task's agent and state: New, Working, Needs you, Done, Stopped, Failed.
+`/stop` stops the agents working in a thread. `/status` shows them, or every thread with an agent at work.
+
+## Connecting your agents
+
+1. Get the AgentDock User role from the server's owner.
+2. Run `/agents connect`. AgentDock shows you a command with a one-time code.
+3. Run that command on your machine, in the folder that holds your repos. It finds the Claude Code and Codex you're signed in to and asks which to share.
+4. Your agents appear in the server. Keep the command running; next time, `agentdock start` reconnects.
+
+Your agents answer only to you until you run `/agents share`. `/agents list` shows every agent and whether it's online; `/agents remove` deletes one. Each folder inside the projects folder is a project; agents can't reach anything outside it.
+
+## Running AgentDock
+
+AgentDock runs on the server owner's machine (or any always-on host) with Node 22.13+.
+
+1. Create a Discord application at <https://discord.com/developers/applications>. Under **Bot**, reset and copy the token, and turn on **Message Content Intent**.
+2. Invite it with the `bot` and `applications.commands` scopes and permissions `327222905872` (View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Manage Threads, Manage Channels, Manage Roles, Manage Webhooks, Embed Links, Read Message History).
+3. Configure and start it:
+
+   ```sh
+   npm ci
+   cp .env.example .env   # paste in DISCORD_TOKEN, and set PROJECTS_DIR for your own agents
+   npm start
+   ```
+
+The owner is whoever owns the bot application; the server is the one you invited it to. AgentDock creates `#tasks`, `#alerts`, and the **AgentDock User** role, and runs the owner's own Claude Code and Codex in-process (`LOCAL_AGENTS`), so the owner doesn't need the connector.
+
+### Letting other machines connect
+
+Connectors reach AgentDock on `PORT` (8787), which only listens on this machine by default. To let others connect, put an HTTPS tunnel or reverse proxy in front of it, for example `tailscale funnel 8787` or `cloudflared tunnel --url http://localhost:8787`, and set `PUBLIC_URL` to the address it gives you. Set `CONNECT_COMMAND` to how others run the connector once it's published (e.g. `npx @you/agentdock`).
 
 ### Access
 
-Give someone the **AgentDock User** role (Server Settings → Members, or right-click them → Roles) and they can start tasks, follow up, answer the agent's questions, and approve or deny actions in tasks they started. Take the role away and they lose all of that at once. You, the owner, can approve in any task and are the only one who can manage alerts. Anyone with Discord's Manage Roles permission can hand out the role, so keep that permission to people you trust.
-
-Agents run on your machine as you, so only give the role to people you'd let run commands in your projects.
+Give someone the **AgentDock User** role and they can open tasks, connect their own agents, and ping agents shared with them. Take it away and all of that stops. Anyone with Discord's Manage Roles permission can hand out the role, so keep that permission tight. Only the owner manages `/alerts`.
 
 ### Pull request alerts
 
-`/alerts connect repo:owner/name` adds a webhook to the GitHub repository (through your `gh` login) that posts pull request, review, and review comment activity to `#alerts`. You need admin access to the repository; if GitHub refuses, run `gh auth refresh -s admin:repo_hook`. `/alerts disconnect` removes it.
+`/alerts connect repo:owner/name` adds a webhook to the GitHub repository (through the owner's `gh` login) that posts pull request, review, and review comment activity to `#alerts`. If GitHub refuses, run `gh auth refresh -s admin:repo_hook`. `/alerts disconnect` removes it.
 
 ## Notes
 
-- Agents run as you, with your permissions, in the project folder. Claude Code asks before every tool that needs permission; Codex runs in its `workspace-write` sandbox and asks before anything outside it.
-- If the bot restarts mid-task, that task is marked Stopped; mention the bot to continue where it left off.
-- `.env` and `.data/` hold secrets and local state. Both are gitignored.
+- Claude Code asks before every tool that needs permission; Codex runs in its `workspace-write` sandbox and asks before anything outside it. **Approve for this task** lasts until AgentDock or the connector restarts, and is never saved to agent settings.
+- If AgentDock restarts mid-task, that agent's turn is marked stopped; ping it to continue its session.
+- `.env`, `.data/`, and `~/.agentdock/` hold secrets and local state. Only one AgentDock can run per data folder.
 
 ## Development
 
@@ -55,4 +67,4 @@ npm run check   # lint, typecheck and tests
 npm run dev     # restarts on changes
 ```
 
-See [ADR 0002](docs/adr/0002-local-single-process.md) for why this is one local process.
+See [ADR 0003](docs/adr/0003-router-and-connectors.md) for how AgentDock and connectors fit together.
