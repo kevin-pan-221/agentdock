@@ -1,6 +1,6 @@
 # ADR 0001: Owner-only Discord orchestration through local connectors
 
-Date: 2026-11-12. Status: proposed; implementation and provider-permission gates remain open.
+Date: 2026-11-12. Status: superseded for v1 by [ADR 0002](0002-local-single-process.md); kept as the plan for a hosted, multi-machine version.
 
 ## Context and scope
 

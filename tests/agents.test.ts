@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { ClaudeRunner } from "../src/agents/claude.js";
+import { CodexAppServer, CodexRunner } from "../src/agents/codex.js";
+import type { ApprovalRequest, TurnHandlers } from "../src/agents/types.js";
+
+function recorder(decision: "allow" | "allow_for_task" | "deny" = "allow") {
+  const log = { text: "", activity: [] as string[], approvals: [] as ApprovalRequest[] };
+  const handlers: TurnHandlers = {
+    onText: (delta) => void (log.text += delta),
+    onActivity: (line) => void log.activity.push(line),
+    approve: async (request) => {
+      log.approvals.push(request);
+      return decision;
+    },
+    ask: async (questions) => Object.fromEntries(questions.map((question) => [question.id, [question.options[0]?.label ?? "?"]])),
+  };
+  return { log, handlers };
+}
+
+// Only the fields the runner reads; the SDK's real messages carry more.
+const fake = (message: unknown) => message as SDKMessage;
+
+test("ClaudeRunner streams text, asks for approval, and returns the session", async () => {
+  let seen: Options | undefined;
+  const runner = new ClaudeRunner(undefined, ({ options }) => {
+    seen = options;
+    return (async function* () {
+      yield fake({ type: "system", subtype: "init", session_id: "s1" });
+      yield fake({ type: "stream_event", parent_tool_use_id: null, session_id: "s1", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Hi" } } });
+      yield fake({ type: "assistant", parent_tool_use_id: null, session_id: "s1", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "npm test" } }] } });
+      const permission = await options!.canUseTool!("Bash", { command: "npm test" }, { signal: new AbortController().signal, suggestions: [] } as never);
+      assert.equal(permission?.behavior, "deny");
+      const answered = await options!.canUseTool!(
+        "AskUserQuestion",
+        { questions: [{ question: "Which?", header: "Pick", options: [{ label: "A", description: "" }], multiSelect: false }] },
+        { signal: new AbortController().signal } as never,
+      );
+      assert.deepEqual(answered?.behavior === "allow" ? answered.updatedInput?.answers : undefined, { "Which?": "A" });
+      yield fake({ type: "result", subtype: "success", is_error: false, result: "done", session_id: "s1" });
+    })();
+  });
+  const { log, handlers } = recorder("deny");
+  const result = await runner.runTurn({ sessionId: "s0", cwd: "/tmp", prompt: "go", handlers, signal: new AbortController().signal });
+  assert.deepEqual(result, { status: "completed", sessionId: "s1" });
+  assert.equal(seen?.resume, "s0");
+  assert.equal(log.text, "Hi");
+  assert.deepEqual(log.activity, ["Running `npm test`"]);
+  assert.equal(log.approvals[0]?.detail, "npm test");
+});
+
+test("ClaudeRunner reports errors as a failed turn", async () => {
+  const runner = new ClaudeRunner(undefined, () =>
+    (async function* () {
+      yield fake({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["boom"], session_id: "s1" });
+    })(),
+  );
+  const { handlers } = recorder();
+  const result = await runner.runTurn({ sessionId: null, cwd: "/tmp", prompt: "go", handlers, signal: new AbortController().signal });
+  assert.deepEqual(result, { status: "failed", sessionId: "s1", error: "boom" });
+});
+
+test("CodexRunner runs a turn over the app-server protocol", async () => {
+  const script = fileURLToPath(new URL("./fixtures/fake-codex.mjs", import.meta.url));
+  const runner = new CodexRunner(new CodexAppServer(process.execPath, [script]), undefined);
+  try {
+    const { log, handlers } = recorder("allow_for_task");
+    // The saved thread is gone, so the runner starts a new one.
+    const result = await runner.runTurn({ sessionId: "old", cwd: "/tmp", prompt: "go", handlers, signal: new AbortController().signal });
+    assert.deepEqual(result, { status: "completed", sessionId: "t1" });
+    assert.equal(log.text, "decision=acceptForSession");
+    assert.deepEqual(log.activity, ["Running `ls`"]);
+    assert.deepEqual(log.approvals, [{ title: "Run a command", detail: "ls", reason: "look" }]);
+  } finally {
+    await runner.close();
+  }
+});
+
+test("CodexRunner explains when Codex can't start", async () => {
+  const runner = new CodexRunner(new CodexAppServer("/nonexistent/codex"), undefined);
+  const { handlers } = recorder();
+  const result = await runner.runTurn({ sessionId: null, cwd: "/tmp", prompt: "go", handlers, signal: new AbortController().signal });
+  assert.equal(result.status, "failed");
+  assert.match(result.error ?? "", /CODEX_PATH/);
+});
+
+test("ClaudeRunner keeps 'approve for this task' in memory and applies it on the next turn", async () => {
+  const seen: Options[] = [];
+  const runner = new ClaudeRunner(undefined, ({ options }) => {
+    seen.push(options!);
+    return (async function* () {
+      yield fake({ type: "system", subtype: "init", session_id: "s1" });
+      if (seen.length === 1) {
+        const suggestions = [{ type: "addRules", behavior: "allow", destination: "localSettings", rules: [{ toolName: "Bash", ruleContent: "npm test:*" }] }];
+        const permission = await options!.canUseTool!("Bash", { command: "npm test" }, { signal: new AbortController().signal, suggestions } as never);
+        assert.deepEqual(permission?.behavior === "allow" ? permission.updatedPermissions?.map((update) => update.destination) : undefined, ["session"]);
+      }
+      yield fake({ type: "result", subtype: "success", is_error: false, result: "", session_id: "s1" });
+    })();
+  });
+  const { handlers } = recorder("allow_for_task");
+  const signal = new AbortController().signal;
+  await runner.runTurn({ sessionId: null, cwd: "/tmp", prompt: "one", handlers, signal });
+  await runner.runTurn({ sessionId: "s1", cwd: "/tmp", prompt: "two", handlers, signal });
+  assert.equal(seen[0]?.allowedTools, undefined);
+  assert.deepEqual(seen[1]?.allowedTools, ["Bash(npm test:*)"]);
+});

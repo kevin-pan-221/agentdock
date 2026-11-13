@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { TextChannel } from "discord.js";
+import { AlertError, Alerts } from "../src/alerts.js";
+import { Store } from "../src/store.js";
+
+const channel = {
+  fetchWebhooks: async () => new Map(),
+  createWebhook: async () => ({ id: "w1", url: "https://discord.com/api/webhooks/w1/secret" }),
+} as unknown as TextChannel;
+
+test("connect creates a GitHub hook to the channel webhook, and disconnect removes it", async () => {
+  const store = new Store(":memory:");
+  const calls: string[][] = [];
+  const alerts = new Alerts(store, async (args) => {
+    calls.push(args);
+    return args.includes("POST") ? JSON.stringify({ id: 42 }) : "";
+  });
+  assert.equal(await alerts.connect("octo/repo", channel), "connected");
+  assert.equal(await alerts.connect("octo/repo", channel), "already");
+  assert.ok(calls[0]?.includes("config[url]=https://discord.com/api/webhooks/w1/secret/github"));
+  assert.ok(calls[0]?.includes("events[]=pull_request_review"));
+  assert.deepEqual(alerts.repos(), ["octo/repo"]);
+  assert.equal(await alerts.disconnect("octo/repo"), true);
+  assert.deepEqual(calls[1], ["api", "--method", "DELETE", "repos/octo/repo/hooks/42"]);
+  assert.deepEqual(alerts.repos(), []);
+});
+
+test("connect rejects a malformed repository name before calling GitHub", async () => {
+  const alerts = new Alerts(new Store(":memory:"), async () => assert.fail("should not call gh"));
+  await assert.rejects(alerts.connect("not a repo", channel), AlertError);
+});

@@ -1,68 +1,54 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# test2
+# Agent Discord
 
-Created in [T3 Code](https://t3.codes).
+A Discord bot that runs **your own** Claude Code and Codex agents on **your own machine**. Start a task from Discord, watch the agent's reply stream into a thread, and answer its questions and approval requests with buttons. Pull request activity from GitHub lands in `#alerts`.
 
-## Discord orchestration design
+The bot runs on the machine that has the agents installed and signed in. Agent logins never leave it: the bot drives the Claude Agent SDK and `codex app-server` locally, and only Discord messages go over the network.
 
-- [Architecture decision and provider validation](docs/adr/0001-local-discord-agents.md)
-- [Outbound connector protocol draft](docs/connector-protocol-v1.md)
+## Setup
 
-Initial scope is owner-only with requested local subscription login. Provider permission and runtime qualification gates are documented before launch.
+1. Install and sign in to the agents you want to use: `claude` (Claude Code) and/or `codex`. Install the GitHub CLI and run `gh auth login` if you want alerts.
+2. Create a Discord application at <https://discord.com/developers/applications>. Under **Bot**, reset and copy the token. No privileged intents are needed.
+3. Invite the bot with the `bot` and `applications.commands` scopes and these permissions: View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Manage Threads, Manage Channels, Manage Roles, Manage Webhooks, Embed Links, Read Message History.
+4. Configure and start it (Node 22.13+):
 
-## Local development
+   ```sh
+   npm ci
+   cp .env.example .env   # then fill in DISCORD_TOKEN, OWNER_DISCORD_ID and GUILD_ID
+   npm start
+   ```
 
-Requires Node 22.13+ (CI uses 22.16), npm, and Docker Compose with a running Docker daemon.
+On first start the bot creates a `#tasks` forum (or a text channel where forums aren't available), `#alerts`, and an **Agent Users** role, and registers its slash commands.
+
+## Using it
+
+- `/workspace add name:api path:~/code/api` sets which folders agents may work in. Agents only ever run in a folder you added.
+- `/task start prompt:… workspace:api agent:Codex` opens a post in `#tasks` and starts the agent. With one workspace you can also just make a post in `#tasks` that mentions the bot.
+- Mention the bot in a task's post to continue the conversation. Messages sent while it's working are queued (⏳).
+- When the agent wants to run a command or change files, approve or deny it with the buttons. **Approve for this task** stops it asking again for the same kind of action in that task (until the bot restarts); nothing is saved to your agent settings. Questions from the agent show their options as buttons, with **Other…** for a typed answer.
+- `/task stop` stops the agent in the current post. `/task status` shows the current task, or every running task.
+- Post tags show each task's agent and state: Working, Needs you, Done, Stopped, Failed.
+
+### Access
+
+Only the owner (`OWNER_DISCORD_ID`) can use the bot at first. `/access grant user:@someone` lets someone start tasks and answer questions; approvals always stay with the owner. `/access revoke` and `/access list` undo and show it.
+
+### Pull request alerts
+
+`/alerts connect repo:owner/name` adds a webhook to the GitHub repository (through your `gh` login) that posts pull request, review, and review comment activity to `#alerts`. You need admin access to the repository; if GitHub refuses, run `gh auth refresh -s admin:repo_hook`. `/alerts disconnect` removes it.
+
+## Notes
+
+- Agents run as you, with your permissions, in the workspace folder. Claude Code asks before every tool that needs permission; Codex runs in its `workspace-write` sandbox and asks before anything outside it.
+- If the bot restarts mid-task, that task is marked Stopped; mention the bot to continue where it left off.
+- `.env` and `.data/` hold secrets and local state. Both are gitignored.
+
+## Development
 
 ```sh
-cp .env.example .env
-npm ci
-docker compose up --build -d
+npm run check   # lint, typecheck and tests
+npm run dev     # restarts on changes
 ```
 
-Compose waits for Postgres health, runs the transactional migration, then starts the persistent service. Open http://localhost:3000 and enter `ADMIN_TOKEN` from `.env` (the example token is local development only). Create a device, copy its one-time-displayed device credential, then bind a workspace alias to it. The repository reference is metadata, never a remotely supplied execution path.
-
-Run the connector on your machine, not on the hosted service:
-
-```sh
-export DEVICE_TOKEN='<credential from dashboard>'
-node --env-file=.env --import tsx apps/connector/src/index.ts
-```
-
-Add the alias to `WORKSPACE_ALIASES` locally before starting the connector. It only accepts the configured owner and aliases. SQLite receipts in `.connector/` prevent repeated delivery from becoming repeated execution. Keep that directory private and persistent.
-
-For hot reload, run only `docker compose up -d postgres`, then:
-
-```sh
-node --env-file=.env --import tsx packages/db/src/migrate.ts
-node --env-file=.env --import tsx --watch apps/control/src/index.ts
-```
-
-Validation against the local database:
-
-```sh
-node --env-file=.env --import tsx packages/db/src/migrate.ts
-node --env-file=.env --import tsx packages/db/src/migrate.ts
-npm run lint
-npm run typecheck
-node --env-file=.env --import tsx --test tests/*.test.ts
-```
-
-Without `DATABASE_URL`, `npm test` runs unit tests and explicitly skips the Postgres integration test. CI supplies Postgres, applies migrations twice, and runs all checks.
-
-## Discord and hosting
-
-Set your real owner ID, guild ID and bot token in the service environment to enable Discord. Install the bot with `bot` and `applications.commands` scopes. `/run workspace:<UUID> prompt:<text>` queues work; `/status run:<UUID>` reads its status. Responses are ephemeral, mentions are disabled, and every command checks both owner and guild. No Message Content privileged intent is needed. The Gateway requires a persistent connection ([Discord documentation](https://github.com/discord/discord-api-docs/blob/main/developers/events/gateway.mdx)).
-
-Deploy the container as **one always-on service replica**, with managed Postgres and a TLS reverse proxy supporting WebSocket upgrades on `/connector`. Do not use request-only/serverless hosting or scale-to-zero. The single-replica restriction matters because active socket fencing is process-local. Configure proxy idle timeout above 60 seconds; connector heartbeat runs every 15 seconds. Use `wss://` outside localhost. Supply a random admin token of at least 32 characters through the hosting secret store; protect the dashboard behind private network access. The admin token grants owner-level control and is held only in page memory. Device tokens are independent of provider authentication and stored only as SHA-256 digests server-side. Revoke with authenticated `POST /api/revoke` and `{"id":"device UUID"}`.
-
-Back up Postgres and local connector journals. Apply migrations once before service rollout. Stop gracefully with SIGTERM. Outbox delivery is at-least-once; rows are locked with `SKIP LOCKED`, retried until durable terminal receipt, and deduplicated at both ends. Never interpret a dispatched command as successful execution.
-
-## Implementation boundary
-
-This implements the monorepo, durable schema, transactional queue, authenticated connector transport, owner linking dashboard, Discord queue/status UI, and provider adapter readiness interfaces. **Codex and Claude execution are not yet implemented or certified**: both adapters report `runtime_unqualified`; accepted tasks terminate with `provider_unqualified` without spawning a CLI. There is no API fallback, provider login flow, provider secret database field, or shared-user access.
-
-The existing protocol document describes the target protocol, not the current subset. Signed device enrollment, expiring connection credentials, full stream sequencing/replay, native provider approval/clarification/cancel/recovery, workspace sandbox enforcement, retention jobs, and provider contract qualification remain future work. Pending decisions, grants, GitHub installations and repository routes have durable schema but no management UI or GitHub integration yet. The current dashboard uses explicit owner-generated device credentials rather than the target signed enrollment flow. Do not treat this foundation as production-ready provider orchestration.
-
-With the stack running, `node scripts/smoke.mjs` verifies authenticated enrollment, workspace binding, task idempotency, connector WebSocket dispatch and persisted terminal receipt. It creates a test workspace and revokes its device afterward. Override `SMOKE_URL`, `ADMIN_TOKEN`, and `OWNER_DISCORD_ID` when using non-default local settings.
+See [ADR 0002](docs/adr/0002-local-single-process.md) for why this is one local process.
