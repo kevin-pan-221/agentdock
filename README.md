@@ -23,18 +23,20 @@ The owner is whoever owns the bot application in the developer portal, and the s
 
 ## Using it
 
-- `/workspace add name:api path:~/code/api` sets which folders agents may work in. Agents only ever run in a folder you added.
-- `/task start prompt:… workspace:api agent:Codex` opens a post in `#tasks` and starts the agent. With one workspace you can also just make a post in `#tasks` that mentions the bot.
-- Mention the bot in a task's post to continue the conversation. Messages sent while it's working are queued (⏳).
-- When the agent wants to run a command or change files, approve or deny it with the buttons. **Approve for this task** stops it asking again for the same kind of action in that task (until the bot restarts); nothing is saved to your agent settings. Questions from the agent show their options as buttons, with **Other…** for a typed answer.
-- `/task stop` stops the agent in the current post. `/task status` shows the current task, or every running task.
-- Post tags show each task's agent and state: Working, Needs you, Done, Stopped, Failed.
+1. Set `PROJECTS_DIR` in `.env` to the folder that holds your repos, e.g. `~/code`. Every folder inside it is a project you can pick; clone a repo there and it shows up. Agents only ever work in one of these folders.
+2. Run `/task` (or make a post in `#tasks` yourself). The post opens with a card for picking the project and the agent.
+3. Mention the bot with what you want: `@bot fix the flaky login test`. That starts the agent and names the post. The bot only reads messages that mention it.
+4. Mention it again to follow up in the same session. Messages sent while it's working wait (⏳) and go in together when it finishes.
+
+When the agent wants to run a command or change files, approve or deny it with the buttons. **Approve for this task** stops it asking again for the same kind of action in that task (until the bot restarts); nothing is saved to your agent settings. Questions from the agent show their options as buttons, with **Other…** for a typed answer.
+
+`/stop` stops the agent in the current post. `/status` shows the current task, or every running task. Post tags show each task's agent and state: New, Working, Needs you, Done, Stopped, Failed.
 
 ### Access
 
-Give someone the **AgentDock User** role (Server Settings → Members, or right-click them → Roles) and they can start tasks, follow up, answer the agent's questions, and approve or deny actions in tasks they started. Take the role away and they lose all of that at once. You, the owner, can approve in any task and are the only one who can manage workspaces, alerts and `/setup`. Anyone with Discord's Manage Roles permission can hand out the role, so keep that permission to people you trust.
+Give someone the **AgentDock User** role (Server Settings → Members, or right-click them → Roles) and they can start tasks, follow up, answer the agent's questions, and approve or deny actions in tasks they started. Take the role away and they lose all of that at once. You, the owner, can approve in any task and are the only one who can manage alerts. Anyone with Discord's Manage Roles permission can hand out the role, so keep that permission to people you trust.
 
-Agents run on your machine as you, so only give the role to people you'd let run commands in your workspaces.
+Agents run on your machine as you, so only give the role to people you'd let run commands in your projects.
 
 ### Pull request alerts
 
@@ -42,7 +44,7 @@ Agents run on your machine as you, so only give the role to people you'd let run
 
 ## Notes
 
-- Agents run as you, with your permissions, in the workspace folder. Claude Code asks before every tool that needs permission; Codex runs in its `workspace-write` sandbox and asks before anything outside it.
+- Agents run as you, with your permissions, in the project folder. Claude Code asks before every tool that needs permission; Codex runs in its `workspace-write` sandbox and asks before anything outside it.
 - If the bot restarts mid-task, that task is marked Stopped; mention the bot to continue where it left off.
 - `.env` and `.data/` hold secrets and local state. Both are gitignored.
 

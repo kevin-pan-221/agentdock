@@ -3,35 +3,35 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Provider } from "./agents/types.js";
 
-export interface Workspace {
-  alias: string;
-  path: string;
-}
-
-export type TaskStatus = "working" | "waiting" | "done" | "stopped" | "failed";
+/** `new` tasks are still choosing a project and agent and haven't run yet. */
+export type TaskStatus = "new" | "working" | "waiting" | "done" | "stopped" | "failed";
 
 export interface Task {
   threadId: string;
   provider: Provider;
-  workspace: string;
+  /** Name of the project folder; null until one is picked. */
+  project: string | null;
   ownerId: string;
   /** The agent's own session or thread ID, so follow-ups continue the same conversation. */
   sessionId: string | null;
   status: TaskStatus;
   title: string;
+  /** The setup card's message, which is locked once the task starts. */
+  cardId: string | null;
 }
 
 interface TaskRow {
   thread_id: string;
   provider: Provider;
-  workspace: string;
+  project: string | null;
   owner_id: string;
   session_id: string | null;
   status: TaskStatus;
   title: string;
+  card_id: string | null;
 }
 
-/** Local state: which folders agents may work in, setup IDs, and each task's session. */
+/** Local state: setup IDs, each task's settings and agent session, and alert hooks. */
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -40,16 +40,16 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
-      CREATE TABLE IF NOT EXISTS workspaces (alias TEXT PRIMARY KEY, path TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (
         thread_id TEXT PRIMARY KEY,
         provider TEXT NOT NULL,
-        workspace TEXT NOT NULL,
+        project TEXT,
         owner_id TEXT NOT NULL,
         session_id TEXT,
         status TEXT NOT NULL,
-        title TEXT NOT NULL
+        title TEXT NOT NULL,
+        card_id TEXT
       );
       CREATE TABLE IF NOT EXISTS alert_hooks (repo TEXT PRIMARY KEY, hook_id INTEGER NOT NULL);
     `);
@@ -57,26 +57,6 @@ export class Store {
 
   close() {
     this.db.close();
-  }
-
-  setWorkspace(workspace: Workspace) {
-    this.db
-      .prepare("INSERT INTO workspaces (alias, path) VALUES (?, ?) ON CONFLICT(alias) DO UPDATE SET path = excluded.path")
-      .run(workspace.alias, workspace.path);
-  }
-
-  removeWorkspace(alias: string): boolean {
-    return this.db.prepare("DELETE FROM workspaces WHERE alias = ?").run(alias).changes > 0;
-  }
-
-  workspace(alias: string): Workspace | undefined {
-    const row = this.db.prepare("SELECT alias, path FROM workspaces WHERE alias = ?").get(alias) as Workspace | undefined;
-    return row && { alias: row.alias, path: row.path };
-  }
-
-  workspaces(): Workspace[] {
-    const rows = this.db.prepare("SELECT alias, path FROM workspaces ORDER BY alias").all() as unknown as Workspace[];
-    return rows.map((row) => ({ alias: row.alias, path: row.path }));
   }
 
   setting(key: string): string | undefined {
@@ -90,12 +70,24 @@ export class Store {
       .run(key, value);
   }
 
-  createTask(task: Omit<Task, "sessionId" | "status">) {
+  createTask(task: Pick<Task, "threadId" | "provider" | "project" | "ownerId" | "title">) {
     this.db
       .prepare(
-        "INSERT INTO tasks (thread_id, provider, workspace, owner_id, session_id, status, title) VALUES (?, ?, ?, ?, NULL, 'working', ?)",
+        "INSERT OR IGNORE INTO tasks (thread_id, provider, project, owner_id, session_id, status, title) VALUES (?, ?, ?, ?, NULL, 'new', ?)",
       )
-      .run(task.threadId, task.provider, task.workspace, task.ownerId, task.title);
+      .run(task.threadId, task.provider, task.project, task.ownerId, task.title);
+  }
+
+  setTaskSetup(threadId: string, setup: Pick<Task, "provider" | "project">) {
+    this.db.prepare("UPDATE tasks SET provider = ?, project = ? WHERE thread_id = ?").run(setup.provider, setup.project, threadId);
+  }
+
+  setTaskCard(threadId: string, cardId: string) {
+    this.db.prepare("UPDATE tasks SET card_id = ? WHERE thread_id = ?").run(cardId, threadId);
+  }
+
+  setTaskTitle(threadId: string, title: string) {
+    this.db.prepare("UPDATE tasks SET title = ? WHERE thread_id = ?").run(title, threadId);
   }
 
   task(threadId: string): Task | undefined {
@@ -103,11 +95,12 @@ export class Store {
     return row && {
       threadId: row.thread_id,
       provider: row.provider,
-      workspace: row.workspace,
+      project: row.project,
       ownerId: row.owner_id,
       sessionId: row.session_id,
       status: row.status,
       title: row.title,
+      cardId: row.card_id,
     };
   }
 
