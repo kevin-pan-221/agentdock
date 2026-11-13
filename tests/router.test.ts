@@ -9,7 +9,7 @@ import type { AgentHost, HostTurn } from "../src/hosts/types.js";
 import { Router } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
-const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false };
+const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null };
 
 function harness(projects: string[], options: { online?: boolean } = {}) {
   const store = new Store(":memory:");
@@ -91,10 +91,10 @@ test("someone else can't ping an agent until its owner shares it", async () => {
   assert.equal(h.turns.length, 0);
   assert.match(h.replies[0] ?? "", /isn't shared/);
 
-  h.store.saveAgent({ ...amysCodex, shared: true });
-  await h.ping("bob", "run the migrations");
+  h.store.saveAgent({ ...amysCodex, usersRoleId: "amys-users" });
+  await h.ping("bob", "run the migrations", ["role", "amys-users"]);
   await h.settle();
-  assert.equal(h.turns.length, 1);
+  assert.equal(h.turns.length, 1, "shared with Bob through the agent's users role");
 });
 
 test("an offline agent says so instead of staying silent", async () => {

@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Store, type Agent } from "../src/store.js";
 
-const agent: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false };
+const agent: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null };
 
 test("machines, agents and per-thread sessions round-trip", () => {
   const store = new Store(":memory:");
@@ -47,4 +47,18 @@ test("a database from an earlier version keeps its settings and drops the old ta
   const again = new Store(file);
   assert.equal(again.agent(agent.id)?.name, "amy's Codex", "reopening keeps the new tables");
   again.close();
+});
+
+test("an agents table from before per-person sharing gains the users role column", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "store-")), "state.sqlite");
+  const old = new DatabaseSync(file);
+  old.exec(`CREATE TABLE agents (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, owner_id TEXT NOT NULL, provider TEXT NOT NULL,
+    name TEXT NOT NULL, role_id TEXT NOT NULL, shared INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO agents VALUES ('local:claude', 'local', 'kevin', 'claude', 'kevin''s Claude', 'r', 0);`);
+  old.close();
+  const store = new Store(file);
+  assert.equal(store.agent("local:claude")?.usersRoleId, null);
+  store.saveAgent({ ...store.agent("local:claude")!, usersRoleId: "u" });
+  assert.equal(store.agent("local:claude")?.usersRoleId, "u");
+  store.close();
 });

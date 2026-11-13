@@ -22,8 +22,10 @@ export interface Agent {
   name: string;
   /** The mentionable role that stands in for the agent. */
   roleId: string;
-  /** Whether people besides its owner may ping it. */
+  /** Whether everyone with the AgentDock User role may ping it. */
   shared: boolean;
+  /** A role whose members may ping it; made the first time its owner shares with someone. */
+  usersRoleId: string | null;
 }
 
 /** `new` sessions are still choosing a project and haven't run yet. */
@@ -54,6 +56,7 @@ interface AgentRow {
   name: string;
   role_id: string;
   shared: number;
+  users_role_id: string | null;
 }
 
 interface SessionRow {
@@ -73,6 +76,7 @@ const toAgent = (row: AgentRow): Agent => ({
   name: row.name,
   roleId: row.role_id,
   shared: row.shared === 1,
+  usersRoleId: row.users_role_id,
 });
 
 const toSession = (row: SessionRow): Session => ({
@@ -111,7 +115,8 @@ export class Store {
         provider TEXT NOT NULL,
         name TEXT NOT NULL,
         role_id TEXT NOT NULL,
-        shared INTEGER NOT NULL DEFAULT 0
+        shared INTEGER NOT NULL DEFAULT 0,
+        users_role_id TEXT
       );
       CREATE TABLE IF NOT EXISTS threads (thread_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (
@@ -124,10 +129,18 @@ export class Store {
         PRIMARY KEY (thread_id, agent_id)
       );
     `);
+    this.addMissingColumns();
   }
 
   close() {
     this.db.close();
+  }
+
+  private addMissingColumns() {
+    const columns = (this.db.prepare("SELECT name FROM pragma_table_info('agents')").all() as { name: string }[]).map(
+      (column) => column.name,
+    );
+    if (!columns.includes("users_role_id")) this.db.exec("ALTER TABLE agents ADD COLUMN users_role_id TEXT");
   }
 
   setting(key: string): string | undefined {
@@ -169,10 +182,11 @@ export class Store {
   saveAgent(agent: Agent) {
     this.db
       .prepare(
-        `INSERT INTO agents (id, device_id, owner_id, provider, name, role_id, shared) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, role_id = excluded.role_id, shared = excluded.shared`,
+        `INSERT INTO agents (id, device_id, owner_id, provider, name, role_id, shared, users_role_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, role_id = excluded.role_id, shared = excluded.shared,
+           users_role_id = excluded.users_role_id`,
       )
-      .run(agent.id, agent.deviceId, agent.ownerId, agent.provider, agent.name, agent.roleId, agent.shared ? 1 : 0);
+      .run(agent.id, agent.deviceId, agent.ownerId, agent.provider, agent.name, agent.roleId, agent.shared ? 1 : 0, agent.usersRoleId);
   }
 
   agent(id: string): Agent | undefined {

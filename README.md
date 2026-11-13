@@ -24,7 +24,13 @@ When an agent wants to run a command or change files, **its owner** gets Approve
 3. Run that command on your machine, in the folder that holds your repos. It finds the Claude Code and Codex you're signed in to and asks which to share.
 4. Your agents appear in the server. Keep the command running; next time, `agentdock start` reconnects.
 
-Your agents answer only to you until you run `/agents share`. `/agents list` shows every agent and whether it's online; `/agents remove` deletes one. Each folder inside the projects folder is a project; agents can't reach anything outside it.
+Agents are named after you (your server nickname, or your Discord name), e.g. **Amy's Codex**. They answer only to you until you share them:
+
+- `/agents share agent:… user:@cat` lets one person ping it. They get the agent's **· users** role, which you can also hand out or take away in Discord.
+- `/agents share agent:…` with no person shares it with everyone who has the AgentDock User role.
+- `/agents unshare` undoes either. Approvals always come to you, whoever pinged.
+
+`/agents list` shows every agent, whether it's online, and who it's shared with; `/agents remove` deletes one. Each folder inside the projects folder is a project; agents can't reach anything outside it.
 
 ## Running AgentDock
 

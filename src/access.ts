@@ -18,15 +18,21 @@ export class Access {
   }
 
   canUse(userId: string, member: Member): boolean {
-    if (this.isOwner(userId)) return true;
-    const roleId = this.roleId();
-    if (!roleId || !member) return false;
-    // Interactions can carry raw member data, where roles are a plain ID list.
-    return Array.isArray(member.roles) ? member.roles.includes(roleId) : member.roles.cache.has(roleId);
+    return this.isOwner(userId) || hasRole(member, this.roleId());
   }
 
-  /** An agent runs on its owner's machine, so others may ping it only once its owner shares it. */
-  canPing(userId: string, member: Member, agent: { ownerId: string; shared: boolean }): boolean {
-    return this.canUse(userId, member) && (userId === agent.ownerId || agent.shared);
+  /**
+   * An agent runs on its owner's machine, so others may ping it only once its owner shares it:
+   * with everyone who can use AgentDock, or with the holders of the agent's own users role.
+   */
+  canPing(userId: string, member: Member, agent: { ownerId: string; shared: boolean; usersRoleId: string | null }): boolean {
+    if (!this.canUse(userId, member)) return false;
+    return userId === agent.ownerId || agent.shared || hasRole(member, agent.usersRoleId ?? undefined);
   }
+}
+
+function hasRole(member: Member, roleId: string | undefined): boolean {
+  if (!roleId || !member) return false;
+  // Interactions can carry raw member data, where roles are a plain ID list.
+  return Array.isArray(member.roles) ? member.roles.includes(roleId) : member.roles.cache.has(roleId);
 }

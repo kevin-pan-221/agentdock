@@ -148,7 +148,7 @@ client.on(Events.MessageCreate, async (message) => {
     if (!(await router.handle(message, agents, text))) {
       const yours = store.agents().filter((agent) => agent.ownerId === message.author.id || agent.shared);
       const list = yours.length ? yours.map((agent) => `<@&${agent.roleId}>`).join(", ") : "none yet: connect yours with `/agents connect`";
-      await message.reply({ content: `Ping an agent rather than me. Agents you can use: ${list}`, allowedMentions: { parse: [] } });
+      await message.reply({ content: `Ping an agent rather than me. Yours and agents shared with everyone: ${list}`, allowedMentions: { parse: [] } });
     }
   } catch (error) {
     console.error("Message handling failed", error);

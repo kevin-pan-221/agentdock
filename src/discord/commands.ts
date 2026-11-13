@@ -27,9 +27,16 @@ export const COMMANDS = [
     .addSubcommand((sub) =>
       sub
         .setName("share")
-        .setDescription("Let everyone with the AgentDock User role ping one of your agents")
+        .setDescription("Let someone ping one of your agents; leave out the person to share with everyone")
         .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true))
-        .addBooleanOption((option) => option.setName("shared").setDescription("Shared with everyone (default) or just you").setRequired(false)),
+        .addUserOption((option) => option.setName("user").setDescription("Who; leave empty for everyone with the AgentDock User role")),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("unshare")
+        .setDescription("Stop someone pinging one of your agents; leave out the person to stop sharing with everyone")
+        .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true))
+        .addUserOption((option) => option.setName("user").setDescription("Who; leave empty to stop sharing with everyone")),
     )
     .addSubcommand((sub) =>
       sub
@@ -150,7 +157,11 @@ async function agentsCommand(interaction: ChatInputCommandInteraction, context: 
     if (!agents.length) return reply(interaction, "No agents yet. Connect yours with `/agents connect`.");
     const lines = agents.map((agent) => {
       const state = context.online(agent) ? "🟢 online" : "⚫ offline";
-      const sharing = agent.shared ? "shared" : "owner only";
+      const sharing = agent.shared
+        ? "shared with everyone"
+        : agent.usersRoleId
+          ? `shared with <@&${agent.usersRoleId}>`
+          : "owner only";
       return `<@&${agent.roleId}> · <@${agent.ownerId}> · ${state} · ${sharing}`;
     });
     return reply(interaction, lines.join("\n"));
@@ -160,10 +171,32 @@ async function agentsCommand(interaction: ChatInputCommandInteraction, context: 
   if (!agent) return reply(interaction, `There's no agent called **${name}**.`);
   const mayManage = agent.ownerId === userId || (sub === "remove" && context.access.isOwner(userId));
   if (!mayManage) return reply(interaction, `**${agent.name}** belongs to <@${agent.ownerId}>.`);
+  const user = interaction.options.getUser("user");
+  if (user?.id === agent.ownerId) return reply(interaction, `**${agent.name}** is yours; you can always ping it.`);
+  if (user?.bot) return reply(interaction, "Bots can't use agents.");
   if (sub === "share") {
-    const shared = interaction.options.getBoolean("shared") ?? true;
-    context.registry.setShared(agent, shared);
-    return reply(interaction, shared ? `Anyone with the AgentDock User role can now ping **${agent.name}**. Approvals still come to you.` : `Only you can ping **${agent.name}** now.`);
+    if (!user) {
+      context.registry.setShared(agent, true);
+      return reply(interaction, `Anyone with the AgentDock User role can now ping **${agent.name}**. Approvals still come to you.`);
+    }
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    await context.registry.shareWith(agent, user.id);
+    const usersRole = context.store.agent(agent.id)?.usersRoleId;
+    return reply(
+      interaction,
+      `<@${user.id}> can now ping **${agent.name}**. Approvals still come to you.\n-# They got the ${usersRole ? `<@&${usersRole}>` : ""} role; you can also hand it out or take it away in Discord.`,
+    );
+  }
+  if (sub === "unshare") {
+    if (!user) {
+      context.registry.setShared(agent, false);
+      const rest = agent.usersRoleId ? ` People with <@&${agent.usersRoleId}> still can.` : "";
+      return reply(interaction, `**${agent.name}** is no longer shared with everyone.${rest}`);
+    }
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const removed = await context.registry.unshareWith(agent, user.id);
+    const everyone = agent.shared ? " It's still shared with everyone; leave out the person to stop that." : "";
+    return reply(interaction, removed ? `<@${user.id}> can no longer ping **${agent.name}**.${everyone}` : `**${agent.name}** wasn't shared with <@${user.id}>.${everyone}`);
   }
   const { machineRemoved } = await context.registry.remove(agent);
   if (machineRemoved) context.devices.hosts.get(agent.deviceId)?.close();
