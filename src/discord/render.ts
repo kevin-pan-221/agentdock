@@ -64,13 +64,23 @@ export class LiveReply {
   private timer: NodeJS.Timeout | undefined;
   private writing: Promise<void> = Promise.resolve();
 
+  /** Everything the agent said, as it said it, for anything that reads the reply afterwards. */
+  private said = "";
+
   constructor(
     private readonly sink: MessageSink,
     private readonly intervalMs = 1500,
+    /** Reshapes text for Discord before it's shown; must leave already-shaped text as it is. */
+    private readonly shape: (text: string) => string = (text) => text,
   ) {}
+
+  get text(): string {
+    return this.said;
+  }
 
   append(text: string) {
     this.buffer += text;
+    this.said += text;
     this.schedule();
   }
 
@@ -109,7 +119,7 @@ export class LiveReply {
   }
 
   private async write() {
-    const chunks = splitMessage(this.buffer);
+    const chunks = splitMessage(this.shape(this.buffer));
     const status = this.statusLine ? `-# ${this.statusLine}` : "";
     if (!chunks.length) {
       if (!status) return;
