@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LiveReply, splitMessage } from "../src/discord/render.js";
+import { ChatReply, paragraphEnd, splitMessage } from "../src/discord/render.js";
 
 test("short text stays in one message", () => {
   assert.deepEqual(splitMessage("hello\nworld"), ["hello\nworld"]);
@@ -28,48 +28,53 @@ test("a line longer than a message is hard-split", () => {
   for (const chunk of chunks) assert.ok(chunk.length <= 100);
 });
 
-test("LiveReply edits one message, then starts another when it fills", async () => {
-  const sent: { content: string }[] = [];
+function recorder() {
+  const sent: string[] = [];
+  let edits = 0;
   const sink = {
     send: async (content: string) => {
-      const message = { content, edit: async (next: string) => void (message.content = next) };
-      sent.push(message);
-      return message;
+      sent.push(content);
+      return { edit: async () => void edits++ };
     },
   };
-  const reply = new LiveReply(sink, 10_000);
-  reply.append("Hello");
+  return { sent, sink, edits: () => edits };
+}
+
+test("finished paragraphs are posted as new messages; nothing is edited", async () => {
+  const { sent, sink, edits } = recorder();
+  const reply = new ChatReply(sink, 60_000);
+  reply.append("Looking at the repo.\n\nFound two issues");
   await reply.flush();
-  reply.append(" there");
-  reply.note("Running `ls`");
-  await reply.flush();
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0]?.content, "Hello there\n-# Running `ls`\n");
-  reply.append(`${"z".repeat(1000)}\n${"z".repeat(1000)}`);
-  await reply.finish("done");
-  assert.equal(sent.length, 2);
-  assert.ok(sent[1]?.content.endsWith("-# done\n"));
+  assert.deepEqual(sent, ["Looking at the repo.\n\nFound two issues"], "flush posts everything");
+  reply.append(":\n\n1. keys\n2. CORS");
+  await reply.finish("in api · 4s");
+  assert.deepEqual(sent.slice(1), [":\n\n1. keys\n2. CORS\n-# in api · 4s"]);
+  assert.equal(edits(), 0);
+  assert.equal(reply.text, "Looking at the repo.\n\nFound two issues:\n\n1. keys\n2. CORS");
 });
 
-test("the status line is replaced as work goes on and gone when the reply finishes", async () => {
-  const sent: { content: string }[] = [];
-  const sink = {
-    send: async (content: string) => {
-      const message = { content, edit: async (next: string) => void (message.content = next) };
-      sent.push(message);
-      return message;
-    },
-  };
-  const reply = new LiveReply(sink, 10_000);
-  reply.status("Working…");
-  await reply.flush();
-  assert.equal(sent[0]?.content, "-# Working…", "a message appears before any text");
-  reply.append("Looking at the repo.");
-  reply.status("Working… git status · 1 step");
-  reply.status("Working… git log · 2 steps");
-  await reply.flush();
-  assert.equal(sent[0]?.content, "Looking at the repo.\n-# Working… git log · 2 steps");
-  await reply.finish("in api · 4s");
-  assert.equal(sent[0]?.content, "Looking at the repo.\n-# in api · 4s\n");
-  assert.equal(sent.length, 1);
+test("a pause posts whole paragraphs and keeps the unfinished one", async () => {
+  const { sent, sink } = recorder();
+  const reply = new ChatReply(sink, 5);
+  reply.append("First paragraph.\n\nSecond is still being wri");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(sent, ["First paragraph."]);
+  reply.append("tten.");
+  await reply.finish();
+  assert.deepEqual(sent, ["First paragraph.", "Second is still being written."]);
+});
+
+test("code blocks are never cut at a blank line inside them", () => {
+  const text = "Here:\n\n```js\nconst a = 1;\n\nconst b = 2;\n```\n\nAfter";
+  assert.equal(paragraphEnd(text), text.indexOf("After"));
+  assert.equal(paragraphEnd("```\na\n\nb"), 0, "an open code block holds everything back");
+});
+
+test("notes stand on their own line and the shaping runs on what's posted", async () => {
+  const { sent, sink } = recorder();
+  const reply = new ChatReply(sink, 60_000, (text) => text.toUpperCase());
+  reply.note("In web, where bub worked last.");
+  reply.append("on it");
+  await reply.finish();
+  assert.deepEqual(sent, ["-# IN WEB, WHERE BUB WORKED LAST.\n\nON IT"]);
 });

@@ -16,7 +16,7 @@ import {
 import type { Access } from "./access.js";
 import { clip, PROVIDER_NAMES } from "./agents/types.js";
 import type { Prompts } from "./discord/prompts.js";
-import { LiveReply } from "./discord/render.js";
+import { ChatReply } from "./discord/render.js";
 import type { StatusTag, TasksChannel } from "./discord/setup.js";
 import type { Voices } from "./discord/voices.js";
 import type { AgentHost } from "./hosts/types.js";
@@ -187,7 +187,7 @@ export class Router {
       const lines = busy.map(([key, turn]) => {
         const threadId = key.slice(0, key.indexOf(":"));
         const waiting = this.store.session(threadId, agent.id)?.status === "waiting";
-        const doing = waiting ? "waiting for an answer" : turn.lastStep ? `last step: ${clip(turn.lastStep, 80)}` : "thinking";
+        const doing = waiting ? "waiting for an answer" : turn.lastStep ?? "thinking";
         return `**${agent.name}** is working in <#${threadId}> · ${formatDuration(Date.now() - turn.started)} · ${turn.steps} step${turn.steps === 1 ? "" : "s"} · ${doing}`;
       });
       await reply(`${lines.join("\n")}\n-# I'll pass your message on when it's done. Say "@${agent.name} stop" to interrupt.`);
@@ -511,22 +511,34 @@ export class Router {
     if (thread.name === UNTITLED) await thread.setName(clip(ping.text.split("\n")[0] || UNTITLED, 90)).catch(() => {});
     await save("working");
     const names = new MemberNames(thread.guild, await this.mentionables(thread, agent, ping.userId));
-    const reply = new LiveReply(await this.voices.sink(thread, agent), 1500, (text) => {
-      names.scan(text);
-      return toDiscord(text, { project: session.project, mentions: names.list });
-    });
+    const reply = new ChatReply(
+      await this.voices.sink(thread, agent),
+      2500,
+      (text) => toDiscord(text, { project: session.project, mentions: names.list }),
+      async (text) => {
+        names.scan(text);
+        await names.settle();
+      },
+    );
     const started = Date.now();
     let steps = 0;
-    reply.status("Working…");
+    // Discord's own "is typing…" shows the agent is at work; it lasts ten seconds per call.
+    let waitingForPerson = false;
+    const typing = () => void (waitingForPerson ? undefined : thread.sendTyping().catch(() => {}));
+    typing();
+    const typingTimer = setInterval(typing, 8_000);
+    typingTimer.unref();
     if (ping.carriedOver)
       reply.note(`In \`${session.project}\`, where ${agent.name} worked last. Say "@${agent.name} work in …" to switch.`);
     const audience = (userIds: string[]) => ({ agentName: agent.name, userIds: [...new Set(userIds)] });
     const waitForPerson = async <T>(ask: () => Promise<T>): Promise<T> => {
       await reply.flush();
       await save("waiting");
+      waitingForPerson = true;
       try {
         return await ask();
       } finally {
+        waitingForPerson = false;
         if (!turn.abort.signal.aborted) await save("working");
       }
     };
@@ -541,26 +553,25 @@ export class Router {
       signal: turn.abort.signal,
       handlers: {
         onText: (delta) => reply.append(delta),
-        // Tool calls update one status line rather than piling up in the chat.
+        // Tool calls stay out of the chat; "@agent status" reports them in plain words.
         onActivity: (summary) => {
           turn.steps = ++steps;
-          turn.lastStep = summary;
-          reply.status(`Working… ${clip(summary, 80)} · ${steps} step${steps === 1 ? "" : "s"}`);
+          turn.lastStep = describeStep(summary);
         },
         approve: (request, signal) => {
           // Read the level fresh, so changing it takes effect mid-turn.
           const level = this.store.agent(agent.id)?.permission ?? "ask";
           if (ping.userId === agent.ownerId && autoApproves(level, request)) return Promise.resolve("allow");
-          return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId]), request, signal));
+          // The card must show what will run, but paths start at the directory, as in replies.
+          const shown = { ...request, detail: toDiscord(request.detail, { project: session.project }) };
+          return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId]), shown, signal));
         },
         ask: (questions, signal) =>
           waitForPerson(() => this.prompts.questions(thread, audience([ping.userId, agent.ownerId]), questions, signal)),
       },
     });
 
-    // Let any @name lookups finish, so the last edit shows them as mentions.
-    names.scan(reply.text);
-    await names.settle();
+    clearInterval(typingTimer);
     const took = formatDuration(Date.now() - started);
     const where = `in ${session.project}${model ? ` · ${model}` : ""}`;
     if (result.status === "completed") await reply.finish(`${where} · ${took} · ping @${agent.name} to continue`);
@@ -651,6 +662,22 @@ function newDirectoryForm(agent: Agent) {
           .setRequired(true),
       ),
     );
+}
+
+/**
+ * What a tool call was, in plain words. The step itself (a command line, a file path) stays on
+ * the agent's machine: it can be long, technical, and reveal how that machine is laid out.
+ */
+export function describeStep(summary: string): string {
+  const step = summary.trim();
+  if (/^(using|calling) /i.test(step)) return "using a tool";
+  if (/search(ing)? the web|web ?search|fetch|https?:\/\//i.test(step)) return "looking something up online";
+  if (/^(edit|write|multiedit|notebookedit|editing|change|apply)/i.test(step)) return "editing files";
+  if (/^(read|view|open|cat|head|tail|less)\b|view_file|read_file/i.test(step)) return "reading files";
+  if (/^(grep|glob|search|find|rg|ls)\b|list_dir|codebase_search/i.test(step)) return "looking through the code";
+  if (/\b(test|jest|vitest|pytest|cargo test|npm test)\b/i.test(step)) return "running tests";
+  if (/^(git )/i.test(step) || /^running `git /i.test(step)) return "working with git";
+  return "running a command";
 }
 
 /** People an agent's reply mentions, among those it was allowed to mention. */
