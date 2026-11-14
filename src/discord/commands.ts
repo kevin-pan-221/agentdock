@@ -5,7 +5,7 @@ import {
   type ChatInputCommandInteraction,
 } from "discord.js";
 import type { Access } from "../access.js";
-import { AlertError, parseRepo, type Alerts } from "../alerts.js";
+import { AlertError, type Alerts } from "../alerts.js";
 import type { DeviceServer } from "../hosts/remote.js";
 import type { Registry } from "../registry.js";
 import type { Router } from "../router.js";
@@ -249,10 +249,25 @@ async function alertsCommand(interaction: ChatInputCommandInteraction, context: 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   if (sub === "connect") {
     const { alerts } = await context.setup();
-    const outcome = await context.alerts.connect(repo, alerts);
-    const name = parseRepo(repo) ?? repo;
+    const result = await context.alerts.connect(repo, alerts);
+    if (result.outcome === "already") return interaction.editReply(`\`${result.repo}\` is already connected.`);
+    if (result.outcome === "connected") return interaction.editReply(`Pull request activity from \`${result.repo}\` will appear in ${alerts}.`);
+    // The payload URL can post into #alerts, so it only ever goes to the owner, privately.
     return interaction.editReply(
-      outcome === "already" ? `\`${name}\` is already connected.` : `Pull request activity from \`${name}\` will appear in ${alerts}.`,
+      [
+        `I couldn't add it for you. ${result.reason}`,
+        "",
+        `Add it yourself in a minute, as an admin of \`${result.repo}\`:`,
+        `1. Open ${result.settingsUrl}`,
+        "2. **Payload URL:**",
+        "```",
+        result.payloadUrl,
+        "```",
+        "3. **Content type:** `application/json`",
+        "4. **Which events:** *Let me select individual events* → **Pull requests**, **Pull request reviews**, **Pull request review comments** (or *Send me everything*)",
+        "5. **Add webhook**",
+        `-# Activity then shows up in ${alerts}. Keep the URL private: anyone with it can post there. Hooks added this way don't appear in /alerts list; remove them in the same GitHub settings page.`,
+      ].join("\n"),
     );
   }
   const removed = await context.alerts.disconnect(repo);

@@ -39,10 +39,10 @@ export const gh: GhRunner = async (args) => {
     // GitHub answers 404 rather than 403 when the login lacks the webhook scope.
     if (/admin:repo_hook/.test(detail))
       throw new AlertError(
-        "AgentDock's GitHub login can't add webhooks yet. On the machine running AgentDock, run `gh auth refresh -h github.com -s admin:repo_hook`, approve it in the browser, then try again.",
+        "The GitHub login on AgentDock's machine can't add webhooks (to let it, run `gh auth refresh -h github.com -s admin:repo_hook` there).",
       );
     if (/\b(404|403)\b/.test(detail))
-      throw new AlertError("GitHub refused: check the repository name, and that the GitHub account AgentDock uses is an admin of it.");
+      throw new AlertError("GitHub said no: either the repository name is wrong or the GitHub login on AgentDock's machine isn't an admin of it.");
     throw new AlertError(`GitHub said: ${detail.split("\n").slice(-2).join(" ")}`);
   }
 };
@@ -57,11 +57,33 @@ export class Alerts {
     private readonly runGh: GhRunner = gh,
   ) {}
 
-  async connect(input: string, channel: TextChannel): Promise<"connected" | "already"> {
+  /**
+   * Adds the webhook through the GitHub CLI when it can. When it can't (no `gh`, a login without
+   * the webhook scope, or not an admin of the repo), returns what to paste into the repository's
+   * settings instead, which works with any GitHub account that administers the repo.
+   */
+  async connect(
+    input: string,
+    channel: TextChannel,
+  ): Promise<
+    | { outcome: "connected"; repo: string }
+    | { outcome: "already"; repo: string }
+    | { outcome: "manual"; repo: string; reason: string; payloadUrl: string; settingsUrl: string }
+  > {
     const repo = parseRepo(input);
     if (!repo) throw new AlertError("Paste the repository's GitHub link, or write it as `owner/name`.");
-    if (this.store.alertHook(repo) !== undefined) return "already";
+    if (this.store.alertHook(repo) !== undefined) return { outcome: "already", repo };
     const url = await this.webhookUrl(channel);
+    try {
+      await this.addHook(repo, url);
+      return { outcome: "connected", repo };
+    } catch (error) {
+      if (!(error instanceof AlertError)) throw error;
+      return { outcome: "manual", repo, reason: error.message, payloadUrl: `${url}/github`, settingsUrl: `https://github.com/${repo}/settings/hooks/new` };
+    }
+  }
+
+  private async addHook(repo: string, url: string) {
     const args = [
       "api",
       "--method",
@@ -80,7 +102,6 @@ export class Alerts {
     const created = JSON.parse(await this.runGh(args)) as { id?: number };
     if (typeof created.id !== "number") throw new AlertError("GitHub didn't return a webhook ID.");
     this.store.setAlertHook(repo, created.id);
-    return "connected";
   }
 
   async disconnect(input: string): Promise<boolean> {
