@@ -20,11 +20,15 @@ export const gh: GhRunner = async (args) => {
   } catch (cause) {
     const error = cause as NodeJS.ErrnoException & { stderr?: string };
     if (error.code === "ENOENT") throw new AlertError("The GitHub CLI (`gh`) isn't installed on this machine.");
-    const detail = (error.stderr ?? error.message).trim().split("\n").slice(-2).join(" ");
-    const hint = /admin:repo_hook|404|403/.test(detail)
-      ? " You may need `gh auth refresh -s admin:repo_hook`, and admin access to the repository."
-      : "";
-    throw new AlertError(`GitHub said: ${detail}.${hint}`);
+    const detail = (error.stderr ?? error.message).trim();
+    // GitHub answers 404 rather than 403 when the login lacks the webhook scope.
+    if (/admin:repo_hook/.test(detail))
+      throw new AlertError(
+        "AgentDock's GitHub login can't add webhooks yet. On the machine running AgentDock, run `gh auth refresh -h github.com -s admin:repo_hook`, approve it in the browser, then try again.",
+      );
+    if (/\b(404|403)\b/.test(detail))
+      throw new AlertError("GitHub refused: check the repository name, and that the GitHub account AgentDock uses is an admin of it.");
+    throw new AlertError(`GitHub said: ${detail.split("\n").slice(-2).join(" ")}`);
   }
 };
 
