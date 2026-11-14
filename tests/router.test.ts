@@ -190,3 +190,37 @@ test("a project picked after a restart is saved, and the agent asks to be pinged
   await h.settle();
   assert.equal(h.turns[0]?.project, "web", "no second question");
 });
+
+test("/project moves an agent to another project with a fresh session, keeping the thread as context", async () => {
+  const h = harness(["api", "web"]);
+  h.store.createThread({ threadId: "thread1", ownerId: "amy" });
+  h.store.saveSession({ threadId: "thread1", agentId: amysCodex.id, project: "api", sessionId: "s1", status: "done", seenMessageId: "150" });
+
+  const bobs = await h.router.projectPicker("thread1", amysCodex, "bob");
+  assert.match(bobs.content, /Only <@amy>/);
+  const picker = await h.router.projectPicker("thread1", amysCodex, "amy");
+  assert.match(picker.content, /Now: `api`/);
+  assert.equal(picker.components?.length, 1);
+
+  const interaction = {
+    isStringSelectMenu: () => true,
+    customId: `pick:${amysCodex.id}`,
+    channelId: "thread1",
+    channel: h.thread,
+    user: { id: "amy" },
+    values: ["web"],
+    update: async () => {},
+    reply: async () => assert.fail("should accept the pick"),
+  } as unknown as Interaction;
+  await h.router.handlePicker(interaction);
+  assert.deepEqual(h.store.session("thread1", amysCodex.id), {
+    threadId: "thread1", agentId: amysCodex.id, project: "web", sessionId: null, status: "done", seenMessageId: null,
+  });
+  assert.match(h.sent.at(-1)?.content ?? "", /moved from `api` to `web`/);
+
+  await h.ping("amy", "carry on here");
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "web");
+  assert.equal(h.turns[0]?.sessionId, null);
+  assert.match(h.turns[0]!.prompt, /Kevin: the login page 500s/, "the whole thread comes along as context");
+});
