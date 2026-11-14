@@ -124,3 +124,21 @@ test("a turn on a machine that drops off fails instead of hanging", async () => 
   assert.equal(result.sessionId, "keep", "the session survives for the next try");
   await devices.close();
 });
+
+test("pairing codes are long, and wrong guesses lock pairing for a while", async () => {
+  const devices = new DeviceServer(new Store(":memory:"), async () => [{ provider: "claude", name: "x" }]);
+  const port = await devices.listen(0, "127.0.0.1");
+  const url = `ws://127.0.0.1:${port}/connect`;
+  const host = new LocalHost({ claude: fakeAgent([]) }, new Projects(mkdtempSync(join(tmpdir(), "connector-"))));
+  const real = devices.createPairing("amy");
+  assert.match(real, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const guess = events();
+    new Connector(url, { code: "AAAA-AAAA" }, host, "laptop", guess.handlers).start();
+    assert.match(await guess.rejection, /wrong or expired/);
+  }
+  const locked = events();
+  new Connector(url, { code: real }, host, "laptop", locked.handlers).start();
+  assert.match(await locked.rejection, /Too many wrong codes/, "even the right code waits out the lock");
+  await devices.close();
+});
