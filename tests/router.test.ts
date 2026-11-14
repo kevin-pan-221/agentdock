@@ -6,10 +6,10 @@ import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
 import type { Voices } from "../src/discord/voices.js";
 import type { AgentHost, HostTurn } from "../src/hosts/types.js";
-import { Router } from "../src/router.js";
+import { autoApproves, Router } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
-const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null };
+const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null, permission: "ask" };
 
 function harness(projects: string[], options: { online?: boolean } = {}) {
   const store = new Store(":memory:");
@@ -223,4 +223,30 @@ test("/project moves an agent to another project with a fresh session, keeping t
   assert.equal(h.turns[0]?.project, "web");
   assert.equal(h.turns[0]?.sessionId, null);
   assert.match(h.turns[0]!.prompt, /Kevin: the login page 500s/, "the whole thread comes along as context");
+});
+
+test("permission levels: full lets everything through, edits only file changes", () => {
+  assert.equal(autoApproves("ask", { kind: "edit" }), false);
+  assert.equal(autoApproves("edits", { kind: "edit" }), true);
+  assert.equal(autoApproves("edits", { kind: "command" }), false);
+  assert.equal(autoApproves("edits", {}), false);
+  assert.equal(autoApproves("full", { kind: "command" }), true);
+});
+
+test("full access skips approvals for the owner's pings but not for people it's shared with", async () => {
+  const h = harness(["api"]);
+  h.store.saveAgent({ ...amysCodex, permission: "full", shared: true });
+  await h.ping("amy", "run the tests");
+  await h.settle();
+  const signal = new AbortController().signal;
+  assert.equal(await h.turns[0]!.handlers.approve({ title: "Run a command", kind: "command", detail: "npm test" }, signal), "allow");
+  assert.equal(h.sent.length, 0, "no approval prompt for the owner");
+
+  await h.ping("bob", "and deploy", ["role"]);
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  await h.settle();
+  void h.turns.at(-1)!.handlers.approve({ title: "Run a command", kind: "command", detail: "./deploy.sh" }, signal);
+  await h.settle();
+  assert.match(h.sent.at(-1)?.content ?? "", /<@amy> \*\*amy's Codex\*\* needs approval/, "Bob's request still asks Amy");
 });

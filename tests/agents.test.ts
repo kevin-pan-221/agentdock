@@ -72,7 +72,7 @@ test("CodexRunner runs a turn over the app-server protocol", async () => {
     assert.deepEqual(result, { status: "completed", sessionId: "t1" });
     assert.equal(log.text, "decision=acceptForSession");
     assert.deepEqual(log.activity, ["Running `ls`"]);
-    assert.deepEqual(log.approvals, [{ title: "Run a command", detail: "ls", reason: "look" }]);
+    assert.deepEqual(log.approvals, [{ title: "Run a command", kind: "command", detail: "ls", reason: "look" }]);
   } finally {
     await runner.close();
   }

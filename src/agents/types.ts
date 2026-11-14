@@ -7,6 +7,8 @@ export const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude Code",
 export interface ApprovalRequest {
   /** Short label, e.g. "Run a command" or "Edit files". */
   title: string;
+  /** What sort of action it is, so an agent's owner can let some kinds through without asking. */
+  kind?: "command" | "edit" | "other";
   /** What exactly will happen: the command, the files, or the tool input. */
   detail: string;
   reason?: string;

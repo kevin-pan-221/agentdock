@@ -17,7 +17,8 @@ import { LiveReply } from "./discord/render.js";
 import type { StatusTag, TasksChannel } from "./discord/setup.js";
 import type { Voices } from "./discord/voices.js";
 import type { AgentHost } from "./hosts/types.js";
-import type { Agent, Session, SessionStatus, Store } from "./store.js";
+import type { ApprovalRequest } from "./agents/types.js";
+import type { Agent, PermissionLevel, Session, SessionStatus, Store } from "./store.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
 const UNTITLED = "New task";
@@ -284,8 +285,15 @@ export class Router {
       handlers: {
         onText: (delta) => reply.append(delta),
         onActivity: (summary) => reply.note(summary),
-        approve: (request, signal) =>
-          waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId]), request, signal)),
+        approve: (request, signal) => {
+          // Read the level fresh, so changing it takes effect mid-turn.
+          const level = this.store.agent(agent.id)?.permission ?? "ask";
+          if (ping.userId === agent.ownerId && autoApproves(level, request)) {
+            reply.note(`Approved automatically: ${request.title}`);
+            return Promise.resolve("allow");
+          }
+          return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId]), request, signal));
+        },
         ask: (questions, signal) =>
           waitForPerson(() => this.prompts.questions(thread, audience([ping.userId, agent.ownerId]), questions, signal)),
       },
@@ -345,6 +353,14 @@ export class Router {
     // With several agents in a thread, the tag shows whatever happened most recently.
     await thread.setAppliedTags(tagIds(parent, [TAGS[status]])).catch(() => {});
   }
+}
+
+/**
+ * Whether an owner's own agent may go ahead without asking. Only ever for the owner's pings:
+ * someone the agent is shared with still needs the owner to approve what runs on their machine.
+ */
+export function autoApproves(level: PermissionLevel, request: Pick<ApprovalRequest, "kind">): boolean {
+  return level === "full" || (level === "edits" && request.kind === "edit");
 }
 
 function pickerMessage(agent: Agent, projects: string[], current: string | null) {

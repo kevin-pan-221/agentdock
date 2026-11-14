@@ -9,7 +9,7 @@ import { AlertError, type Alerts } from "../alerts.js";
 import type { DeviceServer } from "../hosts/remote.js";
 import type { Registry } from "../registry.js";
 import type { Router } from "../router.js";
-import { LOCAL_DEVICE, type Agent, type Store } from "../store.js";
+import { LOCAL_DEVICE, type Agent, type PermissionLevel, type Store } from "../store.js";
 import type { GuildSetup } from "./setup.js";
 
 export const COMMANDS = [
@@ -41,6 +41,23 @@ export const COMMANDS = [
         .setDescription("Stop someone pinging one of your agents; leave out the person to stop sharing with everyone")
         .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true))
         .addUserOption((option) => option.setName("user").setDescription("Who; leave empty to stop sharing with everyone")),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("permissions")
+        .setDescription("Choose what one of your agents may do without asking you")
+        .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true))
+        .addStringOption((option) =>
+          option
+            .setName("level")
+            .setDescription("Applies when you ping it; others' requests always ask you")
+            .setRequired(true)
+            .addChoices(
+              { name: "Ask: approve every command and edit", value: "ask" },
+              { name: "Edits: file changes go ahead, commands ask", value: "edits" },
+              { name: "Full: never ask", value: "full" },
+            ),
+        ),
     )
     .addSubcommand((sub) =>
       sub
@@ -184,12 +201,13 @@ async function agentsCommand(interaction: ChatInputCommandInteraction, context: 
     if (!agents.length) return reply(interaction, "No agents yet. Connect yours with `/agents connect`.");
     const lines = agents.map((agent) => {
       const state = context.online(agent) ? "🟢 online" : "⚫ offline";
+      const level = agent.permission === "ask" ? "" : ` · ${agent.permission === "full" ? "full access" : "edits allowed"}`;
       const sharing = agent.shared
         ? "shared with everyone"
         : agent.usersRoleId
           ? `shared with <@&${agent.usersRoleId}>`
           : "owner only";
-      return `<@&${agent.roleId}> · <@${agent.ownerId}> · ${state} · ${sharing}`;
+      return `<@&${agent.roleId}> · <@${agent.ownerId}> · ${state} · ${sharing}${level}`;
     });
     return reply(interaction, lines.join("\n"));
   }
@@ -198,6 +216,17 @@ async function agentsCommand(interaction: ChatInputCommandInteraction, context: 
   if (!agent) return reply(interaction, `There's no agent called **${name}**.`);
   const mayManage = agent.ownerId === userId || (sub === "remove" && context.access.isOwner(userId));
   if (!mayManage) return reply(interaction, `**${agent.name}** belongs to <@${agent.ownerId}>.`);
+  if (sub === "permissions") {
+    const level = interaction.options.getString("level", true) as PermissionLevel;
+    context.registry.setPermission(agent, level);
+    const shared = agent.shared || agent.usersRoleId ? " People you've shared it with still need your approval." : "";
+    const text: Record<PermissionLevel, string> = {
+      ask: `**${agent.name}** asks you before every command and file change.`,
+      edits: `**${agent.name}** changes files without asking when you ping it; commands still ask.${shared}`,
+      full: `**${agent.name}** no longer asks you when you ping it: it can run any command on its machine.${shared}`,
+    };
+    return reply(interaction, text[level]);
+  }
   if (sub === "rename") {
     const previous = agent.name;
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });

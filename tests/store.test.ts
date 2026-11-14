@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Store, type Agent } from "../src/store.js";
 
-const agent: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null };
+const agent: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null, permission: "ask" };
 
 test("machines, agents and per-thread sessions round-trip", () => {
   const store = new Store(":memory:");
@@ -58,6 +58,7 @@ test("an agents table from before per-person sharing gains the users role column
   old.close();
   const store = new Store(file);
   assert.equal(store.agent("local:claude")?.usersRoleId, null);
+  assert.equal(store.agent("local:claude")?.permission, "ask");
   store.saveAgent({ ...store.agent("local:claude")!, usersRoleId: "u" });
   assert.equal(store.agent("local:claude")?.usersRoleId, "u");
   store.close();

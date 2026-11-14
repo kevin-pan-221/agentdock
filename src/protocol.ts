@@ -40,7 +40,12 @@ export const ConnectorMessage = z.discriminatedUnion("type", [
     type: z.literal("approve"),
     turnId: id,
     requestId: id,
-    request: z.object({ title: z.string().max(200), detail: z.string().max(20_000), reason: z.string().max(2000).optional() }),
+    request: z.object({
+      title: z.string().max(200),
+      kind: z.enum(["command", "edit", "other"]).optional(),
+      detail: z.string().max(20_000),
+      reason: z.string().max(2000).optional(),
+    }),
   }),
   z.object({ type: z.literal("ask"), turnId: id, requestId: id, questions: z.array(question).min(1).max(10) }),
   z.object({ type: z.literal("done"), turnId: id, result: turnResult }),

@@ -230,6 +230,7 @@ export class CodexRunner implements AgentRunner {
             const decision = await handlers.approve(
               {
                 title: "Run a command",
+                kind: "command",
                 detail: typeof params.command === "string" ? params.command : "(command not shown)",
                 ...(typeof params.reason === "string" ? { reason: params.reason } : {}),
               },
@@ -242,6 +243,7 @@ export class CodexRunner implements AgentRunner {
             const decision = await handlers.approve(
               {
                 title: "Change files",
+                kind: "edit",
                 detail: paths.length ? paths.join("\n") : "Apply the proposed edits",
                 ...(typeof params.reason === "string" ? { reason: params.reason } : {}),
               },

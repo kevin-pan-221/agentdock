@@ -33,7 +33,12 @@ export class ClaudeRunner implements AgentRunner {
     const canUseTool: CanUseTool = async (toolName, input, { signal: toolSignal, suggestions, decisionReason }) => {
       if (toolName === "AskUserQuestion") return answerQuestions(input, (questions) => handlers.ask(questions, toolSignal));
       const decision = await handlers.approve(
-        { title: toolTitle(toolName), detail: toolDetail(toolName, input), ...(decisionReason ? { reason: decisionReason } : {}) },
+        {
+          title: toolTitle(toolName),
+          kind: toolName === "Bash" ? "command" : ["Edit", "Write", "NotebookEdit", "MultiEdit"].includes(toolName) ? "edit" : "other",
+          detail: toolDetail(toolName, input),
+          ...(decisionReason ? { reason: decisionReason } : {}),
+        },
         toolSignal,
       );
       if (decision === "deny") return { behavior: "deny", message: "The user declined this action." };
