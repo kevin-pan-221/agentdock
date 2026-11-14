@@ -6,6 +6,21 @@ import type { Store } from "./store.js";
 const run = promisify(execFile);
 
 export const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
+
+/**
+ * Accepts `owner/name` or anything pasted from GitHub: a repo, PR or file URL, or a clone URL.
+ * Returns `owner/name`, or undefined when it isn't a GitHub repository.
+ */
+export function parseRepo(input: string): string | undefined {
+  const text = input.trim().replace(/^<|>$/g, "");
+  const match =
+    /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)(?:[/?#].*)?$/i.exec(text) ??
+    /^git@github\.com:([\w.-]+)\/([\w.-]+?)$/i.exec(text) ??
+    /^([\w.-]+)\/([\w.-]+)$/.exec(text);
+  if (!match) return undefined;
+  const repo = `${match[1]}/${match[2]!.replace(/\.git$/i, "")}`;
+  return REPO_PATTERN.test(repo) ? repo : undefined;
+}
 export const ALERT_EVENTS = ["pull_request", "pull_request_review", "pull_request_review_comment"];
 
 export class AlertError extends Error {}
@@ -42,8 +57,9 @@ export class Alerts {
     private readonly runGh: GhRunner = gh,
   ) {}
 
-  async connect(repo: string, channel: TextChannel): Promise<"connected" | "already"> {
-    if (!REPO_PATTERN.test(repo)) throw new AlertError("Use the form `owner/name`, e.g. `octocat/hello-world`.");
+  async connect(input: string, channel: TextChannel): Promise<"connected" | "already"> {
+    const repo = parseRepo(input);
+    if (!repo) throw new AlertError("Paste the repository's GitHub link, or write it as `owner/name`.");
     if (this.store.alertHook(repo) !== undefined) return "already";
     const url = await this.webhookUrl(channel);
     const args = [
@@ -67,7 +83,8 @@ export class Alerts {
     return "connected";
   }
 
-  async disconnect(repo: string): Promise<boolean> {
+  async disconnect(input: string): Promise<boolean> {
+    const repo = parseRepo(input) ?? input;
     const hookId = this.store.alertHook(repo);
     if (hookId === undefined) return false;
     try {

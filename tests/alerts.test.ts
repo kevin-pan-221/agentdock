@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TextChannel } from "discord.js";
-import { AlertError, Alerts } from "../src/alerts.js";
+import { AlertError, Alerts, parseRepo } from "../src/alerts.js";
 import { Store } from "../src/store.js";
 
 const channel = {
@@ -51,4 +51,28 @@ test("gh errors become plain instructions", async () => {
   } finally {
     process.env.PATH = path;
   }
+});
+
+test("repositories can be given as links, clone URLs or owner/name", () => {
+  for (const input of [
+    "octo/repo",
+    "https://github.com/octo/repo",
+    "https://github.com/octo/repo/",
+    "github.com/octo/repo.git",
+    "https://www.github.com/octo/repo/pull/12",
+    "https://github.com/octo/repo/blob/main/README.md?plain=1",
+    "git@github.com:octo/repo.git",
+    "<https://github.com/octo/repo>",
+  ])
+    assert.equal(parseRepo(input), "octo/repo", input);
+  for (const input of ["https://gitlab.com/octo/repo", "octo", "not a repo", "https://github.com/octo"]) assert.equal(parseRepo(input), undefined, input);
+});
+
+test("connect accepts a GitHub link", async () => {
+  const store = new Store(":memory:");
+  const calls: string[][] = [];
+  const alerts = new Alerts(store, async (args) => (calls.push(args), JSON.stringify({ id: 7 })));
+  assert.equal(await alerts.connect("https://github.com/octo/repo/pull/3", channel), "connected");
+  assert.ok(calls[0]?.includes("repos/octo/repo/hooks"));
+  assert.deepEqual(alerts.repos(), ["octo/repo"]);
 });
