@@ -468,3 +468,15 @@ test("an agent can mention anyone in the server, and they get pinged", async () 
   assert.equal(notice?.content, "-# <@555>, **amy's Codex** mentioned you above.");
   assert.deepEqual(notice?.allowedMentions.users, ["555"]);
 });
+
+test("raw <@name> mentions written by an agent are resolved too", async () => {
+  const h = harness(["api"]);
+  h.says.push("<@bubby>\n\nSecurity report: rotate the key.");
+  await h.ping("amy", "ping bubby again");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  await h.settle();
+  assert.match(h.voiced.join("\n"), /^<@555>\n\nSecurity report/m);
+  assert.equal((h.sent.at(-1) as unknown as { content: string }).content, "-# <@555>, **amy's Codex** mentioned you above.");
+});

@@ -10,6 +10,14 @@ const NAME = /(?:^|[^\w<@])@([A-Za-z0-9_.]{2,32})/g;
 const NEVER = new Set(["everyone", "here"]);
 
 /**
+ * Agents sometimes copy Discord's raw syntax with a name where the ID goes ("<@bubby>"), which
+ * Discord can't resolve; read it as "@bubby".
+ */
+export function plainMentions(text: string): string {
+  return text.replace(/<@!?([A-Za-z_.][\w.]{0,31})>/g, "@$1");
+}
+
+/**
  * Turns the @names an agent writes into members it can mention. Agents and the people in the
  * conversation are known up front; any other name is looked up in the server as it appears,
  * so the reply shows a real mention by the time it finishes.
@@ -28,7 +36,7 @@ export class MemberNames {
 
   /** Starts looking up any new @names in the text; cheap to call on every update. */
   scan(text: string) {
-    for (const match of text.matchAll(NAME)) {
+    for (const match of plainMentions(text).matchAll(NAME)) {
       const name = match[1]!.replace(/\.+$/, "");
       const key = name.toLowerCase();
       if (NEVER.has(key) || this.tried.has(key) || this.list.some((known) => known.name.toLowerCase() === key)) continue;

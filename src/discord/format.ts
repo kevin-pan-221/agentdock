@@ -1,3 +1,5 @@
+import { plainMentions } from "./names.js";
+
 /**
  * Agents write Markdown for a terminal or an IDE. This reshapes what Discord can't show: tables
  * become lists, links to local files become short paths, and "@name" becomes a real mention.
@@ -13,7 +15,7 @@ const FENCE = /^\s*```/;
 
 export function toDiscord(text: string, options: FormatOptions = {}): string {
   const out: string[] = [];
-  const lines = text.split("\n");
+  const lines = plainMentions(text).split("\n");
   let inCode = false;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
