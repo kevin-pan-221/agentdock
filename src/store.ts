@@ -115,6 +115,7 @@ export class Store {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS alert_hooks (repo TEXT PRIMARY KEY, hook_id INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS alert_watches (repo TEXT PRIMARY KEY, last_event_id TEXT);
       CREATE TABLE IF NOT EXISTS devices (
         id TEXT PRIMARY KEY,
         owner_id TEXT NOT NULL,
@@ -295,6 +296,23 @@ export class Store {
 
   removeAlertHook(repo: string) {
     this.db.prepare("DELETE FROM alert_hooks WHERE repo = ?").run(repo);
+  }
+
+  /** Repos AgentDock polls because it couldn't add a webhook; the cursor is the newest event already posted. */
+  watchRepo(repo: string, lastEventId: string | null) {
+    this.db
+      .prepare("INSERT INTO alert_watches (repo, last_event_id) VALUES (?, ?) ON CONFLICT(repo) DO UPDATE SET last_event_id = excluded.last_event_id")
+      .run(repo, lastEventId);
+  }
+
+  watchedRepos(): { repo: string; lastEventId: string | null }[] {
+    return (this.db.prepare("SELECT repo, last_event_id FROM alert_watches ORDER BY repo").all() as { repo: string; last_event_id: string | null }[]).map(
+      (row) => ({ repo: row.repo, lastEventId: row.last_event_id }),
+    );
+  }
+
+  unwatchRepo(repo: string): boolean {
+    return this.db.prepare("DELETE FROM alert_watches WHERE repo = ?").run(repo).changes > 0;
   }
 
   alertRepos(): string[] {

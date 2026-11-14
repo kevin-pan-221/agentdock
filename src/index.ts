@@ -2,7 +2,7 @@ import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { Client, Events, GatewayIntentBits, type Guild } from "discord.js";
 import { Access } from "./access.js";
-import { Alerts } from "./alerts.js";
+import { Alerts, RepoWatcher } from "./alerts.js";
 import { ClaudeRunner } from "./agents/claude.js";
 import { antigravitySignedIn, AntigravityRunner, findAntigravity } from "./agents/antigravity.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
@@ -54,6 +54,12 @@ const host = (deviceId: string) => (deviceId === LOCAL_DEVICE ? localHost : devi
 const prompts = new Prompts();
 const router = new Router(store, host, prompts, access, new Voices(store));
 const alerts = new Alerts(store);
+const GITHUB_AVATAR = "https://github.githubassets.com/images/modules/logos_page/GitHub-Mark.png";
+// Watched repos post through the same #alerts webhook GitHub uses, under GitHub's name.
+const watcher = new RepoWatcher(store, async (embeds) => {
+  const { alerts: channel } = await setup();
+  await (await alerts.webhook(channel)).send({ username: "GitHub", avatarURL: GITHUB_AVATAR, embeds, allowedMentions: { parse: [] } });
+});
 
 const client = new Client({
   // Message content lets AgentDock see @agent role mentions and pass the thread to agents as context.
@@ -117,6 +123,7 @@ client.once(Events.ClientReady, async (ready) => {
     if (thread?.isThread() && agent)
       await thread.send(`-# AgentDock restarted while **${agent.name}** was working. Ping it to continue.`).catch(() => {});
   }
+  watcher.start();
   try {
     const port = await devices.listen(config.PORT, config.HOST);
     console.log(`Connectors can reach AgentDock at ${serverUrl} (listening on ${config.HOST}:${port}).`);
@@ -170,6 +177,7 @@ async function shutdown(code = 0) {
   if (stopping) return;
   stopping = true;
   router.shutdown();
+  watcher.stop();
   await localHost.close().catch(() => {});
   await devices.close().catch(() => {});
   await client.destroy();
