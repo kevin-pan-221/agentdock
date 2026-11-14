@@ -9,6 +9,7 @@ import { CodexAppServer, CodexRunner } from "./agents/codex.js";
 import type { AgentRunner, Provider } from "./agents/types.js";
 import { loadConfig } from "./config.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
+import { AgentsPanel } from "./discord/panel.js";
 import { pickGuild, resolveOwner } from "./discord/identity.js";
 import { Prompts } from "./discord/prompts.js";
 import { ensureSetup, type GuildSetup } from "./discord/setup.js";
@@ -96,6 +97,8 @@ const context: CommandContext = {
   setup,
 };
 
+const panel = new AgentsPanel(context);
+
 client.once(Events.ClientReady, async (ready) => {
   try {
     ownerId = resolveOwner(config.OWNER_DISCORD_ID, await ready.application.fetch());
@@ -141,9 +144,9 @@ client.once(Events.ClientReady, async (ready) => {
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!guild || interaction.guildId !== guild.id) return;
   try {
-    if ((await prompts.handle(interaction)) || (await router.handlePicker(interaction))) return;
+    if ((await prompts.handle(interaction)) || (await panel.handle(interaction)) || (await router.handlePicker(interaction))) return;
     if (interaction.isAutocomplete()) await handleAutocomplete(interaction, context);
-    else if (interaction.isChatInputCommand()) await handleCommand(interaction, context);
+    else if (interaction.isChatInputCommand()) await handleCommand(interaction, context, panel);
   } catch (error) {
     console.error("Interaction failed", error);
   }

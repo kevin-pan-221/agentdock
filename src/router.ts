@@ -22,6 +22,7 @@ import type { Voices } from "./discord/voices.js";
 import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
 import type { Agent, PermissionLevel, Session, SessionStatus, Store } from "./store.js";
+import { parseIntent, type Intent } from "./intents.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
 const UNTITLED = "New task";
@@ -43,6 +44,10 @@ interface ActiveTurn {
   /** Who pinged the agent this turn; they may stop it and answer its questions. */
   userId: string;
   queue: { text: string; userId: string; messageId: string }[];
+  /** For "@agent status" while it works. */
+  started: number;
+  steps: number;
+  lastStep?: string;
 }
 
 /** A first ping that arrived before its agent knew which directory to use. */
@@ -50,6 +55,8 @@ interface WaitingForProject {
   text: string;
   userId: string;
   messageId: string;
+  /** Set when the directory was carried over from the agent's last thread rather than picked. */
+  carriedOver?: boolean;
 }
 
 /**
@@ -69,20 +76,6 @@ export class Router {
     private readonly voices: Voices,
   ) {}
 
-  /** Opens a task thread and lists the agents the person can ping in it. */
-  async open(channel: TasksChannel, userId: string, title: string | null): Promise<AnyThreadChannel> {
-    const name = (title && clip(title, 90)) || UNTITLED;
-    const intro = { content: this.intro(userId), allowedMentions: NO_MENTIONS };
-    const thread =
-      channel instanceof ForumChannel
-        ? await channel.threads.create({ name, message: intro, appliedTags: tagIds(channel, [TAGS.new]) })
-        : await channel.threads.create({ name, type: ChannelType.PublicThread });
-    if (!(channel instanceof ForumChannel)) await thread.send(intro);
-    this.store.createThread({ threadId: thread.id, ownerId: userId });
-    await thread.members.add(userId).catch(() => {});
-    return thread;
-  }
-
   /**
    * A message that pings one or more agents. Agents only work in #tasks: a ping anywhere else
    * opens a #tasks post with the request, and the original channel gets a link to it.
@@ -91,6 +84,14 @@ export class Router {
   async handle(message: Message, agents: Agent[], text: string, tasks: TasksChannel): Promise<boolean> {
     if (!agents.length) return false;
     const channel = message.channel;
+    const intent = parseIntent(text);
+    if (intent) {
+      const inTask = channel.isThread() && channel.parentId === tasks.id ? channel : undefined;
+      const unhandled: Agent[] = [];
+      for (const agent of agents) if (!(await this.control(message, agent, intent, inTask))) unhandled.push(agent);
+      if (!unhandled.length) return true;
+      agents = unhandled;
+    }
     if (channel.isThread() && channel.parentId === tasks.id) {
       this.store.createThread({ threadId: channel.id, ownerId: message.author.id });
       for (const agent of agents) await this.ping(channel, agent, message, text);
@@ -148,15 +149,7 @@ export class Router {
     }
     if (!project) return true;
     this.waiting.delete(key);
-    const session = this.session(threadId, agent);
-    // An agent's session lives in its old folder, so a move starts a fresh one; the thread so far
-    // goes along as context instead.
-    const moved = session.project !== null && session.project !== project;
-    this.store.saveSession({ ...session, project, ...(moved ? { sessionId: null, seenMessageId: null } : {}) });
-    if (moved && interaction.channel?.isThread())
-      await interaction.channel
-        .send({ content: `-# **${agent.name}** moved from \`${session.project}\` to \`${project}\` (<@${interaction.user.id}>).`, allowedMentions: NO_MENTIONS })
-        .catch(() => {});
+    await this.setDirectory(threadId, agent, project, interaction.user.id, interaction.channel?.isThread() ? interaction.channel : undefined);
     const next = waiting ? "" : ` Ping <@&${agent.roleId}> with your request to start.`;
     const made = fromForm ? "a new directory, " : "";
     const done = { content: `**${agent.name}** will work in ${made}\`${project}\`.${next}`, components: [], allowedMentions: NO_MENTIONS };
@@ -165,6 +158,102 @@ export class Router {
     const thread = interaction.channel;
     if (waiting && thread?.isThread()) void this.run(thread, agent, waiting);
     return true;
+  }
+
+  /**
+   * Handles a chat phrase aimed at an agent. Returns false when it should go to the agent
+   * after all, as "status" does when the agent isn't busy.
+   */
+  private async control(message: Message, agent: Agent, intent: Intent, thread: AnyThreadChannel | undefined): Promise<boolean> {
+    const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
+    const userId = message.author.id;
+    if (intent.kind === "stop") {
+      const stopped = this.stopAgent(agent, userId, thread?.id);
+      await reply(stopped ? `Stopping **${agent.name}**.` : `**${agent.name}** isn't working on anything you can stop${thread ? " here" : ""}.`);
+      return true;
+    }
+    if (intent.kind === "status") {
+      const busy = [...this.active.entries()].filter(([key]) => key.endsWith(`:${agent.id}`) && (!thread || key.startsWith(`${thread.id}:`)));
+      if (!busy.length) return false;
+      const lines = busy.map(([key, turn]) => {
+        const threadId = key.slice(0, key.indexOf(":"));
+        const waiting = this.store.session(threadId, agent.id)?.status === "waiting";
+        const doing = waiting ? "waiting for an answer" : turn.lastStep ? `last step: ${clip(turn.lastStep, 80)}` : "thinking";
+        return `**${agent.name}** is working in <#${threadId}> · ${formatDuration(Date.now() - turn.started)} · ${turn.steps} step${turn.steps === 1 ? "" : "s"} · ${doing}`;
+      });
+      await reply(`${lines.join("\n")}\n-# I'll pass your message on when it's done. Say "@${agent.name} stop" to interrupt.`);
+      return true;
+    }
+    if (!thread) {
+      await reply(`Say that in the #tasks post where **${agent.name}** should work.`);
+      return true;
+    }
+    const owner = this.store.thread(thread.id)?.ownerId;
+    if (userId !== owner && userId !== agent.ownerId && !this.access.isOwner(userId)) {
+      await reply(`Only whoever opened this post, or <@${agent.ownerId}>, can change where **${agent.name}** works here.`);
+      return true;
+    }
+    if (this.active.has(`${thread.id}:${agent.id}`)) {
+      await reply(`**${agent.name}** is working; say "@${agent.name} stop" first.`);
+      return true;
+    }
+    const host = this.host(agent.deviceId);
+    if (!host?.online) {
+      await reply(`**${agent.name}**'s machine is offline.`);
+      return true;
+    }
+    if (intent.kind === "switch" && !intent.directory) {
+      const picker = await this.projectPicker(thread.id, agent, userId);
+      await thread.send({ ...picker, allowedMentions: NO_MENTIONS });
+      return true;
+    }
+    let directory: string;
+    if (intent.kind === "create") {
+      try {
+        directory = await host.createProject(intent.directory);
+      } catch (error) {
+        await reply(`Couldn't create \`${intent.directory}\`: ${error instanceof Error ? error.message : String(error)}`);
+        return true;
+      }
+    } else {
+      const projects = await host.projects();
+      const wanted = intent.directory!.toLowerCase();
+      const match = projects.find((project) => project.toLowerCase() === wanted);
+      if (!match) {
+        await reply(`There's no \`${intent.directory}\` on ${agent.name}'s machine. Say "@${agent.name} new directory ${intent.directory}" to make one.`);
+        return true;
+      }
+      directory = match;
+    }
+    await this.setDirectory(thread.id, agent, directory, userId, thread);
+    await reply(`**${agent.name}** will work in ${intent.kind === "create" ? "a new directory, " : ""}\`${directory}\` here from now on.`);
+    return true;
+  }
+
+  /** Points an agent at a directory in a thread; a move starts it on a fresh session there. */
+  private async setDirectory(threadId: string, agent: Agent, project: string, byUserId: string, thread: AnyThreadChannel | undefined) {
+    const session = this.session(threadId, agent);
+    // An agent's session lives in its old folder, so a move starts a fresh one; the thread so far
+    // goes along as context instead.
+    const moved = session.project !== null && session.project !== project;
+    this.store.saveSession({ ...session, project, ...(moved ? { sessionId: null, seenMessageId: null } : {}) });
+    if (moved && thread)
+      await thread
+        .send({ content: `-# **${agent.name}** moved from \`${session.project}\` to \`${project}\` (<@${byUserId}>).`, allowedMentions: NO_MENTIONS })
+        .catch(() => {});
+  }
+
+  /** Stops one agent, in one thread or wherever this person may stop it. */
+  private stopAgent(agent: Agent, userId: string, threadId?: string): boolean {
+    let stopped = false;
+    for (const [key, turn] of this.active) {
+      if (!key.endsWith(`:${agent.id}`) || (threadId && !key.startsWith(`${threadId}:`))) continue;
+      if (userId !== turn.userId && userId !== agent.ownerId && !this.access.isOwner(userId)) continue;
+      turn.queue.length = 0;
+      turn.abort.abort();
+      stopped = true;
+    }
+    return stopped;
   }
 
   /** Stops the agents working in a thread that this person may stop; returns their names. */
@@ -235,6 +324,11 @@ export class Router {
     ].join("\n");
   }
 
+  /** Threads where this agent is working right now. */
+  busyIn(agent: Agent): string[] {
+    return [...this.active.keys()].filter((key) => key.endsWith(`:${agent.id}`)).map((key) => key.slice(0, key.indexOf(":")));
+  }
+
   running(): string[] {
     return [...new Set([...this.active.keys()].map((key) => key.split(":")[0]!))];
   }
@@ -284,6 +378,12 @@ export class Router {
     const projects = await host.projects();
     if (session.project && projects.includes(session.project)) return void this.run(thread, agent, ping);
     if (session.project) await reply(`The directory \`${session.project}\` is gone from ${agent.name}'s machine; pick another.`);
+    // A new thread carries on where the agent last worked; the reply says so, and how to switch.
+    const last = session.project ? undefined : this.store.sessionsForAgent(agent.id).find((other) => other.project && projects.includes(other.project))?.project;
+    if (last) {
+      this.store.saveSession({ ...session, project: last });
+      return void this.run(thread, agent, { ...ping, carriedOver: true });
+    }
     if (projects.length === 1) {
       this.store.saveSession({ ...session, project: projects[0]! });
       return void this.run(thread, agent, ping);
@@ -323,7 +423,7 @@ export class Router {
     const host = this.host(agent.deviceId);
     const session = this.session(thread.id, agent);
     if (!host || !session.project) return;
-    const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [] };
+    const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], started: Date.now(), steps: 0 };
     this.active.set(key, turn);
     const prompt = await this.withContext(thread, agent, session, ping);
     const save = (status: SessionStatus, sessionId = session.sessionId) => {
@@ -336,6 +436,8 @@ export class Router {
     const started = Date.now();
     let steps = 0;
     reply.status("Working…");
+    if (ping.carriedOver)
+      reply.note(`In \`${session.project}\`, where ${agent.name} worked last. Say "@${agent.name} work in …" to switch.`);
     const audience = (userIds: string[]) => ({ agentName: agent.name, userIds: [...new Set(userIds)] });
     const waitForPerson = async <T>(ask: () => Promise<T>): Promise<T> => {
       await reply.flush();
@@ -358,7 +460,11 @@ export class Router {
       handlers: {
         onText: (delta) => reply.append(delta),
         // Tool calls update one status line rather than piling up in the chat.
-        onActivity: (summary) => reply.status(`Working… ${clip(summary, 80)} · ${++steps} step${steps === 1 ? "" : "s"}`),
+        onActivity: (summary) => {
+          turn.steps = ++steps;
+          turn.lastStep = summary;
+          reply.status(`Working… ${clip(summary, 80)} · ${steps} step${steps === 1 ? "" : "s"}`);
+        },
         approve: (request, signal) => {
           // Read the level fresh, so changing it takes effect mid-turn.
           const level = this.store.agent(agent.id)?.permission ?? "ask";
@@ -410,12 +516,6 @@ export class Router {
     let context = lines.join("\n");
     if (context.length > CONTEXT_CHARS) context = `…${context.slice(-CONTEXT_CHARS)}`;
     return `Recent messages in this Discord thread, oldest first:\n${context}\n\n${request}`;
-  }
-
-  private intro(userId: string): string {
-    const agents = this.store.agents().filter((agent) => agent.ownerId === userId || agent.shared);
-    const list = agents.length ? agents.map((agent) => `<@&${agent.roleId}>`).join(", ") : "none yet: connect yours with `/agents connect`";
-    return `Task opened by <@${userId}>. Ping an agent with what you'd like done.\n-# Yours and agents shared with everyone: ${list}`;
   }
 
   private async setTag(thread: AnyThreadChannel, status: SessionStatus) {
