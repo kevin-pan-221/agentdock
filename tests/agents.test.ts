@@ -70,7 +70,11 @@ test("CodexRunner runs a turn over the app-server protocol", async () => {
     // The saved thread is gone, so the runner starts a new one.
     const result = await runner.runTurn({ sessionId: "old", cwd: "/tmp", prompt: "go", handlers, signal: new AbortController().signal });
     assert.deepEqual(result, { status: "completed", sessionId: "t1" });
-    assert.equal(log.text, "decision=acceptForSession");
+    assert.equal(log.text, "resumes=1 decision=acceptForSession");
+    // The thread is open now, so the next turn goes straight in.
+    const again = recorder("allow");
+    await runner.runTurn({ sessionId: "t1", cwd: "/tmp", prompt: "more", handlers: again.handlers, signal: new AbortController().signal });
+    assert.match(again.log.text, /^resumes=1 /, "no second resume");
     assert.deepEqual(log.activity, ["Running `ls`"]);
     assert.deepEqual(log.approvals, [{ title: "Run a command", kind: "command", detail: "ls", reason: "look" }]);
   } finally {
@@ -122,7 +126,7 @@ test("CodexRunner lists visible models, reads usage, and passes a turn's model",
     });
     const { log, handlers } = recorder("allow");
     await runner.runTurn({ sessionId: null, cwd: "/tmp", prompt: "go", model: "gpt-6", handlers, signal: new AbortController().signal });
-    assert.match(log.text, /^model=gpt-6 /);
+    assert.match(log.text, /model=gpt-6 /);
   } finally {
     await runner.close();
   }

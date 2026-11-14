@@ -4,6 +4,7 @@ import {
   ForumChannel,
   MessageFlags,
   ModalBuilder,
+  SnowflakeUtil,
   TextInputBuilder,
   TextInputStyle,
   StringSelectMenuBuilder,
@@ -75,6 +76,8 @@ export class Router {
   private readonly modelCache = new Map<string, { at: number; models: ModelOption[] }>();
   /** Agent-to-agent hand-offs in a row, per thread; a person's message resets it. */
   private readonly handoffs = new Map<string, number>();
+  /** The tag each post should show next, while a tag change is on its way to Discord. */
+  private readonly tagWanted = new Map<string, SessionStatus>();
 
   constructor(
     private readonly store: Store,
@@ -501,31 +504,39 @@ export class Router {
     if (!host || !session.project) return;
     const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], started: Date.now(), steps: 0 };
     this.active.set(key, turn);
-    const asked = await this.withContext(thread, agent, session, ping);
-    // A new session learns once where its replies go, so it writes for Discord from the start.
-    const prompt = session.sessionId ? asked : `${this.briefing(agent)}\n\n${asked}`;
     const save = (status: SessionStatus, sessionId = session.sessionId) => {
       this.store.saveSession({ ...session, sessionId, status, seenMessageId: ping.messageId });
-      return this.setTag(thread, status);
+      this.setTag(thread, status);
     };
-    if (thread.name === UNTITLED) await thread.setName(clip(ping.text.split("\n")[0] || UNTITLED, 90)).catch(() => {});
-    await save("working");
-    const names = new MemberNames(thread.guild, await this.mentionables(thread, agent, ping.userId));
+    // Only the thread's context has to be ready before the agent starts; renaming the post,
+    // tagging it and the rest go to Discord alongside.
+    if (thread.name === UNTITLED) void thread.setName(clip(ping.text.split("\n")[0] || UNTITLED, 90)).catch(() => {});
+    save("working");
+    void thread.sendTyping().catch(() => {});
+    const people = new MemberNames(thread.guild, []);
+    const [asked, known, sink] = await Promise.all([
+      this.withContext(thread, agent, session, ping),
+      this.mentionables(thread, agent, ping.userId),
+      this.voices.sink(thread, agent, (userId) => people.list.some((entry) => entry.mention === `<@${userId}>`)),
+    ]);
+    people.list.push(...known);
+    // A new session learns once where its replies go, so it writes for Discord from the start.
+    const prompt = session.sessionId ? asked : `${this.briefing(agent)}\n\n${asked}`;
     const reply = new ChatReply(
-      await this.voices.sink(thread, agent, (userId) => names.list.some((entry) => entry.mention === `<@${userId}>`)),
-      2500,
-      (text) => toDiscord(text, { project: session.project, mentions: names.list }),
+      sink,
+      1000,
+      (text) => toDiscord(text, { project: session.project, mentions: people.list }),
       async (text) => {
-        names.scan(text);
-        await names.settle();
+        people.scan(text);
+        await people.settle();
       },
     );
     const started = Date.now();
+    let firstWords: number | undefined;
     let steps = 0;
     // Discord's own "is typing…" shows the agent is at work; it lasts ten seconds per call.
     let waitingForPerson = false;
     const typing = () => void (waitingForPerson ? undefined : thread.sendTyping().catch(() => {}));
-    typing();
     const typingTimer = setInterval(typing, 8_000);
     typingTimer.unref();
     if (ping.carriedOver)
@@ -552,7 +563,10 @@ export class Router {
       prompt,
       signal: turn.abort.signal,
       handlers: {
-        onText: (delta) => reply.append(delta),
+        onText: (delta) => {
+          firstWords ??= Date.now();
+          reply.append(delta);
+        },
         // Tool calls stay out of the chat; "@agent status" reports them in plain words.
         onActivity: (summary) => {
           turn.steps = ++steps;
@@ -572,6 +586,7 @@ export class Router {
     });
 
     clearInterval(typingTimer);
+    console.log(timingLine(agent.name, ping.messageId, started, firstWords));
     const took = formatDuration(Date.now() - started);
     const where = `in ${session.project}${model ? ` · ${model}` : ""}`;
     // After a long task, whoever asked is mentioned in the last message, so they hear it's done.
@@ -620,11 +635,24 @@ export class Router {
     return `Recent messages in this Discord thread, oldest first:\n${context}\n\n${request}`;
   }
 
-  private async setTag(thread: AnyThreadChannel, status: SessionStatus) {
+  /**
+   * Sets the post's tag without making anyone wait. With several agents in a thread, the tag
+   * shows whatever happened most recently; quick changes in a row send only the last one.
+   */
+  private setTag(thread: AnyThreadChannel, status: SessionStatus) {
     const parent = thread.parent;
     if (!(parent instanceof ForumChannel)) return;
-    // With several agents in a thread, the tag shows whatever happened most recently.
-    await thread.setAppliedTags(tagIds(parent, [TAGS[status]])).catch(() => {});
+    const busy = this.tagWanted.has(thread.id);
+    this.tagWanted.set(thread.id, status);
+    if (busy) return;
+    void (async () => {
+      for (let wanted = this.tagWanted.get(thread.id); wanted; ) {
+        await thread.setAppliedTags(tagIds(parent, [TAGS[wanted]])).catch(() => {});
+        const latest = this.tagWanted.get(thread.id);
+        if (latest === wanted) this.tagWanted.delete(thread.id);
+        wanted = latest === wanted ? undefined : latest;
+      }
+    })();
   }
 }
 
@@ -655,6 +683,20 @@ function newDirectoryForm(agent: Agent) {
           .setRequired(true),
       ),
     );
+}
+
+/**
+ * One log line per reply: how long AgentDock took to hand the message to the agent, how long the
+ * agent took to start answering, and the whole turn.
+ */
+export function timingLine(agentName: string, messageId: string, started: number, firstWords: number | undefined, now = Date.now()): string {
+  const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+  const sent = /^\d{15,}$/.test(messageId) ? Number(SnowflakeUtil.timestampFrom(messageId)) : undefined;
+  return [
+    `[${agentName}] turn took ${seconds(now - started)}`,
+    ...(sent && sent <= started ? [`agent started ${seconds(started - sent)} after the message`] : []),
+    firstWords ? `first words after ${seconds(firstWords - started)}` : "no text",
+  ].join(" · ");
 }
 
 /**

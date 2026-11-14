@@ -30,6 +30,8 @@ export class CodexAppServer {
   private nextId = 0;
   private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
   private readonly threads = new Map<string, ThreadListener>();
+  /** Bumped each time Codex starts, so callers know which threads it still has open. */
+  generation = 0;
 
   constructor(
     private readonly command: string,
@@ -44,6 +46,7 @@ export class CodexAppServer {
   private async launch(): Promise<void> {
     const child = spawn(this.command, this.args, { stdio: ["pipe", "pipe", "pipe"] });
     this.child = child;
+    this.generation++;
     child.stderr.resume();
     child.on("exit", () => {
       if (this.child !== child) return;
@@ -142,6 +145,9 @@ interface CodexQuestion {
 }
 
 export class CodexRunner implements AgentRunner {
+  /** Threads already open in the running Codex, by the generation that opened them. */
+  private readonly open = new Map<string, number>();
+
   constructor(
     private readonly server: CodexAppServer,
     private readonly model: string | undefined,
@@ -195,7 +201,8 @@ export class CodexRunner implements AgentRunner {
       ...(this.model ? { model: this.model } : {}),
     };
     let threadId = sessionId;
-    if (threadId) {
+    // Re-opening a thread Codex already has open only costs time.
+    if (threadId && this.open.get(threadId) !== this.server.generation) {
       try {
         await this.server.request("thread/resume", { threadId, ...threadSettings });
       } catch {
@@ -208,6 +215,7 @@ export class CodexRunner implements AgentRunner {
       threadId = started.thread.id;
     }
     const thread = threadId;
+    this.open.set(thread, this.server.generation);
 
     return new Promise<TurnResult>((resolve) => {
       let turnId: string | undefined;

@@ -64,11 +64,13 @@ export class ChatReply {
   private said = "";
   private timer: NodeJS.Timeout | undefined;
   private writing: Promise<void> = Promise.resolve();
+  /** Whether anything has been posted yet; the first paragraph goes out without waiting. */
+  private posted = false;
 
   constructor(
     private readonly sink: MessageSink,
     /** How long the agent must pause before finished paragraphs are posted. */
-    private readonly idleMs = 2500,
+    private readonly idleMs = 1000,
     /** Reshapes text for Discord just before it's posted. */
     private readonly shape: (text: string) => string = (text) => text,
     /** Runs before each post, e.g. to look up names the text mentions. */
@@ -82,8 +84,10 @@ export class ChatReply {
   append(text: string) {
     this.pending += text;
     this.said += text;
-    // A long stretch without a pause still goes out in pieces rather than all at the end.
-    if (paragraphEnd(this.pending) > 1500) this.post(false);
+    // The first finished paragraph shows right away, so people see the agent answer; after that,
+    // paragraphs go out at pauses, or in pieces when a long stretch has none.
+    const done = paragraphEnd(this.pending);
+    if (done > 0 && (!this.posted || done > 1500)) void this.post(false);
     else this.schedule();
   }
 
@@ -125,6 +129,7 @@ export class ChatReply {
         const part = this.pending.slice(0, cut).trim();
         this.pending = this.pending.slice(cut);
         if (!part) return;
+        this.posted = true;
         await this.prepare(part);
         for (const chunk of splitMessage(this.shape(part))) await this.sink.send(chunk);
       })
