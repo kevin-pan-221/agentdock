@@ -50,3 +50,26 @@ test("LiveReply edits one message, then starts another when it fills", async () 
   assert.equal(sent.length, 2);
   assert.ok(sent[1]?.content.endsWith("-# done\n"));
 });
+
+test("the status line is replaced as work goes on and gone when the reply finishes", async () => {
+  const sent: { content: string }[] = [];
+  const sink = {
+    send: async (content: string) => {
+      const message = { content, edit: async (next: string) => void (message.content = next) };
+      sent.push(message);
+      return message;
+    },
+  };
+  const reply = new LiveReply(sink, 10_000);
+  reply.status("Working…");
+  await reply.flush();
+  assert.equal(sent[0]?.content, "-# Working…", "a message appears before any text");
+  reply.append("Looking at the repo.");
+  reply.status("Working… git status · 1 step");
+  reply.status("Working… git log · 2 steps");
+  await reply.flush();
+  assert.equal(sent[0]?.content, "Looking at the repo.\n-# Working… git log · 2 steps");
+  await reply.finish("in api · 4s");
+  assert.equal(sent[0]?.content, "Looking at the repo.\n-# in api · 4s\n");
+  assert.equal(sent.length, 1);
+});

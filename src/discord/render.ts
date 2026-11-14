@@ -58,6 +58,8 @@ export interface MessageSink {
  */
 export class LiveReply {
   private buffer = "";
+  /** A line shown under the reply while the agent works, replaced rather than appended. */
+  private statusLine: string | undefined;
   private message: Editable | undefined;
   private timer: NodeJS.Timeout | undefined;
   private writing: Promise<void> = Promise.resolve();
@@ -72,7 +74,13 @@ export class LiveReply {
     this.schedule();
   }
 
-  /** Adds a small grey line, such as a command the agent ran. */
+  /** Shows (or clears) the one live status line under the reply, e.g. what the agent is doing now. */
+  status(line: string | undefined) {
+    this.statusLine = line?.replace(/\n/g, " ");
+    this.schedule();
+  }
+
+  /** Adds a small grey line that stays, such as the footer. */
   note(line: string) {
     const lead = this.buffer && !this.buffer.endsWith("\n") ? "\n" : "";
     this.buffer += `${lead}-# ${line.replace(/\n/g, " ")}\n`;
@@ -88,6 +96,7 @@ export class LiveReply {
   }
 
   async finish(footer?: string): Promise<void> {
+    this.statusLine = undefined;
     if (footer) this.note(footer);
     await this.flush();
   }
@@ -101,7 +110,11 @@ export class LiveReply {
 
   private async write() {
     const chunks = splitMessage(this.buffer);
-    if (!chunks.length) return;
+    const status = this.statusLine ? `-# ${this.statusLine}` : "";
+    if (!chunks.length) {
+      if (!status) return;
+      chunks.push("");
+    }
     // Every chunk but the last is complete: finish it and move on to a fresh message.
     while (chunks.length > 1) {
       const full = chunks.shift()!;
@@ -110,7 +123,8 @@ export class LiveReply {
       this.message = undefined;
       this.buffer = chunks.join("\n");
     }
-    const last = chunks[0]!;
+    // The status line rides on the newest message only and never becomes part of the text.
+    const last = status ? (chunks[0] ? `${chunks[0]}\n${status}` : status) : chunks[0]!;
     if (this.message) await this.message.edit(last);
     else this.message = await this.sink.send(last);
   }
