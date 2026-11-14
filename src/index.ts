@@ -143,6 +143,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot || message.webhookId || !guild || message.guildId !== guild.id || !client.user) return;
   const agents = message.mentions.roles.map((role) => store.agentByRole(role.id)).filter((agent) => agent !== undefined);
+  // A plain reply in a thread may be someone answering an agent's question or approval card.
+  if (!agents.length && message.channel.isThread() && (await prompts.answer(message).catch(() => false))) return;
   const mentionsBot = message.mentions.users.has(client.user.id);
   if (!agents.length && !mentionsBot) return;
   if (!access.canUse(message.author.id, message.member)) {

@@ -248,5 +248,8 @@ test("full access skips approvals for the owner's pings but not for people it's 
   await h.settle();
   void h.turns.at(-1)!.handlers.approve({ title: "Run a command", kind: "command", detail: "./deploy.sh" }, signal);
   await h.settle();
-  assert.match(h.sent.at(-1)?.content ?? "", /<@amy> \*\*amy's Codex\*\* needs approval/, "Bob's request still asks Amy");
+  const card = h.sent.at(-1) as unknown as { content: string; embeds: { data: { title?: string; description?: string } }[] };
+  assert.equal(card.content, "<@amy>", "Bob's request still asks Amy");
+  assert.equal(card.embeds[0]?.data.title, "Approval needed");
+  assert.match(card.embeds[0]?.data.description ?? "", /amy's Codex\*\* wants to: \*\*Run a command/);
 });
