@@ -131,3 +131,33 @@ test("CodexRunner lists visible models, reads usage, and passes a turn's model",
     await runner.close();
   }
 });
+
+test("a machine's ceiling shapes how each CLI is started", async () => {
+  // Claude: the tools above the ceiling aren't offered at all.
+  const seen: Options[] = [];
+  const claude = new ClaudeRunner(undefined, ({ options }) => {
+    seen.push(options!);
+    return (async function* () {
+      yield fake({ type: "result", subtype: "success", is_error: false, result: "", session_id: "s" });
+    })();
+  });
+  const { handlers } = recorder();
+  const signal = new AbortController().signal;
+  for (const ceiling of ["read", "edits", "full"] as const) await claude.runTurn({ sessionId: null, cwd: "/tmp", prompt: "go", ceiling, handlers, signal });
+  assert.deepEqual(seen[0]?.disallowedTools, ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
+  assert.deepEqual(seen[1]?.disallowedTools, ["Bash"]);
+  assert.equal(seen[2]?.disallowedTools, undefined);
+
+  // Codex: the sandbox itself is read-only, since sandboxed commands never ask.
+  const script = fileURLToPath(new URL("./fixtures/fake-codex.mjs", import.meta.url));
+  for (const [ceiling, expected] of [
+    ["read", /sandbox=read-only policy=on-request/],
+    ["edits", /sandbox=workspace-write policy=untrusted/],
+  ] as const) {
+    const codex = new CodexRunner(new CodexAppServer(process.execPath, [script]), undefined);
+    const run = recorder("allow");
+    await codex.runTurn({ sessionId: null, cwd: "/tmp", prompt: "go", ceiling, handlers: run.handlers, signal });
+    assert.match(run.log.text, expected);
+    await codex.close();
+  }
+});

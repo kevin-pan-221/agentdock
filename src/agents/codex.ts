@@ -188,7 +188,7 @@ export class CodexRunner implements AgentRunner {
     return { ...(rateLimits.planType ? { plan: rateLimits.planType } : {}), windows };
   }
 
-  async runTurn({ sessionId, cwd, prompt, handlers, signal, model }: TurnOptions): Promise<TurnResult> {
+  async runTurn({ sessionId, cwd, prompt, handlers, signal, model, ceiling = "full" }: TurnOptions): Promise<TurnResult> {
     try {
       await this.server.start();
     } catch (cause) {
@@ -196,8 +196,10 @@ export class CodexRunner implements AgentRunner {
     }
     const threadSettings = {
       cwd,
-      approvalPolicy: "on-request",
-      sandbox: "workspace-write",
+      // Codex runs sandboxed commands without asking, so the ceiling shapes the sandbox itself:
+      // read-only can't write at all, and "untrusted" asks before anything but harmless reads.
+      approvalPolicy: ceiling === "edits" ? "untrusted" : "on-request",
+      sandbox: ceiling === "read" ? "read-only" : "workspace-write",
       ...(this.model ? { model: this.model } : {}),
     };
     let threadId = sessionId;

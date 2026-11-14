@@ -3,10 +3,15 @@ import { createInterface } from "node:readline";
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 let resumes = 0;
+let settings = "";
 createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
   if (message.method === "initialize") send({ id: message.id, result: {} });
-  else if (message.method === "thread/start") send({ id: message.id, result: { thread: { id: "t1" } } });
+  else if (message.method === "thread/start") {
+    const { sandbox, approvalPolicy } = message.params;
+    if (sandbox !== "workspace-write" || approvalPolicy !== "on-request") settings = `sandbox=${sandbox} policy=${approvalPolicy} `;
+    send({ id: message.id, result: { thread: { id: "t1" } } });
+  }
   else if (message.method === "model/list")
     send({ id: message.id, result: { data: [
       { model: "gpt-6", displayName: "GPT-6", hidden: false, isDefault: true },
@@ -24,7 +29,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   else if (message.method === "turn/start") {
     send({ id: message.id, result: { turn: { id: "u1" } } });
-    send({ method: "item/agentMessage/delta", params: { threadId: "t1", delta: `resumes=${resumes} ` } });
+    send({ method: "item/agentMessage/delta", params: { threadId: "t1", delta: `resumes=${resumes} ${settings}` } });
     if (message.params.model) send({ method: "item/agentMessage/delta", params: { threadId: "t1", delta: `model=${message.params.model} ` } });
     send({ method: "item/started", params: { threadId: "t1", item: { type: "commandExecution", id: "c1", command: "ls" } } });
     send({ id: 100, method: "item/commandExecution/requestApproval", params: { threadId: "t1", command: "ls", reason: "look" } });

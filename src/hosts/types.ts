@@ -1,4 +1,4 @@
-import type { ModelOption, Provider, TurnHandlers, TurnResult, Usage } from "../agents/types.js";
+import type { Ceiling, ModelOption, Provider, TurnHandlers, TurnResult, Usage } from "../agents/types.js";
 
 export interface HostTurn {
   /** A project name from `projects()`; the host maps it to a folder itself. */
@@ -14,6 +14,8 @@ export interface HostTurn {
 /** A machine that runs agents: AgentDock's own, or someone's connected over the network. */
 export interface AgentHost {
   readonly online: boolean;
+  /** The most this machine lets agents do; for other machines, what its connector reported. */
+  readonly allows: Ceiling;
   projects(): Promise<string[]>;
   runTurn(provider: Provider, turn: HostTurn): Promise<TurnResult>;
   models(provider: Provider): Promise<ModelOption[]>;

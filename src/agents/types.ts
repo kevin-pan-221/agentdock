@@ -43,6 +43,26 @@ export interface TurnResult {
   error?: string;
 }
 
+/**
+ * The most a machine lets agents do, set by whoever runs it and enforced there, whatever
+ * AgentDock approves: `read` (look and answer), `edits` (also change files), `full` (also run
+ * commands and other tools).
+ */
+export const CEILINGS = ["read", "edits", "full"] as const;
+export type Ceiling = (typeof CEILINGS)[number];
+
+export const CEILING_NAMES: Record<Ceiling, string> = {
+  read: "reading only",
+  edits: "reading and editing files, no commands",
+  full: "everything, with approval",
+};
+
+/** Whether a machine with this ceiling lets a request go on to be approved at all. */
+export function withinCeiling(ceiling: Ceiling, kind: ApprovalRequest["kind"]): boolean {
+  if (ceiling === "full") return true;
+  return ceiling === "edits" && kind === "edit";
+}
+
 export interface ModelOption {
   /** What the agent's CLI takes as its model. */
   value: string;
@@ -62,6 +82,8 @@ export interface TurnOptions {
   sessionId: string | null;
   /** The model to use; null for the CLI's default. */
   model?: string | null;
+  /** The machine's ceiling, for runners whose CLI can be held to it directly. */
+  ceiling?: Ceiling;
   cwd: string;
   prompt: string;
   handlers: TurnHandlers;

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PROVIDERS } from "./agents/types.js";
+import { CEILINGS, PROVIDERS } from "./agents/types.js";
 
 /**
  * Messages between AgentDock and a connector running on someone's machine. The connector only
@@ -28,6 +28,8 @@ const machine = {
   label: z.string().min(1).max(100),
   agents: z.array(provider).min(1).max(PROVIDERS.length),
   projects: z.array(projectName).max(500),
+  /** What the machine lets agents do; connectors from before ceilings allow everything. */
+  allows: z.enum(CEILINGS).optional(),
 };
 
 export const ConnectorMessage = z.discriminatedUnion("type", [

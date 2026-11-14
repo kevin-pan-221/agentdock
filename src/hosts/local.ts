@@ -1,4 +1,4 @@
-import type { AgentRunner, ModelOption, Provider, TurnResult, Usage } from "../agents/types.js";
+import { withinCeiling, type AgentRunner, type Ceiling, type ModelOption, type Provider, type TurnResult, type Usage } from "../agents/types.js";
 import type { Projects } from "../projects.js";
 import type { AgentHost, HostTurn } from "./types.js";
 
@@ -9,6 +9,8 @@ export class LocalHost implements AgentHost {
   constructor(
     private readonly runners: Partial<Record<Provider, AgentRunner>>,
     private readonly folders: Projects,
+    /** Enforced here, on the machine that runs the agents, whatever AgentDock decides. */
+    readonly allows: Ceiling = "full",
   ) {}
 
   get providers(): Provider[] {
@@ -38,7 +40,21 @@ export class LocalHost implements AgentHost {
     if (!runner) return { status: "failed", sessionId, error: `This machine doesn't share ${provider}.` };
     const folder = this.folders.get(project);
     if (!folder) return { status: "failed", sessionId, error: `There's no project folder called \`${project}\` here.` };
-    return runner.runTurn({ cwd: folder.path, sessionId, prompt, model: model ?? null, handlers, signal });
+    const ceiling = this.allows;
+    return runner.runTurn({
+      cwd: folder.path,
+      sessionId,
+      prompt,
+      model: model ?? null,
+      ceiling,
+      signal,
+      handlers: {
+        ...handlers,
+        // Anything above the ceiling is refused here and never offered for approval.
+        approve: (request, approvalSignal) =>
+          withinCeiling(ceiling, request.kind) ? handlers.approve(request, approvalSignal) : Promise.resolve("deny"),
+      },
+    });
   }
 
   async close() {

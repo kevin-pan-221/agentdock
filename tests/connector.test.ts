@@ -142,3 +142,38 @@ test("pairing codes are long, and wrong guesses lock pairing for a while", async
   assert.match(await locked.rejection, /Too many wrong codes/, "even the right code waits out the lock");
   await devices.close();
 });
+
+test("a machine's ceiling holds even when AgentDock approves", async () => {
+  const root = mkdtempSync(join(tmpdir(), "connector-"));
+  mkdirSync(join(root, "api"));
+  const devices = new DeviceServer(new Store(":memory:"), async () => [{ provider: "codex", name: "amy's Codex" }]);
+  const port = await devices.listen(0, "127.0.0.1");
+  const decisions: string[] = [];
+  const asksFor: AgentRunner = {
+    runTurn: async (options) => {
+      for (const kind of ["command", "edit", "other"] as const) decisions.push(`${kind}=${await options.handlers.approve({ title: kind, kind, detail: "x" }, options.signal)}`);
+      return { status: "completed", sessionId: "s", error: options.ceiling };
+    },
+  };
+  const ready = events();
+  const connector = new Connector(`ws://127.0.0.1:${port}/connect`, { code: devices.createPairing("amy") }, new LocalHost({ codex: asksFor }, new Projects(root), "edits"), "laptop", ready.handlers);
+  connector.start();
+  await ready.welcome;
+  const remote = [...devices.hosts.values()][0]!;
+  assert.equal(remote.allows, "edits", "AgentDock is told, for display");
+
+  const offered: string[] = [];
+  const handlers: TurnHandlers = {
+    onText: () => {},
+    onActivity: () => {},
+    // A hub that says yes to everything.
+    approve: async (request) => (offered.push(request.title), "allow"),
+    ask: async () => ({}),
+  };
+  const result = await remote.runTurn("codex", { project: "api", sessionId: null, prompt: "go", handlers, signal: new AbortController().signal });
+  assert.deepEqual(decisions, ["command=deny", "edit=allow", "other=deny"]);
+  assert.deepEqual(offered, ["edit"], "requests above the ceiling never reach AgentDock");
+  assert.equal(result.error, "edits", "the runner is told the ceiling too");
+  connector.stop();
+  await devices.close();
+});
