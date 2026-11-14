@@ -17,6 +17,8 @@ When an agent wants to run a command or change files, **its owner** gets an "App
 
 Each agent's project is set per post, and every reply names it. `/project agent:…` switches it; the agent then starts a fresh session in the new folder, with the post so far as context.
 
+`/status agent:…` shows one agent: its machine and whether it's online, its model, permission level and sharing, the threads it's working in now, and its recent threads.
+
 `/stop` stops the agents working in a thread. `/status` shows them, or every thread with an agent at work.
 
 ## Connecting your agents

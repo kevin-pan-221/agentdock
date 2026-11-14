@@ -12,6 +12,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (process.env.FAKE_SIGNED_OUT) process.stderr.write("Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/v2/auth?x=1\n");
     else send({ id: message.id, result: {} });
   } else if (message.method === "session/resume") send({ id: message.id, error: { code: -32002, message: "no such session" } });
+  else if (message.method === "session/new" && process.env.FAKE_LEGACY_MODELS)
+    send({ id: message.id, result: { sessionId: "s1", models: { currentModelId: "flash-high", availableModels: [
+      { modelId: "flash-high", name: "Flash (High)" },
+      { modelId: "flash-low", name: "Flash (Low)" },
+    ] } } });
   else if (message.method === "session/new")
     send({ id: message.id, result: { sessionId: "s1", configOptions: [{ id: "model", type: "select", currentValue: "gemini-3-pro", options: [
       { value: "gemini-3-pro", name: "Gemini 3 Pro" },

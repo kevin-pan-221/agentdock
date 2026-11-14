@@ -11,7 +11,7 @@ import {
   type MessageActionRowComponentBuilder,
 } from "discord.js";
 import type { Access } from "./access.js";
-import { clip } from "./agents/types.js";
+import { clip, PROVIDER_NAMES } from "./agents/types.js";
 import type { Prompts } from "./discord/prompts.js";
 import { LiveReply } from "./discord/render.js";
 import type { StatusTag, TasksChannel } from "./discord/setup.js";
@@ -181,6 +181,30 @@ export class Router {
     const host = this.host(agent.deviceId);
     if (!host?.online) throw new Error("its machine is offline");
     return host.usage(agent.provider);
+  }
+
+  /** One agent at a glance: where it runs, its settings, and what it's doing. */
+  agentStatus(agent: Agent, machine: string): string {
+    const online = this.host(agent.deviceId)?.online ?? false;
+    const level = { ask: "asks before commands and edits", edits: "edits without asking", full: "never asks" }[agent.permission];
+    const sharing = agent.shared ? "shared with everyone" : agent.usersRoleId ? `shared with <@&${agent.usersRoleId}>` : "owner only";
+    const sessions = this.store.sessionsForAgent(agent.id);
+    const busy = sessions.filter((session) => this.active.has(`${session.threadId}:${agent.id}`));
+    const now = busy.map((session) => {
+      const state = session.status === "waiting" ? "needs you" : "working";
+      return `- <#${session.threadId}> · ${state}${session.project ? ` in \`${session.project}\`` : ""}`;
+    });
+    const recent = sessions
+      .filter((session) => !busy.includes(session))
+      .slice(0, 5)
+      .map((session) => `- <#${session.threadId}>${session.project ? ` · \`${session.project}\`` : ""} · ${session.status === "working" || session.status === "waiting" ? "stopped" : session.status}`);
+    return [
+      `**${agent.name}** · ${PROVIDER_NAMES[agent.provider]} · <@${agent.ownerId}>'s`,
+      `${online ? "🟢 Online" : "⚫ Offline"} on ${machine}`,
+      `Model: ${agent.model ? `\`${agent.model}\`` : "its default"} · ${level} · ${sharing}`,
+      busy.length ? `**Working now**\n${now.join("\n")}` : "Not working on anything right now.",
+      ...(recent.length ? [`**Recent threads**\n${recent.join("\n")}`] : []),
+    ].join("\n");
   }
 
   running(): string[] {

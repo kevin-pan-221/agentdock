@@ -266,3 +266,17 @@ test("an agent's model goes with each turn and shows in the footer", async () =>
   await h.settle();
   assert.match(h.voiced.join("\n"), /-# in api · gpt-6 · /);
 });
+
+test("an agent's status shows where it runs, its settings, and what it's working on", async () => {
+  const h = harness(["api"]);
+  h.store.saveAgent({ ...amysCodex, model: "gpt-6", permission: "full", shared: true });
+  h.store.saveSession({ threadId: "999", agentId: amysCodex.id, project: "web", sessionId: "s0", status: "done", seenMessageId: null });
+  await h.ping("amy", "go");
+  await h.settle();
+  const status = h.router.agentStatus(h.store.agent(amysCodex.id)!, "amy-laptop");
+  assert.match(status, /^\*\*amy's Codex\*\* · Codex · <@amy>'s/);
+  assert.match(status, /🟢 Online on amy-laptop/);
+  assert.match(status, /Model: `gpt-6` · never asks · shared with everyone/);
+  assert.match(status, /\*\*Working now\*\*\n- <#thread1> · working in `api`/);
+  assert.match(status, /\*\*Recent threads\*\*\n- <#999> · `web` · done/);
+});

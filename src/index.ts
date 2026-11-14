@@ -124,6 +124,8 @@ client.once(Events.ClientReady, async (ready) => {
       await thread.send(`-# AgentDock restarted while **${agent.name}** was working. Ping it to continue.`).catch(() => {});
   }
   watcher.start();
+  // Listing models can mean starting an agent's CLI, longer than Discord waits for autocomplete.
+  for (const agent of store.agents()) void router.models(agent).catch(() => {});
   try {
     const port = await devices.listen(config.PORT, config.HOST);
     console.log(`Connectors can reach AgentDock at ${serverUrl} (listening on ${config.HOST}:${port}).`);
