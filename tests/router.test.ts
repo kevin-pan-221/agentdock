@@ -50,7 +50,14 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
     parent: null,
     parentId: "tasks",
     isThread: () => true,
-    guild: { members: { fetch: async (id: string) => ({ displayName: id === "amy" ? "Amy" : "Bob", user: { username: id }, roles: ["role"] }) } },
+    guild: {
+      members: {
+        fetch: async (id: string) => ({ displayName: id === "amy" ? "Amy" : "Bob", user: { username: id }, roles: ["role"] }),
+        // One other person in the server, found only by searching.
+        search: async ({ query }: { query: string }) =>
+          new Map(query.toLowerCase() === "bubby" ? [["555", { id: "555", displayName: "Bubby", user: { username: "bubby", bot: false } }]] : []),
+      },
+    },
     lastMessageId: "500",
     messages: { fetch: async () => history },
     send: async (message: { content: string }) => (sent.push(message), { id: "picker" }),
@@ -446,4 +453,18 @@ test("the mention ping is a new message after the reply", async () => {
   const notice = h.sent.at(-1) as unknown as { content: string; allowedMentions: { users?: string[] } } | undefined;
   assert.equal(notice?.content, "-# <@amy>, **amy's Codex** mentioned you above.");
   assert.deepEqual(notice?.allowedMentions.users, ["amy"]);
+});
+
+test("an agent can mention anyone in the server, and they get pinged", async () => {
+  const h = harness(["api"]);
+  h.says.push("@bubby the keys in config.js are exposed; @nobody-here can ignore this.");
+  await h.ping("amy", "tell bubby about the keys");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  await h.settle();
+  assert.match(h.voiced.join("\n"), /<@555> the keys in config\.js are exposed; @nobody-here can ignore this\./);
+  const notice = h.sent.at(-1) as unknown as { content: string; allowedMentions: { users?: string[] } } | undefined;
+  assert.equal(notice?.content, "-# <@555>, **amy's Codex** mentioned you above.");
+  assert.deepEqual(notice?.allowedMentions.users, ["555"]);
 });

@@ -24,6 +24,7 @@ import type { ApprovalRequest, ModelOption, TurnResult, Usage } from "./agents/t
 import type { Agent, PermissionLevel, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
 import { toDiscord } from "./discord/format.js";
+import { MemberNames } from "./discord/names.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
 const UNTITLED = "New task";
@@ -419,13 +420,14 @@ export class Router {
     return [
       `[AgentDock: you are "${agent.name}", and your replies are posted in a Discord thread.`,
       "Discord can't show Markdown tables or links to local files: use short lists, and paths relative to the repository.",
+      "To notify someone in the server, write @ and their Discord username.",
       others.length
         ? `To hand something to another agent here, mention it by name (${others.join(", ")}); it gets your whole reply.]`
         : "]",
     ].join(" ");
   }
 
-  /** Names an agent might write after "@": the other agents, and the people in this conversation. */
+  /** Names known before an agent writes anything: every agent, and the people in this conversation. */
   private async mentionables(thread: AnyThreadChannel, agent: Agent, pingerId: string) {
     const agents = this.store.agents().map((other) => ({ name: other.name, mention: `<@&${other.roleId}>` }));
     const people = new Set([pingerId, agent.ownerId, this.store.thread(thread.id)?.ownerId].filter((id): id is string => Boolean(id)));
@@ -508,10 +510,11 @@ export class Router {
     };
     if (thread.name === UNTITLED) await thread.setName(clip(ping.text.split("\n")[0] || UNTITLED, 90)).catch(() => {});
     await save("working");
-    const mentions = await this.mentionables(thread, agent, ping.userId);
-    const reply = new LiveReply(await this.voices.sink(thread, agent), 1500, (text) =>
-      toDiscord(text, { project: session.project, mentions }),
-    );
+    const names = new MemberNames(thread.guild, await this.mentionables(thread, agent, ping.userId));
+    const reply = new LiveReply(await this.voices.sink(thread, agent), 1500, (text) => {
+      names.scan(text);
+      return toDiscord(text, { project: session.project, mentions: names.list });
+    });
     const started = Date.now();
     let steps = 0;
     reply.status("Working…");
@@ -555,6 +558,9 @@ export class Router {
       },
     });
 
+    // Let any @name lookups finish, so the last edit shows them as mentions.
+    names.scan(reply.text);
+    await names.settle();
     const took = formatDuration(Date.now() - started);
     const where = `in ${session.project}${model ? ` · ${model}` : ""}`;
     if (result.status === "completed") await reply.finish(`${where} · ${took} · ping @${agent.name} to continue`);
@@ -576,7 +582,7 @@ export class Router {
       tookMs: Date.now() - started,
       took,
       status: result.status,
-      mentioned: mentionedPeople(reply.text, mentions),
+      mentioned: mentionedPeople(reply.text, names.list),
     });
     if (notice) await thread.send({ content: notice.content, allowedMentions: { parse: [], users: notice.users } }).catch(() => {});
     // An agent that mentions another agent hands it the reply, as if its owner had pinged it.
