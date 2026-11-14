@@ -13,7 +13,6 @@ export const ROLE_NAME = "AgentDock User";
 const OLD_ROLE_NAME = "Agent Users";
 export const STATUS_TAGS = ["New", "Working", "Needs you", "Done", "Stopped", "Failed"] as const;
 export type StatusTag = (typeof STATUS_TAGS)[number];
-export const AGENT_TAGS = ["Claude Code", "Codex"] as const;
 
 export type TasksChannel = ForumChannel | TextChannel;
 
@@ -66,7 +65,7 @@ export async function ensureSetup(guild: Guild, store: Store): Promise<GuildSetu
         name: "tasks",
         type: ChannelType.GuildForum,
         topic: "One post per task. Open one with /task, then ping an agent such as @someone's Codex.",
-        availableTags: [...AGENT_TAGS, ...STATUS_TAGS].map((name) => ({ name })),
+        availableTags: STATUS_TAGS.map((name) => ({ name })),
         reason: "Agent Discord setup",
       });
     } catch {
@@ -85,7 +84,7 @@ export async function ensureSetup(guild: Guild, store: Store): Promise<GuildSetu
 
   if (tasks instanceof ForumChannel) {
     const names = new Set(tasks.availableTags.map((tag) => tag.name));
-    const missingTags = [...AGENT_TAGS, ...STATUS_TAGS].filter((name) => !names.has(name));
+    const missingTags = STATUS_TAGS.filter((name) => !names.has(name));
     if (missingTags.length)
       await tasks.setAvailableTags([...tasks.availableTags, ...missingTags.map((name) => ({ name }))]);
   }

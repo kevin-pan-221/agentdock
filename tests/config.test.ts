@@ -10,6 +10,7 @@ test("only the token is required, and empty values count as unset", () => {
   assert.equal(config.PORT, 8787);
   assert.deepEqual(loadConfig({ DISCORD_TOKEN: "x".repeat(70), LOCAL_AGENTS: "none" }).LOCAL_AGENTS, []);
   assert.throws(() => loadConfig({ DISCORD_TOKEN: "x".repeat(70), LOCAL_AGENTS: "gpt" }), /LOCAL_AGENTS/);
+  assert.deepEqual(loadConfig({ DISCORD_TOKEN: "x".repeat(70), LOCAL_AGENTS: "claude,antigravity" }).LOCAL_AGENTS, ["claude", "antigravity"]);
   assert.throws(() => loadConfig({ DISCORD_TOKEN: "" }), /DISCORD_TOKEN/);
   assert.throws(() => loadConfig({ DISCORD_TOKEN: "x".repeat(70), GUILD_ID: "abc" }), /GUILD_ID/);
 });

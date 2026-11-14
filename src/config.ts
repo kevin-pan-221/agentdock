@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { z } from "zod";
+import { PROVIDERS } from "./agents/types.js";
 
 const snowflake = z.string().regex(/^\d{17,20}$/, "must be a Discord ID (Developer Mode > Copy ID)");
 
@@ -17,12 +18,12 @@ const Env = z.object({
     .string()
     .transform((path) => resolve(path === "~" || path.startsWith("~/") ? homedir() + path.slice(1) : path))
     .optional(),
-  /** Agents AgentDock runs itself, for its owner: claude, codex, claude,codex, or none. */
+  /** Agents AgentDock runs itself, for its owner: any of claude, codex, antigravity (comma-separated), or none. */
   LOCAL_AGENTS: z
     .string()
     .default("claude,codex")
     .transform((value) => (value.trim() === "none" ? [] : value.split(",").map((name) => name.trim())))
-    .pipe(z.array(z.enum(["claude", "codex"]))),
+    .pipe(z.array(z.enum(PROVIDERS))),
   /** Where connectors reach AgentDock. Only this machine by default; a tunnel or proxy exposes it. */
   PORT: z.coerce.number().int().min(1).max(65535).default(8787),
   HOST: z.string().default("127.0.0.1"),
@@ -35,6 +36,8 @@ const Env = z.object({
   CODEX_MODEL: z.string().min(1).optional(),
   /** The Codex CLI to run; defaults to `codex` on PATH. */
   CODEX_PATH: z.string().min(1).default("codex"),
+  /** Google's Antigravity runtime folder; found automatically when installed with `agentdock install antigravity`. */
+  ANTIGRAVITY_PATH: z.string().min(1).optional(),
 });
 
 export type Config = z.infer<typeof Env>;

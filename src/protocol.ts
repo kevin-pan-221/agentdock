@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PROVIDERS } from "./agents/types.js";
 
 /**
  * Messages between AgentDock and a connector running on someone's machine. The connector only
@@ -7,7 +8,7 @@ import { z } from "zod";
  */
 export const PROTOCOL_VERSION = 1;
 
-const provider = z.enum(["claude", "codex"]);
+const provider = z.enum(PROVIDERS);
 const projectName = z.string().min(1).max(200);
 const id = z.string().min(1).max(100);
 const turnResult = z.object({
@@ -25,7 +26,7 @@ const question = z.object({
 const machine = {
   version: z.number().int(),
   label: z.string().min(1).max(100),
-  agents: z.array(provider).min(1).max(2),
+  agents: z.array(provider).min(1).max(PROVIDERS.length),
   projects: z.array(projectName).max(500),
 };
 
