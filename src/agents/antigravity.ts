@@ -283,9 +283,21 @@ export class AntigravityRunner implements AgentRunner {
   /** Antigravity lists models per session, so this opens a throwaway one to read them. */
   async models(): Promise<ModelOption[]> {
     const connection = await this.start();
-    const created = await connection.request<{ sessionId: string; configOptions?: ConfigOption[] }>("session/new", { cwd: tmpdir(), mcpServers: [] });
-    const model = created.configOptions?.find((option) => option.id === "model");
-    if (model?.type !== "select") return [];
+    const created = await connection.request<{
+      sessionId: string;
+      configOptions?: ConfigOption[];
+      models?: { currentModelId?: string; availableModels?: { modelId: string; name?: string }[] };
+    }>("session/new", { cwd: tmpdir(), mcpServers: [] });
+    const model = created.configOptions?.find((option) => option.id === "model" || (option as { category?: string }).category === "model");
+    if (model?.type !== "select") {
+      // Runtimes that predate session settings list models in a field of their own.
+      const legacy = created.models;
+      return (legacy?.availableModels ?? []).map((entry) => ({
+        value: entry.modelId,
+        label: entry.name ?? entry.modelId,
+        isDefault: entry.modelId === legacy?.currentModelId,
+      }));
+    }
     return (model.options ?? [])
       .flatMap((entry) => ("value" in entry ? [entry] : (entry.options ?? [])))
       .map((option) => ({ value: option.value, label: option.name ?? option.value, isDefault: option.value === model.currentValue }));
@@ -305,7 +317,10 @@ export class AntigravityRunner implements AgentRunner {
         }
       }
       if (!session) session = (await connection.request<{ sessionId: string }>("session/new", { cwd, mcpServers: [] })).sessionId;
-      if (model) await connection.request("session/set_config_option", { sessionId: session, configId: "model", value: model });
+      if (model)
+        await connection
+          .request("session/set_config_option", { sessionId: session, configId: "model", value: model })
+          .catch(() => connection.request("session/set_model", { sessionId: session, modelId: model }));
     } catch (cause) {
       return { status: "failed", sessionId, error: cause instanceof Error ? cause.message : String(cause) };
     }

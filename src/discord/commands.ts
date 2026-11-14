@@ -23,7 +23,10 @@ export const COMMANDS = [
     .setName("project")
     .setDescription("Switch which project an agent works in, in this post")
     .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true)),
-  new SlashCommandBuilder().setName("status").setDescription("Show the agents in this thread, or every thread with one working"),
+  new SlashCommandBuilder()
+    .setName("status")
+    .setDescription("An agent's status, or the agents in this thread, or every thread with one working")
+    .addStringOption((option) => option.setName("agent").setDescription("Which agent; leave empty for this thread").setAutocomplete(true)),
   new SlashCommandBuilder()
     .setName("agents")
     .setDescription("Connect and manage the agents on your machines")
@@ -130,7 +133,9 @@ export async function handleAutocomplete(interaction: AutocompleteInteraction, c
   const names =
     interaction.commandName === "alerts"
       ? context.alerts.repos().map(({ repo }) => repo)
-      : interaction.commandName === "project"
+      : interaction.commandName === "status"
+        ? context.store.agents().map((agent) => agent.name)
+        : interaction.commandName === "project"
         ? context.store
             .agents()
             .filter((agent) => context.access.canPing(interaction.user.id, interaction.member, agent))
@@ -181,6 +186,13 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
         return await interaction.editReply({ ...picker, allowedMentions: { parse: [] } });
       }
       case "status": {
+        const name = interaction.options.getString("agent");
+        if (name) {
+          const agent = context.store.agents().find((candidate) => candidate.name === name);
+          if (!agent) return reply(interaction, `There's no agent called **${name}**.`);
+          const machine = agent.deviceId === LOCAL_DEVICE ? "AgentDock's machine" : (context.store.device(agent.deviceId)?.label ?? "a connected machine");
+          return reply(interaction, context.router.agentStatus(agent, machine));
+        }
         const lines = context.router.status(interaction.channelId);
         if (lines.length) return reply(interaction, lines.join("\n"));
         const running = context.router.running();
@@ -307,7 +319,11 @@ async function modelChoices(interaction: AutocompleteInteraction, context: Comma
     context.router.models(agent).catch(() => undefined),
     new Promise<undefined>((resolve) => setTimeout(resolve, 2_500)),
   ]);
-  if (!models) return interaction.respond(fallback);
+  if (!models)
+    return interaction.respond([
+      { name: `Still loading ${agent.name}'s models; type again in a moment`.slice(0, 100), value: typed || "default" },
+      ...fallback,
+    ].slice(0, 25));
   const needle = typed.toLowerCase();
   const choices = models
     .filter((model) => `${model.label} ${model.value}`.toLowerCase().includes(needle))

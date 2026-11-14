@@ -81,3 +81,16 @@ test("AntigravityRunner lists models, grouped ones included, and sets a turn's m
     await runner.close();
   }
 });
+
+test("AntigravityRunner reads models from runtimes that list them the older way", async () => {
+  const { runtime, home } = fakeRuntime("FAKE_LEGACY_MODELS=1");
+  const runner = new AntigravityRunner(runtime, home);
+  try {
+    assert.deepEqual(await runner.models(), [
+      { value: "flash-high", label: "Flash (High)", isDefault: true },
+      { value: "flash-low", label: "Flash (Low)", isDefault: false },
+    ]);
+  } finally {
+    await runner.close();
+  }
+});

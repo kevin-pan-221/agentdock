@@ -262,6 +262,13 @@ export class Store {
     return row && toSession(row);
   }
 
+  /** Every thread an agent has worked in, newest thread first. */
+  sessionsForAgent(agentId: string): Session[] {
+    return (
+      this.db.prepare("SELECT * FROM sessions WHERE agent_id = ? ORDER BY CAST(thread_id AS INTEGER) DESC").all(agentId) as unknown as SessionRow[]
+    ).map(toSession);
+  }
+
   sessions(threadId: string): Session[] {
     return (this.db.prepare("SELECT * FROM sessions WHERE thread_id = ?").all(threadId) as unknown as SessionRow[]).map(toSession);
   }
