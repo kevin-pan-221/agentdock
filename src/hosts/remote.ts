@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { ModelOption, Provider, TurnHandlers, TurnResult, Usage } from "../agents/types.js";
+import type { Ceiling, ModelOption, Provider, TurnHandlers, TurnResult, Usage } from "../agents/types.js";
 import { ConnectorMessage, parse, PROTOCOL_VERSION, type HubMessage } from "../protocol.js";
 import type { Store } from "../store.js";
 import type { AgentHost, HostTurn } from "./types.js";
@@ -40,7 +40,11 @@ export class RemoteHost implements AgentHost {
     return this.socket !== undefined;
   }
 
-  attach(socket: WebSocket, projects: string[]) {
+  /** What the connector says its machine allows. It enforces that itself; this is for display. */
+  allows: Ceiling = "full";
+
+  attach(socket: WebSocket, projects: string[], allows: Ceiling = "full") {
+    this.allows = allows;
     if (this.socket && this.socket !== socket) this.socket.close(4000, "Connected from somewhere else.");
     this.socket = socket;
     this.projectNames = projects;
@@ -281,13 +285,13 @@ export class DeviceServer {
           const deviceId = randomUUID();
           this.store.createDevice({ id: deviceId, ownerId: pairing.ownerId, label: message.label, tokenHash: hashToken(token) });
           const agents = await this.register({ deviceId, ownerId: pairing.ownerId, label: message.label, providers: message.agents });
-          this.host(deviceId).attach(socket, message.projects);
+          this.host(deviceId).attach(socket, message.projects, message.allows);
           socket.send(JSON.stringify({ type: "welcome", token, agents } satisfies HubMessage));
         } else {
           const device = this.store.deviceByTokenHash(hashToken(message.token));
           if (!device) return reject("This machine was disconnected from AgentDock. Run /agents connect for a new code.");
           const agents = this.store.agentsForDevice(device.id).map(({ provider, name }) => ({ provider, name }));
-          this.host(device.id).attach(socket, message.projects);
+          this.host(device.id).attach(socket, message.projects, message.allows);
           socket.send(JSON.stringify({ type: "welcome", agents } satisfies HubMessage));
         }
       } catch (error) {

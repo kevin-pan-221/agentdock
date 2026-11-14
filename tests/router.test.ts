@@ -11,7 +11,7 @@ import { Store, type Agent } from "../src/store.js";
 
 const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null, permission: "ask", model: null };
 
-function harness(projects: string[], options: { online?: boolean } = {}) {
+function harness(projects: string[], options: { online?: boolean; allows?: "read" | "edits" | "full" } = {}) {
   const store = new Store(":memory:");
   store.saveAgent(amysCodex);
   const turns: (HostTurn & { provider: Provider })[] = [];
@@ -20,6 +20,7 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
   const finishers: ((result: TurnResult) => void)[] = [];
   const host: AgentHost = {
     online: options.online ?? true,
+    allows: options.allows ?? "full",
     projects: async () => projects,
     models: async () => [{ value: "gpt-6", label: "GPT-6" }],
     createProject: async (name: string) => {
@@ -530,4 +531,12 @@ test("a hand-off to an agent the starter can't use is refused", async () => {
   await h.settle();
   assert.equal(h.turns.length, 1);
   assert.match(h.sent.at(-1)?.content ?? "", /isn't shared with <@bob>, who asked/);
+});
+
+test("a machine's ceiling shows in the agent's status and is told to the agent", async () => {
+  const h = harness(["api"], { allows: "read" });
+  assert.match(h.router.agentStatus(h.store.agent(amysCodex.id)!, "amy-laptop"), /Online on amy-laptop · that machine allows reading only/);
+  await h.ping("amy", "fix the bug");
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /This machine only allows reading: you can't run commands or change files here/);
 });

@@ -15,7 +15,7 @@ import {
   type MessageActionRowComponentBuilder,
 } from "discord.js";
 import type { Access } from "./access.js";
-import { clip, PROVIDER_NAMES } from "./agents/types.js";
+import { CEILING_NAMES, clip, PROVIDER_NAMES } from "./agents/types.js";
 import type { Prompts } from "./discord/prompts.js";
 import { ChatReply } from "./discord/render.js";
 import type { StatusTag, TasksChannel } from "./discord/setup.js";
@@ -315,6 +315,7 @@ export class Router {
   /** One agent at a glance: where it runs, its settings, and what it's doing. */
   agentStatus(agent: Agent, machine: string): string {
     const online = this.host(agent.deviceId)?.online ?? false;
+    const allows = this.host(agent.deviceId)?.allows;
     const level = { ask: "asks before commands and edits", edits: "edits without asking", full: "never asks" }[agent.permission];
     const sharing = agent.shared ? "shared with everyone" : agent.usersRoleId ? `shared with <@&${agent.usersRoleId}>` : "owner only";
     const sessions = this.store.sessionsForAgent(agent.id);
@@ -329,7 +330,7 @@ export class Router {
       .map((session) => `- <#${session.threadId}>${session.project ? ` · \`${session.project}\`` : ""} · ${session.status === "working" || session.status === "waiting" ? "stopped" : session.status}`);
     return [
       `**${agent.name}** · ${PROVIDER_NAMES[agent.provider]} · <@${agent.ownerId}>'s`,
-      `${online ? "🟢 Online" : "⚫ Offline"} on ${machine}`,
+      `${online ? "🟢 Online" : "⚫ Offline"} on ${machine}${allows && allows !== "full" ? ` · that machine allows ${CEILING_NAMES[allows]}` : ""}`,
       `Model: ${agent.model ? `\`${agent.model}\`` : "its default"} · ${level} · ${sharing}`,
       busy.length ? `**Working now**\n${now.join("\n")}` : "Not working on anything right now.",
       ...(recent.length ? [`**Recent threads**\n${recent.join("\n")}`] : []),
@@ -416,6 +417,7 @@ export class Router {
   }
 
   private briefing(agent: Agent): string {
+    const allows = this.host(agent.deviceId)?.allows;
     const others = this.store
       .agents()
       .filter((other) => other.id !== agent.id)
@@ -424,6 +426,11 @@ export class Router {
       `[AgentDock: you are "${agent.name}", and your replies are posted in a Discord thread.`,
       "Discord can't show Markdown tables or links to local files: use short lists, and paths relative to the repository.",
       "To notify someone in the server, write @ and their name in plain text, like @amy (not <@...>).",
+      ...(allows === "read"
+        ? ["This machine only allows reading: you can't run commands or change files here, so say so rather than trying."]
+        : allows === "edits"
+          ? ["This machine allows changing files but not running commands: say so rather than trying to run one."]
+          : []),
       others.length
         ? `To hand something to another agent here, mention it by name (${others.join(", ")}); it gets your whole reply.]`
         : "]",

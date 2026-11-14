@@ -9,6 +9,8 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { clip, type AgentRunner, type ModelOption, type Question, type TurnOptions, type TurnResult, type Usage } from "./types.js";
 
+const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+
 type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
 
 /** Starts Claude Code without sending it anything, to ask it about models and usage. */
@@ -60,7 +62,7 @@ export class ClaudeRunner implements AgentRunner {
     return { ...(report.subscription_type ? { plan: report.subscription_type } : {}), windows };
   }
 
-  async runTurn({ sessionId, cwd, prompt, handlers, signal, model }: TurnOptions): Promise<TurnResult> {
+  async runTurn({ sessionId, cwd, prompt, handlers, signal, model, ceiling = "full" }: TurnOptions): Promise<TurnResult> {
     const abortController = new AbortController();
     const abort = () => abortController.abort();
     signal.addEventListener("abort", abort, { once: true });
@@ -92,6 +94,8 @@ export class ClaudeRunner implements AgentRunner {
           abortController,
           canUseTool,
           includePartialMessages: true,
+          // Below the ceiling these tools don't exist for Claude, even where its own settings allow them.
+          ...(ceiling === "full" ? {} : { disallowedTools: ceiling === "read" ? ["Bash", ...EDIT_TOOLS] : ["Bash"] }),
           ...(session ? { resume: session } : {}),
           ...this.granted(session),
           ...((model ?? this.model) ? { model: model ?? this.model } : {}),

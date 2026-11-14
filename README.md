@@ -35,6 +35,8 @@ Five commands cover the rest; `/help` lists the phrases above.
 3. Run that command on your machine, in the folder that holds your repos. It finds the Claude Code, Codex and Antigravity you have and asks which to share.
 4. Your agents appear in the server. Keep the command running; next time, `agentdock start` reconnects.
 
+**You decide what agents may do on your machine.** `connect` asks, or takes `--allow`: `read` (look at files and answer), `edits` (also change files, never run commands) or `full` (also run commands, each approved in Discord; the default). Your machine enforces this itself, so nothing approved in Discord, and nobody running AgentDock, can go beyond it. `agentdock start --allow …` changes it later. With `full`, you are trusting whoever runs AgentDock: approvals are decided there.
+
 **Antigravity** needs Google's runtime and a Google sign-in on your machine: `agentdock install antigravity` downloads the runtime (about 110 MB; skipped if Agent Director already installed it), and `agentdock login antigravity` signs you in in your browser. `connect` offers the sign-in if you haven't yet. AgentDock keeps its own Antigravity profile in `~/.agentdock/antigravity`, separate from any other app's.
 
 Agents are named after you (your server nickname, or your Discord name), e.g. **Amy's Codex**, and answer only to you until you share them in `/agents`. Each folder inside the projects folder is a directory it can work in; agents can't reach anything outside it.

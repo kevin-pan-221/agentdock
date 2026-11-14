@@ -8,7 +8,7 @@ import { antigravitySignedIn, AntigravityRunner, findAntigravity, signInToAntigr
 import { installAntigravity } from "../agents/antigravity-install.js";
 import { ClaudeRunner } from "../agents/claude.js";
 import { CodexAppServer, CodexRunner } from "../agents/codex.js";
-import { PROVIDER_NAMES, PROVIDERS, type AgentRunner, type Provider } from "../agents/types.js";
+import { CEILING_NAMES, CEILINGS, PROVIDER_NAMES, PROVIDERS, type AgentRunner, type Ceiling, type Provider } from "../agents/types.js";
 import { LocalHost } from "../hosts/local.js";
 import { Projects } from "../projects.js";
 import { Connector } from "./client.js";
@@ -23,6 +23,9 @@ const USAGE = `AgentDock connector: shares the Claude Code, Codex and Antigravit
 
 Options for connect:
   --projects <dir>          Folder holding your repos; each folder in it is a project (default: here)
+  --allow <level>           The most agents may do on this machine, whatever is approved in Discord:
+                            read (look and answer), edits (also change files), or full (also run
+                            commands; the default). Also works with start, to change it.
   --agents <list>           Any of claude, codex, antigravity, comma-separated (default: ask)
   --codex-path <path>       The Codex CLI, if it isn't on your PATH
   --antigravity-path <dir>  Antigravity's runtime folder, if it isn't found on its own`;
@@ -34,6 +37,8 @@ interface Saved {
   agents: Provider[];
   codexPath: string;
   antigravityPath?: string;
+  /** Missing in settings saved before ceilings existed, which allowed everything. */
+  allows?: Ceiling;
 }
 
 const CONFIG_DIR = join(homedir(), ".agentdock");
@@ -48,6 +53,7 @@ async function main() {
       agents: { type: "string" },
       "codex-path": { type: "string" },
       "antigravity-path": { type: "string" },
+      allow: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -72,7 +78,9 @@ async function main() {
   if (command === "start") {
     const saved = load();
     if (!saved) return fail("This machine isn't connected yet. Run /agents in Discord and press Connect a machine.");
-    return run(saved, { token: saved.token });
+    const allows = values.allow ? parseCeiling(values.allow) : (saved.allows ?? "full");
+    if (allows !== (saved.allows ?? "full")) save({ ...saved, allows });
+    return run({ ...saved, allows }, { token: saved.token });
   }
 
   if (command === "connect") {
@@ -86,7 +94,8 @@ async function main() {
     if (agents.includes("antigravity") && !antigravitySignedIn()) await login(antigravityPath);
     const projects = new Projects(projectsDir).list();
     console.log(`Projects: ${projects.length ? projects.map((project) => project.name).join(", ") : "none yet"} (from ${projectsDir})`);
-    return run({ server: values.server, token: "", projectsDir, agents, codexPath, ...(antigravityPath ? { antigravityPath } : {}) }, { code });
+    const allows = await chooseCeiling(values.allow);
+    return run({ server: values.server, token: "", projectsDir, agents, codexPath, allows, ...(antigravityPath ? { antigravityPath } : {}) }, { code });
   }
 
   fail(`Unknown command "${command}".\n\n${USAGE}`);
@@ -97,7 +106,9 @@ function run(settings: Saved, credential: { code: string } | { token: string }) 
   if (settings.agents.includes("claude")) runners.claude = new ClaudeRunner(undefined);
   if (settings.agents.includes("codex")) runners.codex = new CodexRunner(new CodexAppServer(settings.codexPath), undefined);
   if (settings.agents.includes("antigravity")) runners.antigravity = new AntigravityRunner(findAntigravity(settings.antigravityPath));
-  const host = new LocalHost(runners, new Projects(settings.projectsDir));
+  const allows = settings.allows ?? "full";
+  console.log(`Agents on this machine are allowed: ${CEILING_NAMES[allows]}. Change it with \`agentdock start --allow read|edits|full\`.`);
+  const host = new LocalHost(runners, new Projects(settings.projectsDir), allows);
   const connector = new Connector(settings.server, credential, host, hostname(), {
     welcome(agents, token) {
       if (token) save({ ...settings, token });
@@ -142,6 +153,25 @@ async function chooseAgents(flag: string | undefined, codexPath: string, antigra
   }
   prompt.close();
   return shared;
+}
+
+function parseCeiling(value: string): Ceiling {
+  if ((CEILINGS as readonly string[]).includes(value)) return value as Ceiling;
+  return fail(`Unknown --allow level "${value}". Use read, edits or full.`);
+}
+
+/** This is decided on the machine itself; nothing sent from Discord can raise it. */
+async function chooseCeiling(flag: string | undefined): Promise<Ceiling> {
+  if (flag) return parseCeiling(flag);
+  if (!process.stdin.isTTY) return "full";
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  console.log("What may agents do on this machine? Nothing sent from Discord can go beyond this.");
+  console.log("  1. Read only: look at files and answer");
+  console.log("  2. Read and edit files, never run commands");
+  console.log("  3. Everything, with approval in Discord (default)");
+  const answer = (await prompt.question("Choose 1, 2 or 3: ")).trim();
+  prompt.close();
+  return answer === "1" ? "read" : answer === "2" ? "edits" : "full";
 }
 
 /** Opens Google sign-in in the browser and waits until it's done. */

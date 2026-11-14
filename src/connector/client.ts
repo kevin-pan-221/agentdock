@@ -56,6 +56,7 @@ export class Connector {
         label: this.label,
         agents: this.host.providers,
         projects: await this.host.projects(),
+        allows: this.host.allows,
       };
       this.send("code" in this.credential ? { type: "pair", code: this.credential.code, ...machine } : { type: "hello", token: this.credential.token, ...machine });
     });
