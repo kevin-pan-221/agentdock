@@ -1,6 +1,7 @@
-export type Provider = "claude" | "codex";
+export const PROVIDERS = ["claude", "codex", "antigravity"] as const;
+export type Provider = (typeof PROVIDERS)[number];
 
-export const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude Code", codex: "Codex" };
+export const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
 
 /** Something the agent wants to do that needs the owner's permission first. */
 export interface ApprovalRequest {

@@ -7,6 +7,7 @@ import type { Editable, MessageSink } from "./render.js";
 const AVATARS: Record<Provider, string> = {
   claude: "https://cdn.discordapp.com/embed/avatars/3.png",
   codex: "https://cdn.discordapp.com/embed/avatars/0.png",
+  antigravity: "https://cdn.discordapp.com/embed/avatars/4.png",
 };
 
 /**

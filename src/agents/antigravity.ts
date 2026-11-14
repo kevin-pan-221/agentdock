@@ -1,0 +1,356 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { clip, type AgentRunner, type ApprovalDecision, type TurnOptions, type TurnResult } from "./types.js";
+
+type Json = Record<string, unknown>;
+
+/** What the runtime prints when it needs a Google sign-in. */
+const AUTH_PREFIX = "Open the following link to authenticate the ACP server: ";
+
+/** AgentDock's own Antigravity profile, kept apart from any other app's Antigravity login. */
+export const ANTIGRAVITY_HOME = join(homedir(), ".agentdock", "antigravity");
+
+export interface AntigravityRuntime {
+  executable: string;
+  harness: string;
+}
+
+const NAMES =
+  process.platform === "win32"
+    ? { executable: "agy_acp_server.exe", harness: "localharness_external.exe" }
+    : { executable: "agy_acp_server.par", harness: "localharness_external" };
+
+/**
+ * Finds Google's Antigravity runtime: an explicit path, AgentDock's own install, or the copy
+ * Agent Director installs. The runtime needs its harness binary next to it.
+ */
+export function findAntigravity(override?: string): AntigravityRuntime | undefined {
+  const folders: string[] = [];
+  if (override) folders.push(override.endsWith(NAMES.executable) ? join(override, "..") : override);
+  folders.push(join(ANTIGRAVITY_HOME, "runtime"));
+  const agentDirector = join(homedir(), ".agent-director", "tools", "antigravity-acp", `${process.platform}-${process.arch}`);
+  try {
+    const { releaseId } = JSON.parse(readFileSync(join(agentDirector, "active.json"), "utf8")) as { releaseId?: string };
+    if (releaseId && /^[\w-]+$/.test(releaseId)) folders.push(join(agentDirector, "versions", releaseId));
+  } catch {
+    // No Agent Director install.
+  }
+  for (const folder of folders) {
+    const runtime = { executable: join(folder, NAMES.executable), harness: join(folder, NAMES.harness) };
+    if (existsSync(runtime.executable) && existsSync(runtime.harness)) return runtime;
+  }
+  return undefined;
+}
+
+export function antigravitySignedIn(home = ANTIGRAVITY_HOME): boolean {
+  return existsSync(join(home, "antigravity-acp", "acp_token.json"));
+}
+
+/** Variables that would point the runtime at another account or let it open a browser on its own. */
+const STRIPPED_ENV = new Set([
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_CLOUD_QUOTA_PROJECT",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GCLOUD_PROJECT",
+  "CLOUDSDK_CORE_PROJECT",
+  "AGY_ACP_CCPA_PROJECT",
+  "AGY_ACP_ENABLE_OAUTH",
+  "GEMINI_HOME",
+  "AGY_ACP_FORCE_FILE_STORAGE",
+  "ANTIGRAVITY_HARNESS_PATH",
+  "BROWSER",
+  "PYTHONUNBUFFERED",
+  "ELECTRON_RUN_AS_NODE",
+]);
+
+function prepareProfile(home: string): string {
+  const acp = join(home, "antigravity-acp");
+  const tmp = join(acp, "tmp");
+  for (const folder of [home, acp, tmp]) mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(join(acp, "settings.json"), `${JSON.stringify({ auth: { type: "oauth-personal" } })}\n`);
+  return tmp;
+}
+
+/**
+ * Starts the runtime against AgentDock's profile. While signing in, it may open the browser;
+ * otherwise BROWSER is a no-op, so an expired login can't pop a window on a machine
+ * someone is driving from Discord.
+ */
+function launch(runtime: AntigravityRuntime, home: string, browser: "open" | "never"): ChildProcessWithoutNullStreams {
+  const tmp = prepareProfile(home);
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) if (!STRIPPED_ENV.has(key.toUpperCase())) env[key] = value;
+  Object.assign(env, {
+    GEMINI_HOME: home,
+    AGY_ACP_FORCE_FILE_STORAGE: "1",
+    PYTHONUNBUFFERED: "1",
+    ELECTRON_RUN_AS_NODE: "1",
+    ANTIGRAVITY_HARNESS_PATH: runtime.harness,
+    // It unpacks about 1 GB per launch; keep that inside the profile rather than the system temp.
+    ...(process.platform === "win32" ? { TEMP: tmp, TMP: tmp } : { TMPDIR: tmp }),
+    ...(browser === "never" ? { BROWSER: "true" } : {}),
+  });
+  return spawn(runtime.executable, process.platform === "linux" ? ["--uid="] : [], { env, stdio: ["pipe", "pipe", "pipe"] });
+}
+
+interface SessionListener {
+  notification(method: string, params: Json): void;
+  request(method: string, params: Json): Promise<unknown>;
+}
+
+class RpcError extends Error {}
+
+/** JSON-RPC over the runtime's stdio, as the Agent Client Protocol (ACP) defines it. */
+class AcpConnection {
+  private nextId = 0;
+  private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+  private readonly sessions = new Map<string, SessionListener>();
+  private exited = false;
+
+  constructor(
+    private readonly child: ChildProcessWithoutNullStreams,
+    private readonly onSignInUrl: (url: string) => void,
+  ) {
+    // The sign-in link arrives on stderr in current releases and on stdout in some older ones.
+    createInterface({ input: child.stderr }).on("line", (line) => {
+      if (line.startsWith(AUTH_PREFIX)) this.onSignInUrl(line.slice(AUTH_PREFIX.length).trim());
+    });
+    child.on("exit", () => this.fail(new Error("Antigravity stopped unexpectedly.")));
+    child.on("error", (error) => this.fail(new Error(`Could not start Antigravity: ${error.message}`)));
+    createInterface({ input: child.stdout }).on("line", (line) => this.receive(line));
+  }
+
+  get alive() {
+    return !this.exited;
+  }
+
+  request<T = Json>(method: string, params: Json): Promise<T> {
+    if (this.exited) return Promise.reject(new Error("Antigravity isn't running."));
+    const id = ++this.nextId;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      this.send({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  notify(method: string, params: Json) {
+    this.send({ jsonrpc: "2.0", method, params });
+  }
+
+  subscribe(sessionId: string, listener: SessionListener): () => void {
+    this.sessions.set(sessionId, listener);
+    return () => {
+      if (this.sessions.get(sessionId) === listener) this.sessions.delete(sessionId);
+    };
+  }
+
+  close() {
+    this.child.kill();
+  }
+
+  private fail(error: Error) {
+    if (this.exited) return;
+    this.exited = true;
+    for (const { reject } of this.pending.values()) reject(error);
+    this.pending.clear();
+    for (const listener of this.sessions.values()) listener.notification("antigravity/exited", {});
+  }
+
+  private send(message: Json) {
+    if (!this.exited) this.child.stdin.write(`${JSON.stringify(message)}\n`);
+  }
+
+  private receive(line: string) {
+    if (line.startsWith(AUTH_PREFIX)) return this.onSignInUrl(line.slice(AUTH_PREFIX.length).trim());
+    let message: Json;
+    try {
+      message = JSON.parse(line) as Json;
+    } catch {
+      return;
+    }
+    const { id, method } = message;
+    const params = (message.params ?? {}) as Json;
+    if (typeof method !== "string") {
+      const waiting = typeof id === "number" ? this.pending.get(id) : undefined;
+      if (!waiting) return;
+      this.pending.delete(id as number);
+      const error = message.error as { message?: string } | undefined;
+      if (error) waiting.reject(new RpcError(error.message ?? "Antigravity rejected the request."));
+      else waiting.resolve(message.result);
+      return;
+    }
+    const listener = typeof params.sessionId === "string" ? this.sessions.get(params.sessionId) : undefined;
+    if (id === undefined) return listener?.notification(method, params);
+    const answer = listener ? listener.request(method, params) : Promise.reject(new RpcError(`AgentDock does not handle ${method}.`));
+    answer.then(
+      (result) => this.send({ jsonrpc: "2.0", id, result }),
+      (error: unknown) =>
+        this.send({ jsonrpc: "2.0", id, error: { code: -32603, message: error instanceof Error ? error.message : "Declined." } }),
+    );
+  }
+}
+
+const CLIENT = {
+  protocolVersion: 1,
+  clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+  clientInfo: { name: "agentdock", version: "1.0.0" },
+};
+
+/** Starts the runtime, initializes it, and signs in; rejects with `signIn` when a sign-in is needed. */
+async function connect(runtime: AntigravityRuntime, home: string, browser: "open" | "never", onSignInUrl?: (url: string) => void) {
+  let signInNeeded: ((url: string) => void) | undefined;
+  const connection = new AcpConnection(launch(runtime, home, browser), (url) => {
+    onSignInUrl?.(url);
+    signInNeeded?.(url);
+  });
+  try {
+    await connection.request("initialize", CLIENT);
+    await new Promise<void>((resolve, reject) => {
+      if (!onSignInUrl) signInNeeded = () => reject(new Error("Antigravity isn't signed in on this machine. Run `agentdock login antigravity` there."));
+      connection.request("authenticate", { methodId: "oauth-personal" }).then(() => resolve(), reject);
+    });
+    return connection;
+  } catch (error) {
+    connection.close();
+    throw error;
+  }
+}
+
+/** Signs this machine in to Antigravity in the browser, for `agentdock login antigravity`. */
+export async function signInToAntigravity(runtime: AntigravityRuntime, onUrl: (url: string) => void, home = ANTIGRAVITY_HOME) {
+  const connection = await connect(runtime, home, "open", onUrl);
+  connection.close();
+}
+
+const DECISION_KINDS: Record<ApprovalDecision, string[]> = {
+  allow: ["allow_once", "allow_always"],
+  allow_for_task: ["allow_always", "allow_once"],
+  deny: ["reject_once", "reject_always"],
+};
+
+interface PermissionOption {
+  optionId: string;
+  kind: string;
+}
+
+/**
+ * Runs Google Antigravity through its ACP runtime, signed in with the machine owner's Google
+ * account. One runtime process serves every Antigravity task, as with Codex.
+ */
+export class AntigravityRunner implements AgentRunner {
+  private connection: Promise<AcpConnection> | undefined;
+
+  constructor(
+    private readonly runtime: AntigravityRuntime | undefined,
+    private readonly home = ANTIGRAVITY_HOME,
+  ) {}
+
+  async close() {
+    const connection = await this.connection?.catch(() => undefined);
+    connection?.close();
+    this.connection = undefined;
+  }
+
+  private async start(): Promise<AcpConnection> {
+    const current = await this.connection?.catch(() => undefined);
+    if (current?.alive) return current;
+    if (!this.runtime) throw new Error("Antigravity isn't installed on this machine. Run `agentdock install antigravity` there.");
+    this.connection = connect(this.runtime, this.home, "never");
+    this.connection.catch(() => (this.connection = undefined));
+    return this.connection;
+  }
+
+  async runTurn({ sessionId, cwd, prompt, handlers, signal }: TurnOptions): Promise<TurnResult> {
+    let connection: AcpConnection;
+    let session = sessionId;
+    try {
+      connection = await this.start();
+      if (session) {
+        try {
+          await connection.request("session/resume", { sessionId: session, cwd, mcpServers: [] });
+        } catch {
+          // The saved session is gone; carry on in a new one rather than failing the task.
+          session = null;
+        }
+      }
+      if (!session) session = (await connection.request<{ sessionId: string }>("session/new", { cwd, mcpServers: [] })).sessionId;
+    } catch (cause) {
+      return { status: "failed", sessionId, error: cause instanceof Error ? cause.message : String(cause) };
+    }
+    const id = session;
+    const turnAbort = new AbortController();
+    let wroteText = false;
+    let needsBreak = false;
+    let exited = false;
+
+    const unsubscribe = connection.subscribe(id, {
+      notification: (method, params) => {
+        if (method === "antigravity/exited") {
+          exited = true;
+          return;
+        }
+        if (method !== "session/update") return;
+        const update = (params.update ?? {}) as Json;
+        const content = (update.content ?? {}) as Json;
+        if (update.sessionUpdate === "agent_message_chunk" && content.type === "text" && typeof content.text === "string") {
+          if (needsBreak) handlers.onText("\n\n");
+          needsBreak = false;
+          wroteText = true;
+          handlers.onText(content.text);
+        } else if (update.sessionUpdate === "tool_call") {
+          if (wroteText) needsBreak = true;
+          const title = typeof update.title === "string" && update.title ? update.title : String(update.kind ?? "Using a tool");
+          handlers.onActivity(clip(title, 100));
+        }
+      },
+      request: async (method, params) => {
+        if (method !== "session/request_permission") throw new RpcError(`AgentDock does not handle ${method}.`);
+        const toolCall = (params.toolCall ?? {}) as Json;
+        const options = (params.options ?? []) as PermissionOption[];
+        const decision = await handlers.approve(
+          { title: typeof toolCall.title === "string" && toolCall.title ? clip(toolCall.title, 100) : "Use a tool", detail: toolDetail(toolCall) },
+          turnAbort.signal,
+        );
+        if (turnAbort.signal.aborted) return { outcome: { outcome: "cancelled" } };
+        const option = DECISION_KINDS[decision].map((kind) => options.find((candidate) => candidate.kind === kind)).find(Boolean);
+        return option ? { outcome: { outcome: "selected", optionId: option.optionId } } : { outcome: { outcome: "cancelled" } };
+      },
+    });
+    const cancel = () => connection.notify("session/cancel", { sessionId: id });
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const { stopReason } = await connection.request<{ stopReason?: string }>("session/prompt", {
+        sessionId: id,
+        prompt: [{ type: "text", text: prompt }],
+      });
+      if (signal.aborted || stopReason === "cancelled") return { status: "interrupted", sessionId: id };
+      if (stopReason === "refusal") return { status: "failed", sessionId: id, error: "Antigravity declined this request." };
+      return { status: "completed", sessionId: id };
+    } catch (cause) {
+      if (signal.aborted) return { status: "interrupted", sessionId: id };
+      const error = exited ? "Antigravity stopped unexpectedly." : cause instanceof Error ? cause.message : String(cause);
+      return { status: "failed", sessionId: id, error };
+    } finally {
+      turnAbort.abort();
+      signal.removeEventListener("abort", cancel);
+      unsubscribe();
+    }
+  }
+}
+
+/** The command or file a tool call is about, for the approval message. */
+function toolDetail(toolCall: Json): string {
+  const input = (toolCall.rawInput ?? {}) as Json;
+  for (const key of ["CommandLine", "command_line", "command", "path", "file_path", "url"])
+    if (typeof input[key] === "string" && input[key]) return input[key] as string;
+  const locations = Array.isArray(toolCall.locations) ? (toolCall.locations as { path?: string }[]) : [];
+  if (locations.length) return locations.map((location) => location.path).filter(Boolean).join("\n");
+  return Object.keys(input).length ? JSON.stringify(input, null, 2) : String(toolCall.title ?? "(no details)");
+}

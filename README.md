@@ -2,7 +2,7 @@
 
 # AgentDock
 
-One Discord bot that routes work to everyone's coding agents. Each person connects the Claude Code or Codex on their own machine, and it shows up in the server as a pingable agent such as **@amy's Codex**. Ping it in a thread, watch its reply stream in, and approve what it does with buttons. Pull request activity from GitHub lands in `#alerts`.
+One Discord bot that routes work to everyone's coding agents. Each person connects the Claude Code, Codex or Antigravity on their own machine, and it shows up in the server as a pingable agent such as **@amy's Codex**. Ping it in a thread, watch its reply stream in, and approve what it does with buttons. Pull request activity from GitHub lands in `#alerts`.
 
 Agents run on their owners' machines with their own logins. Those never leave the machine: AgentDock only passes the request, the reply, and approval clicks.
 
@@ -21,8 +21,10 @@ When an agent wants to run a command or change files, **its owner** gets Approve
 
 1. Get the AgentDock User role from the server's owner.
 2. Run `/agents connect`. AgentDock shows you a command with a one-time code.
-3. Run that command on your machine, in the folder that holds your repos. It finds the Claude Code and Codex you're signed in to and asks which to share.
+3. Run that command on your machine, in the folder that holds your repos. It finds the Claude Code, Codex and Antigravity you have and asks which to share.
 4. Your agents appear in the server. Keep the command running; next time, `agentdock start` reconnects.
+
+**Antigravity** needs Google's runtime and a Google sign-in on your machine: `agentdock install antigravity` downloads the runtime (about 110 MB; skipped if Agent Director already installed it), and `agentdock login antigravity` signs you in in your browser. `connect` offers the sign-in if you haven't yet. AgentDock keeps its own Antigravity profile in `~/.agentdock/antigravity`, separate from any other app's.
 
 Agents are named after you (your server nickname, or your Discord name), e.g. **Amy's Codex**. They answer only to you until you share them:
 
@@ -64,7 +66,7 @@ Give someone the **AgentDock User** role and they can open tasks, connect their 
 
 - Claude Code asks before every tool that needs permission; Codex runs in its `workspace-write` sandbox and asks before anything outside it. **Approve for this task** lasts until AgentDock or the connector restarts, and is never saved to agent settings.
 - If AgentDock restarts mid-task, that agent's turn is marked stopped; ping it to continue its session.
-- `.env`, `.data/`, and `~/.agentdock/` hold secrets and local state. Only one AgentDock can run per data folder.
+- `.env`, `.data/`, and `~/.agentdock/` (including the Antigravity sign-in) hold secrets and local state. Only one AgentDock can run per data folder.
 
 ## Development
 

@@ -1,0 +1,36 @@
+// A stand-in for Antigravity's ACP runtime. FAKE_SIGNED_OUT=1 makes it ask for a Google sign-in.
+import { createInterface } from "node:readline";
+
+const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
+let promptId;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") send({ id: message.id, result: { protocolVersion: 1, authMethods: [{ id: "oauth-personal" }] } });
+  else if (message.method === "authenticate") {
+    if (process.env.FAKE_SIGNED_OUT) process.stderr.write("Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/v2/auth?x=1\n");
+    else send({ id: message.id, result: {} });
+  } else if (message.method === "session/resume") send({ id: message.id, error: { code: -32002, message: "no such session" } });
+  else if (message.method === "session/new") send({ id: message.id, result: { sessionId: "s1" } });
+  else if (message.method === "session/prompt") {
+    promptId = message.id;
+    update("s1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Looking." } });
+    update("s1", { sessionUpdate: "tool_call", toolCallId: "t1", title: "Run ls", kind: "execute" });
+    send({
+      id: 900,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s1",
+        toolCall: { toolCallId: "t1", title: "Run ls", rawInput: { CommandLine: "ls -la" } },
+        options: [
+          { optionId: "once", name: "Allow", kind: "allow_once" },
+          { optionId: "always", name: "Always", kind: "allow_always" },
+          { optionId: "no", name: "Deny", kind: "reject_once" },
+        ],
+      },
+    });
+  } else if (message.id === 900) {
+    update("s1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `picked=${message.result.outcome.optionId}` } });
+    send({ id: promptId, result: { stopReason: "end_turn" } });
+  }
+});

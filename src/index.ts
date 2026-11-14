@@ -4,6 +4,7 @@ import { Client, Events, GatewayIntentBits, type Guild } from "discord.js";
 import { Access } from "./access.js";
 import { Alerts } from "./alerts.js";
 import { ClaudeRunner } from "./agents/claude.js";
+import { antigravitySignedIn, AntigravityRunner, findAntigravity } from "./agents/antigravity.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
 import type { AgentRunner, Provider } from "./agents/types.js";
 import { loadConfig } from "./config.js";
@@ -39,6 +40,12 @@ const localRunners: Partial<Record<Provider, AgentRunner>> = {};
 if (config.LOCAL_AGENTS.includes("claude")) localRunners.claude = new ClaudeRunner(config.CLAUDE_MODEL);
 if (config.LOCAL_AGENTS.includes("codex"))
   localRunners.codex = new CodexRunner(new CodexAppServer(config.CODEX_PATH), config.CODEX_MODEL);
+if (config.LOCAL_AGENTS.includes("antigravity")) {
+  const runtime = findAntigravity(config.ANTIGRAVITY_PATH);
+  if (!runtime) console.warn("Antigravity isn't installed here. Run `node bin/agentdock.mjs install antigravity`.");
+  else if (!antigravitySignedIn()) console.warn("Antigravity isn't signed in here. Run `node bin/agentdock.mjs login antigravity`.");
+  localRunners.antigravity = new AntigravityRunner(runtime);
+}
 const localHost = new LocalHost(localRunners, new Projects(config.PROJECTS_DIR));
 
 const registry = new Registry(store, () => guild);

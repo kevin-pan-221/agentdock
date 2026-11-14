@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { AntigravityRunner, antigravitySignedIn, type AntigravityRuntime } from "../src/agents/antigravity.js";
+import type { ApprovalRequest, TurnHandlers } from "../src/agents/types.js";
+
+/** The runner launches a binary, so wrap the fake in an executable script. */
+function fakeRuntime(env = ""): { runtime: AntigravityRuntime; home: string } {
+  const folder = mkdtempSync(join(tmpdir(), "agy-"));
+  const script = fileURLToPath(new URL("./fixtures/fake-antigravity.mjs", import.meta.url));
+  const executable = join(folder, "agy_acp_server.par");
+  writeFileSync(executable, `#!/bin/sh\n${env} exec "${process.execPath}" "${script}" "$@"\n`);
+  chmodSync(executable, 0o755);
+  return { runtime: { executable, harness: join(folder, "localharness_external") }, home: join(folder, "home") };
+}
+
+function recorder(decision: "allow" | "allow_for_task" | "deny") {
+  const log = { text: "", activity: [] as string[], approvals: [] as ApprovalRequest[] };
+  const handlers: TurnHandlers = {
+    onText: (delta) => void (log.text += delta),
+    onActivity: (line) => void log.activity.push(line),
+    approve: async (request) => (log.approvals.push(request), decision),
+    ask: async () => ({}),
+  };
+  return { log, handlers };
+}
+
+test("AntigravityRunner streams a turn and answers permission requests with the matching option", async () => {
+  const { runtime, home } = fakeRuntime();
+  const runner = new AntigravityRunner(runtime, home);
+  try {
+    const { log, handlers } = recorder("allow_for_task");
+    // The saved session is gone, so it starts a new one.
+    const result = await runner.runTurn({ sessionId: "old", cwd: tmpdir(), prompt: "go", handlers, signal: new AbortController().signal });
+    assert.deepEqual(result, { status: "completed", sessionId: "s1" });
+    assert.equal(log.text, "Looking.\n\npicked=always");
+    assert.deepEqual(log.activity, ["Run ls"]);
+    assert.deepEqual(log.approvals, [{ title: "Run ls", detail: "ls -la" }]);
+
+    const denied = recorder("deny");
+    await runner.runTurn({ sessionId: "s1", cwd: tmpdir(), prompt: "again", handlers: denied.handlers, signal: new AbortController().signal });
+    assert.match(denied.log.text, /picked=no$/);
+  } finally {
+    await runner.close();
+  }
+});
+
+test("AntigravityRunner says to sign in instead of waiting for a browser", async () => {
+  const { runtime, home } = fakeRuntime("FAKE_SIGNED_OUT=1");
+  const runner = new AntigravityRunner(runtime, home);
+  const { handlers } = recorder("deny");
+  const result = await runner.runTurn({ sessionId: null, cwd: tmpdir(), prompt: "go", handlers, signal: new AbortController().signal });
+  assert.equal(result.status, "failed");
+  assert.match(result.error ?? "", /agentdock login antigravity/);
+  assert.equal(antigravitySignedIn(home), false);
+  await runner.close();
+});
+
+test("AntigravityRunner explains when the runtime isn't installed", async () => {
+  const runner = new AntigravityRunner(undefined, mkdtempSync(join(tmpdir(), "agy-")));
+  const { handlers } = recorder("deny");
+  const result = await runner.runTurn({ sessionId: null, cwd: tmpdir(), prompt: "go", handlers, signal: new AbortController().signal });
+  assert.match(result.error ?? "", /agentdock install antigravity/);
+});
