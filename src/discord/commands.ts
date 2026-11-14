@@ -5,7 +5,7 @@ import {
   type ChatInputCommandInteraction,
 } from "discord.js";
 import type { Access } from "../access.js";
-import { AlertError, type Alerts } from "../alerts.js";
+import { AlertError, parseRepo, type Alerts } from "../alerts.js";
 import type { DeviceServer } from "../hosts/remote.js";
 import type { Registry } from "../registry.js";
 import type { Router } from "../router.js";
@@ -64,7 +64,7 @@ export const COMMANDS = [
       sub
         .setName("connect")
         .setDescription("Post a repository's pull request activity to #alerts")
-        .addStringOption((option) => option.setName("repo").setDescription("owner/name").setRequired(true)),
+        .addStringOption((option) => option.setName("repo").setDescription("GitHub link or owner/name").setRequired(true)),
     )
     .addSubcommand((sub) =>
       sub
@@ -250,8 +250,9 @@ async function alertsCommand(interaction: ChatInputCommandInteraction, context: 
   if (sub === "connect") {
     const { alerts } = await context.setup();
     const outcome = await context.alerts.connect(repo, alerts);
+    const name = parseRepo(repo) ?? repo;
     return interaction.editReply(
-      outcome === "already" ? `\`${repo}\` is already connected.` : `Pull request activity from \`${repo}\` will appear in ${alerts}.`,
+      outcome === "already" ? `\`${name}\` is already connected.` : `Pull request activity from \`${name}\` will appear in ${alerts}.`,
     );
   }
   const removed = await context.alerts.disconnect(repo);

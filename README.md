@@ -62,7 +62,7 @@ Give someone the **AgentDock User** role and they can open tasks, connect their 
 
 ### Pull request alerts
 
-`/alerts connect repo:owner/name` adds a webhook to the GitHub repository (through the owner's `gh` login) that posts pull request, review, and review comment activity to `#alerts`. If GitHub refuses, run `gh auth refresh -s admin:repo_hook`. `/alerts disconnect` removes it.
+`/alerts connect repo:` with the repository's GitHub link (or `owner/name`) adds a webhook to the GitHub repository (through the owner's `gh` login) that posts pull request, review, and review comment activity to `#alerts`. If GitHub refuses, run `gh auth refresh -s admin:repo_hook`. `/alerts disconnect` removes it.
 
 ## Notes
 
