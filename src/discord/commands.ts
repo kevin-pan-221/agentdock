@@ -20,8 +20,8 @@ export const COMMANDS = [
     .addStringOption((option) => option.setName("title").setDescription("Optional; otherwise named after your first request")),
   new SlashCommandBuilder().setName("stop").setDescription("Stop the agents working in this thread"),
   new SlashCommandBuilder()
-    .setName("project")
-    .setDescription("Switch which project an agent works in, in this post")
+    .setName("directory")
+    .setDescription("Switch which directory an agent works in, in this post, or make a new one")
     .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true)),
   new SlashCommandBuilder()
     .setName("status")
@@ -135,7 +135,7 @@ export async function handleAutocomplete(interaction: AutocompleteInteraction, c
       ? context.alerts.repos().map(({ repo }) => repo)
       : interaction.commandName === "status"
         ? context.store.agents().map((agent) => agent.name)
-        : interaction.commandName === "project"
+        : interaction.commandName === "directory"
         ? context.store
             .agents()
             .filter((agent) => context.access.canPing(interaction.user.id, interaction.member, agent))
@@ -176,7 +176,7 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
         if (!stopped.length) return reply(interaction, "Nothing you can stop is running here.");
         return await interaction.reply({ content: `Stopping ${stopped.join(", ")}… (<@${userId}>)`, allowedMentions: { parse: [] } });
       }
-      case "project": {
+      case "directory": {
         const name = interaction.options.getString("agent", true);
         const agent = context.store.agents().find((candidate) => candidate.name === name);
         if (!agent || !context.access.canPing(userId, interaction.member, agent)) return reply(interaction, `You can't use an agent called **${name}**.`);

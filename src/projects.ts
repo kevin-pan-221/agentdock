@@ -1,4 +1,5 @@
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 
 export interface Project {
@@ -32,6 +33,20 @@ export class Projects {
       .filter((project): project is Project & { changed: number } => project !== undefined)
       .sort((a, b) => b.changed - a.changed)
       .map(({ name, path }) => ({ name, path }));
+  }
+
+  /**
+   * Makes a new, empty project folder inside the root, as a git repo since the agents work best in
+   * one. Returns why it can't, as a sentence, when it can't.
+   */
+  create(name: string): Project | string {
+    if (!this.root) return "This machine has no projects folder to create directories in (PROJECTS_DIR isn't set).";
+    if (!/^[\w][\w.-]{0,99}$/.test(name)) return "Use letters, numbers, `-`, `_` and `.` for the name, starting with a letter or number.";
+    const path = join(this.root, name);
+    if (existsSync(path)) return `There's already a \`${name}\` here; pick it from the list instead.`;
+    mkdirSync(path);
+    spawnSync("git", ["init", "-q"], { cwd: path, stdio: "ignore" });
+    return { name, path };
   }
 
   /** The project with this name, if it is still a folder inside the root. */

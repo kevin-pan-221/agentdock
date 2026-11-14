@@ -3,6 +3,9 @@ import {
   ChannelType,
   ForumChannel,
   MessageFlags,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
   StringSelectMenuBuilder,
   type AnyThreadChannel,
   type Collection,
@@ -42,7 +45,7 @@ interface ActiveTurn {
   queue: { text: string; userId: string; messageId: string }[];
 }
 
-/** A first ping that arrived before its agent knew which project to use. */
+/** A first ping that arrived before its agent knew which directory to use. */
 interface WaitingForProject {
   text: string;
   userId: string;
@@ -107,11 +110,13 @@ export class Router {
     return true;
   }
 
-  /** Handles a project picker; false when the interaction isn't one. */
+  /** Handles the directory picker and its "new directory" form; false when the interaction isn't one. */
   async handlePicker(interaction: Interaction): Promise<boolean> {
-    if (!interaction.isStringSelectMenu() || !interaction.customId.startsWith("pick:")) return false;
-    const agent = this.store.agent(interaction.customId.slice("pick:".length));
-    const threadId = interaction.channelId;
+    const fromMenu = interaction.isStringSelectMenu() && interaction.customId.startsWith("pick:");
+    const fromForm = interaction.isModalSubmit() && interaction.customId.startsWith("newdir:");
+    if (!fromMenu && !fromForm) return false;
+    const agent = this.store.agent(interaction.customId.slice(interaction.customId.indexOf(":") + 1));
+    const threadId = interaction.channelId ?? "";
     const key = `${threadId}:${agent?.id}`;
     const waiting = this.waiting.get(key);
     const reply = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: NO_MENTIONS });
@@ -120,7 +125,27 @@ export class Router {
     const picker = waiting?.userId ?? this.store.thread(threadId)?.ownerId;
     if (interaction.user.id !== picker && interaction.user.id !== agent.ownerId)
       return reply(`Only <@${picker ?? agent.ownerId}> or <@${agent.ownerId}> can pick this.`), true;
-    const project = interaction.values[0];
+
+    let project: string | undefined;
+    if (interaction.isStringSelectMenu()) {
+      project = interaction.values[0];
+      if (project === NEW_DIRECTORY) {
+        await interaction.showModal(newDirectoryForm(agent));
+        return true;
+      }
+    } else if (interaction.isModalSubmit()) {
+      // Making the folder can mean a round trip to another machine, so answer Discord first.
+      await interaction.deferUpdate();
+      const name = interaction.fields.getTextInputValue("name").trim();
+      try {
+        const host = this.host(agent.deviceId);
+        if (!host?.online) throw new Error(`**${agent.name}**'s machine is offline.`);
+        project = await host.createProject(name);
+      } catch (error) {
+        await interaction.followUp({ content: `Couldn't create \`${name}\`: ${error instanceof Error ? error.message : String(error)}`, flags: MessageFlags.Ephemeral, allowedMentions: NO_MENTIONS });
+        return true;
+      }
+    }
     if (!project) return true;
     this.waiting.delete(key);
     const session = this.session(threadId, agent);
@@ -133,7 +158,10 @@ export class Router {
         .send({ content: `-# **${agent.name}** moved from \`${session.project}\` to \`${project}\` (<@${interaction.user.id}>).`, allowedMentions: NO_MENTIONS })
         .catch(() => {});
     const next = waiting ? "" : ` Ping <@&${agent.roleId}> with your request to start.`;
-    await interaction.update({ content: `**${agent.name}** will work in \`${project}\`.${next}`, components: [], allowedMentions: NO_MENTIONS });
+    const made = fromForm ? "a new directory, " : "";
+    const done = { content: `**${agent.name}** will work in ${made}\`${project}\`.${next}`, components: [], allowedMentions: NO_MENTIONS };
+    if (interaction.isStringSelectMenu()) await interaction.update(done);
+    else if (interaction.isModalSubmit()) await interaction.editReply(done);
     const thread = interaction.channel;
     if (waiting && thread?.isThread()) void this.run(thread, agent, waiting);
     return true;
@@ -255,8 +283,7 @@ export class Router {
     const session = this.session(thread.id, agent);
     const projects = await host.projects();
     if (session.project && projects.includes(session.project)) return void this.run(thread, agent, ping);
-    if (session.project) await reply(`The project \`${session.project}\` is gone from ${agent.name}'s machine; pick another.`);
-    if (!projects.length) return reply(`**${agent.name}** has no project folders on its machine yet.`);
+    if (session.project) await reply(`The directory \`${session.project}\` is gone from ${agent.name}'s machine; pick another.`);
     if (projects.length === 1) {
       this.store.saveSession({ ...session, project: projects[0]! });
       return void this.run(thread, agent, ping);
@@ -265,17 +292,16 @@ export class Router {
     await thread.send({ ...pickerMessage(agent, projects, null), allowedMentions: NO_MENTIONS });
   }
 
-  /** For /project: a dropdown that moves an agent to another project in this thread, or why it can't. */
+  /** For /directory: a dropdown that moves an agent to another directory in this thread, or why it can't. */
   async projectPicker(threadId: string, agent: Agent, userId: string): Promise<{ content: string; components?: ActionRowBuilder<MessageActionRowComponentBuilder>[] }> {
     const thread = this.store.thread(threadId);
     if (!thread) return { content: "Run this inside a #tasks post." };
     if (userId !== thread.ownerId && userId !== agent.ownerId && !this.access.isOwner(userId))
-      return { content: `Only <@${thread.ownerId}>, who opened this post, or <@${agent.ownerId}> can change **${agent.name}**'s project here.` };
+      return { content: `Only <@${thread.ownerId}>, who opened this post, or <@${agent.ownerId}> can change **${agent.name}**'s directory here.` };
     if (this.active.has(`${threadId}:${agent.id}`)) return { content: `**${agent.name}** is working; \`/stop\` it first.` };
     const host = this.host(agent.deviceId);
-    if (!host?.online) return { content: `**${agent.name}**'s machine is offline, so its projects can't be listed.` };
+    if (!host?.online) return { content: `**${agent.name}**'s machine is offline, so its directories can't be listed.` };
     const projects = await host.projects();
-    if (!projects.length) return { content: `**${agent.name}** has no project folders on its machine yet.` };
     return pickerMessage(agent, projects, this.store.session(threadId, agent.id)?.project ?? null);
   }
 
@@ -408,16 +434,41 @@ export function autoApproves(level: PermissionLevel, request: Pick<ApprovalReque
   return level === "full" || (level === "edits" && request.kind === "edit");
 }
 
+/** Not a valid folder name for AgentDock, so it can't clash with a real directory. */
+const NEW_DIRECTORY = "agentdock:new-directory";
+
+function newDirectoryForm(agent: Agent) {
+  return new ModalBuilder()
+    .setCustomId(`newdir:${agent.id}`)
+    .setTitle(clip(`New directory for ${agent.name}`, 45))
+    .addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId("name")
+          .setLabel("Name")
+          .setPlaceholder("my-new-app")
+          .setStyle(TextInputStyle.Short)
+          .setMinLength(1)
+          .setMaxLength(100)
+          .setRequired(true),
+      ),
+    );
+}
+
 function pickerMessage(agent: Agent, projects: string[], current: string | null) {
-  const listed = projects.slice(0, 25);
-  // Keep the current pick visible even when it isn't among the first 25.
-  if (current && projects.includes(current) && !listed.includes(current)) listed.splice(24, 1, current);
+  // One of Discord's 25 menu slots goes to "New directory".
+  const listed = projects.slice(0, 24);
+  // Keep the current pick visible even when it isn't among the first 24.
+  if (current && projects.includes(current) && !listed.includes(current)) listed.splice(23, 1, current);
   const menu = new StringSelectMenuBuilder()
     .setCustomId(`pick:${agent.id}`)
-    .setPlaceholder("Pick a project")
-    .addOptions(listed.map((project) => ({ label: clip(project, 100), value: project, default: project === current })));
+    .setPlaceholder("Pick a directory")
+    .addOptions(
+      ...listed.map((project) => ({ label: clip(project, 100), value: project, default: project === current })),
+      { label: "➕ New directory…", value: NEW_DIRECTORY, description: "Create an empty one for this task" },
+    );
   return {
-    content: `Which project should **${agent.name}** work in?${current ? ` Now: \`${current}\`.` : ""}`,
+    content: `Which directory should **${agent.name}** work in?${current ? ` Now: \`${current}\`.` : ""}`,
     components: [new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(menu)],
   };
 }

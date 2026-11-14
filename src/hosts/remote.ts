@@ -76,6 +76,14 @@ export class RemoteHost implements AgentHost {
     return reply.models;
   }
 
+  async createProject(name: string): Promise<string> {
+    const reply = await this.ask({ type: "createProject", requestId: randomUUID(), name });
+    if (!reply || reply.type !== "projectCreated") throw new Error("That machine didn't answer in time; its connector may need updating.");
+    if (reply.error || !reply.name) throw new Error(reply.error ?? "That machine couldn't create the directory.");
+    this.projectNames = [...this.projectNames, reply.name];
+    return reply.name;
+  }
+
   async usage(provider: Provider): Promise<Usage | undefined> {
     const reply = await this.ask({ type: "usage", requestId: randomUUID(), provider });
     if (!reply || reply.type !== "usageResult") throw new Error("That machine didn't report usage in time; its connector may need updating.");
@@ -130,7 +138,8 @@ export class RemoteHost implements AgentHost {
       this.projectRequests.delete(message.requestId);
       return;
     }
-    if (message.type === "modelsResult" || message.type === "usageResult") return this.infoRequests.get(message.requestId)?.(message);
+    if (message.type === "modelsResult" || message.type === "usageResult" || message.type === "projectCreated")
+      return this.infoRequests.get(message.requestId)?.(message);
     if (!("turnId" in message)) return;
     const turn = this.turns.get(message.turnId);
     if (!turn) return;
