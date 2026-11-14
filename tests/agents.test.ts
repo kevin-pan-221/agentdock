@@ -107,3 +107,23 @@ test("ClaudeRunner keeps 'approve for this task' in memory and applies it on the
   assert.equal(seen[0]?.allowedTools, undefined);
   assert.deepEqual(seen[1]?.allowedTools, ["Bash(npm test:*)"]);
 });
+
+test("CodexRunner lists visible models, reads usage, and passes a turn's model", async () => {
+  const script = fileURLToPath(new URL("./fixtures/fake-codex.mjs", import.meta.url));
+  const runner = new CodexRunner(new CodexAppServer(process.execPath, [script]), undefined);
+  try {
+    assert.deepEqual(await runner.models(), [{ value: "gpt-6", label: "GPT-6", isDefault: true }]);
+    assert.deepEqual(await runner.usage(), {
+      plan: "plus",
+      windows: [
+        { label: "5-hour", usedPercent: 42.5, resetsAt: 1_900_000_000_000 },
+        { label: "Weekly", usedPercent: 10 },
+      ],
+    });
+    const { log, handlers } = recorder("allow");
+    await runner.runTurn({ sessionId: null, cwd: "/tmp", prompt: "go", model: "gpt-6", handlers, signal: new AbortController().signal });
+    assert.match(log.text, /^model=gpt-6 /);
+  } finally {
+    await runner.close();
+  }
+});

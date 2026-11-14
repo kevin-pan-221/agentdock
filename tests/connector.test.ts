@@ -12,6 +12,8 @@ import { Store } from "../src/store.js";
 
 /** A stand-in agent that asks to run `ls`, then reports what it was told. */
 const fakeAgent = (seen: TurnOptions[]): AgentRunner => ({
+  models: async () => [{ value: "m1", label: "Model One" }],
+  usage: async () => ({ windows: [{ label: "5-hour", usedPercent: 12 }] }),
   runTurn: async (options) => {
     seen.push(options);
     options.handlers.onActivity("Running `ls`");
@@ -58,6 +60,8 @@ test("a machine pairs with a code, runs a turn with an approval, and reconnects 
   const [deviceId, remote] = [...devices.hosts.entries()][0]!;
   assert.equal(store.device(deviceId)?.ownerId, "amy");
   assert.deepEqual(await remote.projects(), ["api"]);
+  assert.deepEqual(await remote.models("codex"), [{ value: "m1", label: "Model One" }]);
+  assert.deepEqual(await remote.usage("codex"), { windows: [{ label: "5-hour", usedPercent: 12 }] });
 
   let text = "";
   const activity: string[] = [];
@@ -67,7 +71,8 @@ test("a machine pairs with a code, runs a turn with an approval, and reconnects 
     approve: async (request) => (request.detail === "ls" ? "allow_for_task" : "deny"),
     ask: async () => ({}),
   };
-  const result = await remote.runTurn("codex", { project: "api", sessionId: null, prompt: "go", handlers, signal: new AbortController().signal });
+  const result = await remote.runTurn("codex", { project: "api", sessionId: null, prompt: "go", model: "m1", handlers, signal: new AbortController().signal });
+  assert.equal(seen[0]?.model, "m1", "the model reaches the connector");
   assert.deepEqual(result, { status: "completed", sessionId: "s1" });
   assert.equal(seen[0]?.cwd, join(root, "api"));
   assert.equal(text, "decision=allow_for_task");

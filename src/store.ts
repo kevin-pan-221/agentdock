@@ -27,6 +27,8 @@ export interface Agent {
   /** A role whose members may ping it; made the first time its owner shares with someone. */
   usersRoleId: string | null;
   permission: PermissionLevel;
+  /** The model its owner picked; null for the agent's own default. */
+  model: string | null;
 }
 
 /**
@@ -65,6 +67,7 @@ interface AgentRow {
   shared: number;
   users_role_id: string | null;
   permission: PermissionLevel;
+  model: string | null;
 }
 
 interface SessionRow {
@@ -86,6 +89,7 @@ const toAgent = (row: AgentRow): Agent => ({
   shared: row.shared === 1,
   usersRoleId: row.users_role_id,
   permission: row.permission,
+  model: row.model,
 });
 
 const toSession = (row: SessionRow): Session => ({
@@ -126,7 +130,8 @@ export class Store {
         role_id TEXT NOT NULL,
         shared INTEGER NOT NULL DEFAULT 0,
         users_role_id TEXT,
-        permission TEXT NOT NULL DEFAULT 'ask'
+        permission TEXT NOT NULL DEFAULT 'ask',
+        model TEXT
       );
       CREATE TABLE IF NOT EXISTS threads (thread_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (
@@ -152,6 +157,7 @@ export class Store {
     );
     if (!columns.includes("users_role_id")) this.db.exec("ALTER TABLE agents ADD COLUMN users_role_id TEXT");
     if (!columns.includes("permission")) this.db.exec("ALTER TABLE agents ADD COLUMN permission TEXT NOT NULL DEFAULT 'ask'");
+    if (!columns.includes("model")) this.db.exec("ALTER TABLE agents ADD COLUMN model TEXT");
   }
 
   setting(key: string): string | undefined {
@@ -193,10 +199,10 @@ export class Store {
   saveAgent(agent: Agent) {
     this.db
       .prepare(
-        `INSERT INTO agents (id, device_id, owner_id, provider, name, role_id, shared, users_role_id, permission)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agents (id, device_id, owner_id, provider, name, role_id, shared, users_role_id, permission, model)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, role_id = excluded.role_id, shared = excluded.shared,
-           users_role_id = excluded.users_role_id, permission = excluded.permission`,
+           users_role_id = excluded.users_role_id, permission = excluded.permission, model = excluded.model`,
       )
       .run(
         agent.id,
@@ -208,6 +214,7 @@ export class Store {
         agent.shared ? 1 : 0,
         agent.usersRoleId,
         agent.permission,
+        agent.model,
       );
   }
 

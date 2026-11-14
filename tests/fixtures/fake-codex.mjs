@@ -6,9 +6,21 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
   if (message.method === "initialize") send({ id: message.id, result: {} });
   else if (message.method === "thread/start") send({ id: message.id, result: { thread: { id: "t1" } } });
+  else if (message.method === "model/list")
+    send({ id: message.id, result: { data: [
+      { model: "gpt-6", displayName: "GPT-6", hidden: false, isDefault: true },
+      { model: "gpt-6-internal", displayName: "Internal", hidden: true, isDefault: false },
+    ] } });
+  else if (message.method === "account/rateLimits/read")
+    send({ id: message.id, result: { rateLimits: {
+      planType: "plus",
+      primary: { usedPercent: 42.5, windowDurationMins: 300, resetsAt: 1900000000 },
+      secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: null },
+    } } });
   else if (message.method === "thread/resume") send({ id: message.id, error: { code: -1, message: "no such thread" } });
   else if (message.method === "turn/start") {
     send({ id: message.id, result: { turn: { id: "u1" } } });
+    if (message.params.model) send({ method: "item/agentMessage/delta", params: { threadId: "t1", delta: `model=${message.params.model} ` } });
     send({ method: "item/started", params: { threadId: "t1", item: { type: "commandExecution", id: "c1", command: "ls" } } });
     send({ id: 100, method: "item/commandExecution/requestApproval", params: { threadId: "t1", command: "ls", reason: "look" } });
   } else if (message.id === 100) {

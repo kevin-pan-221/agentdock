@@ -65,3 +65,19 @@ test("AntigravityRunner explains when the runtime isn't installed", async () => 
   const result = await runner.runTurn({ sessionId: null, cwd: tmpdir(), prompt: "go", handlers, signal: new AbortController().signal });
   assert.match(result.error ?? "", /agentdock install antigravity/);
 });
+
+test("AntigravityRunner lists models, grouped ones included, and sets a turn's model", async () => {
+  const { runtime, home } = fakeRuntime();
+  const runner = new AntigravityRunner(runtime, home);
+  try {
+    assert.deepEqual(await runner.models(), [
+      { value: "gemini-3-pro", label: "Gemini 3 Pro", isDefault: true },
+      { value: "claude-opus", label: "Claude Opus", isDefault: false },
+    ]);
+    const { log, handlers } = recorder("allow");
+    await runner.runTurn({ sessionId: null, cwd: tmpdir(), prompt: "go", model: "claude-opus", handlers, signal: new AbortController().signal });
+    assert.match(log.text, /^\[claude-opus\] Looking\./);
+  } finally {
+    await runner.close();
+  }
+});

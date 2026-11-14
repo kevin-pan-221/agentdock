@@ -34,7 +34,9 @@ Agents are named after you (your server nickname, or your Discord name), e.g. **
 - `/agents share agent:…` with no person shares it with everyone who has the AgentDock User role.
 - `/agents unshare` undoes either. Approvals always come to you, whoever pinged.
 
-`/agents list` shows every agent, whether it's online, and who it's shared with. `/agents rename` gives one a new name; `/agents remove` deletes one. Each folder inside the projects folder is a project; agents can't reach anything outside it.
+`/agents model agent:… model:…` picks the model it uses, from the ones its machine's login offers (autocompleted), or `default`. `/agents usage` shows how much of your Claude Code and Codex plan limits are used, per window, with when each resets; Antigravity doesn't report usage yet.
+
+`/agents list` shows every agent, whether it's online, who it's shared with, and its model. `/agents rename` gives one a new name; `/agents remove` deletes one. Each folder inside the projects folder is a project; agents can't reach anything outside it.
 
 ## Running AgentDock
 

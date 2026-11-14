@@ -17,7 +17,7 @@ import { LiveReply } from "./discord/render.js";
 import type { StatusTag, TasksChannel } from "./discord/setup.js";
 import type { Voices } from "./discord/voices.js";
 import type { AgentHost } from "./hosts/types.js";
-import type { ApprovalRequest } from "./agents/types.js";
+import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
 import type { Agent, PermissionLevel, Session, SessionStatus, Store } from "./store.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
@@ -56,6 +56,7 @@ interface WaitingForProject {
 export class Router {
   private readonly active = new Map<string, ActiveTurn>();
   private readonly waiting = new Map<string, WaitingForProject>();
+  private readonly modelCache = new Map<string, { at: number; models: ModelOption[] }>();
 
   constructor(
     private readonly store: Store,
@@ -163,6 +164,23 @@ export class Router {
       const offline = this.host(agent.deviceId)?.online ? "" : " · its machine is offline";
       return [`**${agent.name}**${session.project ? ` in \`${session.project}\`` : ""} · ${status}${offline}`];
     });
+  }
+
+  /** The models an agent's machine offers, cached briefly since listing them starts the CLI. */
+  async models(agent: Agent): Promise<ModelOption[]> {
+    const cached = this.modelCache.get(agent.id);
+    if (cached && cached.at > Date.now() - 10 * 60_000) return cached.models;
+    const host = this.host(agent.deviceId);
+    if (!host?.online) throw new Error(`**${agent.name}**'s machine is offline.`);
+    const models = await host.models(agent.provider);
+    this.modelCache.set(agent.id, { at: Date.now(), models });
+    return models;
+  }
+
+  async usage(agent: Agent): Promise<Usage | undefined> {
+    const host = this.host(agent.deviceId);
+    if (!host?.online) throw new Error("its machine is offline");
+    return host.usage(agent.provider);
   }
 
   running(): string[] {
@@ -279,8 +297,11 @@ export class Router {
       }
     };
 
+    // Read fresh, so a model change applies from the next turn on.
+    const model = this.store.agent(agent.id)?.model ?? null;
     const result = await host.runTurn(agent.provider, {
       project: session.project,
+      model,
       sessionId: session.sessionId,
       prompt,
       signal: turn.abort.signal,
@@ -300,7 +321,7 @@ export class Router {
     });
 
     const took = formatDuration(Date.now() - started);
-    const where = `in ${session.project}`;
+    const where = `in ${session.project}${model ? ` · ${model}` : ""}`;
     if (result.status === "completed") await reply.finish(`${where} · ${took} · ping @${agent.name} to continue`);
     else if (result.status === "interrupted") await reply.finish(`${where} · stopped after ${took}`);
     else {

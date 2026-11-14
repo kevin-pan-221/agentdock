@@ -7,9 +7,22 @@ import {
   type PermissionUpdate,
   type SDKMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import { clip, type AgentRunner, type Question, type TurnOptions, type TurnResult } from "./types.js";
+import { clip, type AgentRunner, type ModelOption, type Question, type TurnOptions, type TurnResult, type Usage } from "./types.js";
 
 type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
+
+/** Starts Claude Code without sending it anything, to ask it about models and usage. */
+async function withIdleClaude<T>(ask: (query: ReturnType<typeof sdkQuery>) => Promise<T>): Promise<T> {
+  const idle = (async function* (): AsyncGenerator<never> {
+    await new Promise(() => {});
+  })();
+  const query = sdkQuery({ prompt: idle as AsyncIterable<never>, options: { permissionMode: "default" } });
+  try {
+    return await ask(query);
+  } finally {
+    query.close();
+  }
+}
 
 /**
  * Runs Claude Code through the Claude Agent SDK, which drives the user's own Claude Code
@@ -24,7 +37,30 @@ export class ClaudeRunner implements AgentRunner {
     private readonly query: QueryFn = sdkQuery,
   ) {}
 
-  async runTurn({ sessionId, cwd, prompt, handlers, signal }: TurnOptions): Promise<TurnResult> {
+  async models(): Promise<ModelOption[]> {
+    const models = await withIdleClaude((query) => query.supportedModels());
+    return models.map((model) => ({ value: model.value, label: model.displayName, isDefault: model.value === "default" }));
+  }
+
+  async usage(): Promise<Usage | undefined> {
+    // The SDK marks this call experimental; if it changes, usage just shows as unavailable.
+    const report = await withIdleClaude((query) => query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }));
+    if (!report.rate_limits_available || !report.rate_limits) return undefined;
+    const limits = report.rate_limits;
+    const windows: Usage["windows"] = [];
+    const add = (label: string, window: { utilization: number | null; resets_at: string | null } | null | undefined) => {
+      if (window?.utilization == null) return;
+      windows.push({ label, usedPercent: window.utilization, ...(window.resets_at ? { resetsAt: Date.parse(window.resets_at) } : {}) });
+    };
+    add("5-hour", limits.five_hour);
+    add("Weekly", limits.seven_day);
+    add("Weekly (Opus)", limits.seven_day_opus);
+    add("Weekly (Sonnet)", limits.seven_day_sonnet);
+    for (const scoped of limits.model_scoped ?? []) add(`Weekly (${scoped.display_name})`, scoped);
+    return { ...(report.subscription_type ? { plan: report.subscription_type } : {}), windows };
+  }
+
+  async runTurn({ sessionId, cwd, prompt, handlers, signal, model }: TurnOptions): Promise<TurnResult> {
     const abortController = new AbortController();
     const abort = () => abortController.abort();
     signal.addEventListener("abort", abort, { once: true });
@@ -58,7 +94,7 @@ export class ClaudeRunner implements AgentRunner {
           includePartialMessages: true,
           ...(session ? { resume: session } : {}),
           ...this.granted(session),
-          ...(this.model ? { model: this.model } : {}),
+          ...((model ?? this.model) ? { model: model ?? this.model } : {}),
         },
       });
       for await (const message of messages) {

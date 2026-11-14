@@ -1,4 +1,4 @@
-import type { AgentRunner, Provider, TurnResult } from "../agents/types.js";
+import type { AgentRunner, ModelOption, Provider, TurnResult, Usage } from "../agents/types.js";
 import type { Projects } from "../projects.js";
 import type { AgentHost, HostTurn } from "./types.js";
 
@@ -19,12 +19,20 @@ export class LocalHost implements AgentHost {
     return this.folders.list().map((project) => project.name);
   }
 
-  async runTurn(provider: Provider, { project, sessionId, prompt, handlers, signal }: HostTurn): Promise<TurnResult> {
+  async models(provider: Provider): Promise<ModelOption[]> {
+    return (await this.runners[provider]?.models?.()) ?? [];
+  }
+
+  async usage(provider: Provider): Promise<Usage | undefined> {
+    return this.runners[provider]?.usage?.();
+  }
+
+  async runTurn(provider: Provider, { project, sessionId, prompt, model, handlers, signal }: HostTurn): Promise<TurnResult> {
     const runner = this.runners[provider];
     if (!runner) return { status: "failed", sessionId, error: `This machine doesn't share ${provider}.` };
     const folder = this.folders.get(project);
     if (!folder) return { status: "failed", sessionId, error: `There's no project folder called \`${project}\` here.` };
-    return runner.runTurn({ cwd: folder.path, sessionId, prompt, handlers, signal });
+    return runner.runTurn({ cwd: folder.path, sessionId, prompt, model: model ?? null, handlers, signal });
   }
 
   async close() {
