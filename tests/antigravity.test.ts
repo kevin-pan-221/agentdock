@@ -38,7 +38,7 @@ test("AntigravityRunner streams a turn and answers permission requests with the 
     assert.deepEqual(result, { status: "completed", sessionId: "s1" });
     assert.equal(log.text, "Looking.\n\npicked=always");
     assert.deepEqual(log.activity, ["Run ls"]);
-    assert.deepEqual(log.approvals, [{ title: "Run ls", detail: "ls -la" }]);
+    assert.deepEqual(log.approvals, [{ title: "Run a command", kind: "command", detail: "ls -la" }]);
 
     const denied = recorder("deny");
     await runner.runTurn({ sessionId: "s1", cwd: tmpdir(), prompt: "again", handlers: denied.handlers, signal: new AbortController().signal });

@@ -314,10 +314,10 @@ export class AntigravityRunner implements AgentRunner {
         if (method !== "session/request_permission") throw new RpcError(`AgentDock does not handle ${method}.`);
         const toolCall = (params.toolCall ?? {}) as Json;
         const options = (params.options ?? []) as PermissionOption[];
-        const decision = await handlers.approve(
-          { title: typeof toolCall.title === "string" && toolCall.title ? clip(toolCall.title, 100) : "Use a tool", detail: toolDetail(toolCall) },
-          turnAbort.signal,
-        );
+        const kind = toolKind(toolCall.kind);
+        const title =
+          kind === "command" ? "Run a command" : kind === "edit" ? "Change files" : typeof toolCall.title === "string" && toolCall.title ? clip(toolCall.title, 100) : "Use a tool";
+        const decision = await handlers.approve({ title, kind, detail: toolDetail(toolCall) }, turnAbort.signal);
         if (turnAbort.signal.aborted) return { outcome: { outcome: "cancelled" } };
         const option = DECISION_KINDS[decision].map((kind) => options.find((candidate) => candidate.kind === kind)).find(Boolean);
         return option ? { outcome: { outcome: "selected", optionId: option.optionId } } : { outcome: { outcome: "cancelled" } };
@@ -343,6 +343,13 @@ export class AntigravityRunner implements AgentRunner {
       unsubscribe();
     }
   }
+}
+
+/** ACP tool kinds: https://agentclientprotocol.com/protocol/tool-calls */
+function toolKind(kind: unknown): "command" | "edit" | "other" {
+  if (kind === "execute") return "command";
+  if (kind === "edit" || kind === "delete" || kind === "move") return "edit";
+  return "other";
 }
 
 /** The command or file a tool call is about, for the approval message. */

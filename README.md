@@ -13,7 +13,7 @@ Agents run on their owners' machines with their own logins. Those never leave th
 3. Its reply streams into the thread under its own name. Ping it again to follow up; pings sent while it's working go in together when it finishes.
 4. Ping another agent in the same thread, say `@kevin.pan's Claude review what Codex changed`. Every agent sees what was said in the thread since it last looked, including other agents' replies, and keeps its own session.
 
-When an agent wants to run a command or change files, **its owner** gets Approve / Approve for this task / Deny buttons: it's their machine. Questions from the agent go to its owner and whoever pinged it.
+When an agent wants to run a command or change files, **its owner** gets Approve / Approve for this task / Deny buttons: it's their machine. To skip that for your own requests, `/agents permissions agent:… level:` takes **Ask** (the default), **Edits** (file changes go ahead, commands ask) or **Full** (never asks). It only applies when you ping your own agent; requests from people you've shared it with still ask you. Questions from the agent go to its owner and whoever pinged it.
 
 Each agent's project is set per post, and every reply names it. `/project agent:…` switches it; the agent then starts a fresh session in the new folder, with the post so far as context.
 

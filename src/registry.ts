@@ -33,6 +33,7 @@ export class Registry {
         roleId: existing?.roleId ?? "",
         shared: existing?.shared ?? false,
         usersRoleId: existing?.usersRoleId ?? null,
+        permission: existing?.permission ?? "ask",
       };
       await this.ensureRole(agent);
       added.push({ provider, name });
@@ -73,6 +74,10 @@ export class Registry {
     }
     this.store.saveAgent({ ...agent, name });
     return undefined;
+  }
+
+  setPermission(agent: Agent, permission: Agent["permission"]) {
+    this.store.saveAgent({ ...agent, permission });
   }
 
   setShared(agent: Agent, shared: boolean) {

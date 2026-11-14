@@ -21,7 +21,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       method: "session/request_permission",
       params: {
         sessionId: "s1",
-        toolCall: { toolCallId: "t1", title: "Run ls", rawInput: { CommandLine: "ls -la" } },
+        toolCall: { toolCallId: "t1", title: "ls -la", kind: "execute", rawInput: { CommandLine: "ls -la" } },
         options: [
           { optionId: "once", name: "Allow", kind: "allow_once" },
           { optionId: "always", name: "Always", kind: "allow_always" },

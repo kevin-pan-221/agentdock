@@ -26,7 +26,14 @@ export interface Agent {
   shared: boolean;
   /** A role whose members may ping it; made the first time its owner shares with someone. */
   usersRoleId: string | null;
+  permission: PermissionLevel;
 }
+
+/**
+ * How much an agent may do without asking its owner, when its owner pinged it: `ask` approves
+ * every command and edit, `edits` lets file changes through, `full` lets everything through.
+ */
+export type PermissionLevel = "ask" | "edits" | "full";
 
 /** `new` sessions are still choosing a project and haven't run yet. */
 export type SessionStatus = "new" | "working" | "waiting" | "done" | "stopped" | "failed";
@@ -57,6 +64,7 @@ interface AgentRow {
   role_id: string;
   shared: number;
   users_role_id: string | null;
+  permission: PermissionLevel;
 }
 
 interface SessionRow {
@@ -77,6 +85,7 @@ const toAgent = (row: AgentRow): Agent => ({
   roleId: row.role_id,
   shared: row.shared === 1,
   usersRoleId: row.users_role_id,
+  permission: row.permission,
 });
 
 const toSession = (row: SessionRow): Session => ({
@@ -116,7 +125,8 @@ export class Store {
         name TEXT NOT NULL,
         role_id TEXT NOT NULL,
         shared INTEGER NOT NULL DEFAULT 0,
-        users_role_id TEXT
+        users_role_id TEXT,
+        permission TEXT NOT NULL DEFAULT 'ask'
       );
       CREATE TABLE IF NOT EXISTS threads (thread_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (
@@ -141,6 +151,7 @@ export class Store {
       (column) => column.name,
     );
     if (!columns.includes("users_role_id")) this.db.exec("ALTER TABLE agents ADD COLUMN users_role_id TEXT");
+    if (!columns.includes("permission")) this.db.exec("ALTER TABLE agents ADD COLUMN permission TEXT NOT NULL DEFAULT 'ask'");
   }
 
   setting(key: string): string | undefined {
@@ -182,11 +193,22 @@ export class Store {
   saveAgent(agent: Agent) {
     this.db
       .prepare(
-        `INSERT INTO agents (id, device_id, owner_id, provider, name, role_id, shared, users_role_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agents (id, device_id, owner_id, provider, name, role_id, shared, users_role_id, permission)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, role_id = excluded.role_id, shared = excluded.shared,
-           users_role_id = excluded.users_role_id`,
+           users_role_id = excluded.users_role_id, permission = excluded.permission`,
       )
-      .run(agent.id, agent.deviceId, agent.ownerId, agent.provider, agent.name, agent.roleId, agent.shared ? 1 : 0, agent.usersRoleId);
+      .run(
+        agent.id,
+        agent.deviceId,
+        agent.ownerId,
+        agent.provider,
+        agent.name,
+        agent.roleId,
+        agent.shared ? 1 : 0,
+        agent.usersRoleId,
+        agent.permission,
+      );
   }
 
   agent(id: string): Agent | undefined {
