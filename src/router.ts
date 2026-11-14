@@ -113,17 +113,20 @@ export class Router {
     const key = `${threadId}:${agent?.id}`;
     const waiting = this.waiting.get(key);
     const reply = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: NO_MENTIONS });
-    if (!agent || !waiting) return reply("This choice has already been made."), true;
-    if (interaction.user.id !== waiting.userId && interaction.user.id !== agent.ownerId)
-      return reply(`Only <@${waiting.userId}> or <@${agent.ownerId}> can pick this.`), true;
+    if (!agent) return reply("That agent was removed."), true;
+    // After a restart the request that asked is gone, but the pick still counts.
+    const picker = waiting?.userId ?? this.store.thread(threadId)?.ownerId;
+    if (interaction.user.id !== picker && interaction.user.id !== agent.ownerId)
+      return reply(`Only <@${picker ?? agent.ownerId}> or <@${agent.ownerId}> can pick this.`), true;
     const project = interaction.values[0];
     if (!project) return true;
     this.waiting.delete(key);
-    await interaction.update({ content: `**${agent.name}** will work in \`${project}\`.`, components: [], allowedMentions: NO_MENTIONS });
     const session = this.session(threadId, agent);
     this.store.saveSession({ ...session, project });
+    const next = waiting ? "" : ` Ping <@&${agent.roleId}> with your request to start.`;
+    await interaction.update({ content: `**${agent.name}** will work in \`${project}\`.${next}`, components: [], allowedMentions: NO_MENTIONS });
     const thread = interaction.channel;
-    if (thread?.isThread()) void this.run(thread, agent, waiting);
+    if (waiting && thread?.isThread()) void this.run(thread, agent, waiting);
     return true;
   }
 
@@ -276,8 +279,9 @@ export class Router {
     });
 
     const took = formatDuration(Date.now() - started);
-    if (result.status === "completed") await reply.finish(`${took} · ping @${agent.name} to continue`);
-    else if (result.status === "interrupted") await reply.finish(`Stopped after ${took}.`);
+    const where = `in ${session.project}`;
+    if (result.status === "completed") await reply.finish(`${where} · ${took} · ping @${agent.name} to continue`);
+    else if (result.status === "interrupted") await reply.finish(`${where} · stopped after ${took}`);
     else {
       await reply.flush();
       await thread.send({

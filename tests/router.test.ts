@@ -98,6 +98,7 @@ test("a ping runs the agent in its only project, with the thread so far as conte
   assert.match(h.turns[1]!.prompt, /and add a test\n\nand update the docs$/);
   assert.equal(h.turns[1]?.sessionId, "s1");
   assert.match(h.voiced.join("\n"), /on it/);
+  assert.match(h.voiced.join("\n"), /-# in api · \d+s · ping @amy's Codex to continue/);
 });
 
 test("someone else can't ping an agent until its owner shares it", async () => {
@@ -164,4 +165,28 @@ test("a ping outside #tasks that can't run doesn't open a post", async () => {
   await h.ping("bob", "run the migrations", ["role"], h.general);
   assert.deepEqual(h.opened, []);
   assert.match(h.replies[0] ?? "", /isn't shared/);
+});
+
+test("a project picked after a restart is saved, and the agent asks to be pinged again", async () => {
+  const h = harness(["api", "web"]);
+  h.store.createThread({ threadId: "thread1", ownerId: "amy" });
+  const updates: { content: string }[] = [];
+  const interaction = {
+    isStringSelectMenu: () => true,
+    customId: `pick:${amysCodex.id}`,
+    channelId: "thread1",
+    channel: h.thread,
+    user: { id: "amy" },
+    values: ["web"],
+    update: async (options: { content: string }) => void updates.push(options),
+    reply: async () => assert.fail("should accept the pick"),
+  } as unknown as Interaction;
+  await h.router.handlePicker(interaction);
+  assert.equal(h.store.session("thread1", amysCodex.id)?.project, "web");
+  assert.match(updates[0]?.content ?? "", /will work in `web`\. Ping <@&r1> with your request to start\./);
+  assert.equal(h.turns.length, 0);
+
+  await h.ping("amy", "now do it");
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "web", "no second question");
 });
