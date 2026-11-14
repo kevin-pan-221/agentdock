@@ -16,8 +16,8 @@ test("connect creates a GitHub hook to the channel webhook, and disconnect remov
     calls.push(args);
     return args.includes("POST") ? JSON.stringify({ id: 42 }) : "";
   });
-  assert.equal(await alerts.connect("octo/repo", channel), "connected");
-  assert.equal(await alerts.connect("octo/repo", channel), "already");
+  assert.equal((await alerts.connect("octo/repo", channel)).outcome, "connected");
+  assert.equal((await alerts.connect("octo/repo", channel)).outcome, "already");
   assert.ok(calls[0]?.includes("config[url]=https://discord.com/api/webhooks/w1/secret/github"));
   assert.ok(calls[0]?.includes("events[]=pull_request_review"));
   assert.deepEqual(alerts.repos(), ["octo/repo"]);
@@ -72,7 +72,23 @@ test("connect accepts a GitHub link", async () => {
   const store = new Store(":memory:");
   const calls: string[][] = [];
   const alerts = new Alerts(store, async (args) => (calls.push(args), JSON.stringify({ id: 7 })));
-  assert.equal(await alerts.connect("https://github.com/octo/repo/pull/3", channel), "connected");
+  assert.equal((await alerts.connect("https://github.com/octo/repo/pull/3", channel)).outcome, "connected");
   assert.ok(calls[0]?.includes("repos/octo/repo/hooks"));
   assert.deepEqual(alerts.repos(), ["octo/repo"]);
+});
+
+test("when gh can't add the hook, connect hands back the manual steps instead", async () => {
+  const store = new Store(":memory:");
+  const alerts = new Alerts(store, async () => {
+    throw new AlertError("GitHub said no: not an admin.");
+  });
+  const result = await alerts.connect("https://github.com/octo/repo", channel);
+  assert.deepEqual(result, {
+    outcome: "manual",
+    repo: "octo/repo",
+    reason: "GitHub said no: not an admin.",
+    payloadUrl: "https://discord.com/api/webhooks/w1/secret/github",
+    settingsUrl: "https://github.com/octo/repo/settings/hooks/new",
+  });
+  assert.deepEqual(alerts.repos(), [], "nothing is recorded for a hook AgentDock didn't add");
 });
