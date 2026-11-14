@@ -122,7 +122,14 @@ export class Router {
     if (!project) return true;
     this.waiting.delete(key);
     const session = this.session(threadId, agent);
-    this.store.saveSession({ ...session, project });
+    // An agent's session lives in its old folder, so a move starts a fresh one; the thread so far
+    // goes along as context instead.
+    const moved = session.project !== null && session.project !== project;
+    this.store.saveSession({ ...session, project, ...(moved ? { sessionId: null, seenMessageId: null } : {}) });
+    if (moved && interaction.channel?.isThread())
+      await interaction.channel
+        .send({ content: `-# **${agent.name}** moved from \`${session.project}\` to \`${project}\` (<@${interaction.user.id}>).`, allowedMentions: NO_MENTIONS })
+        .catch(() => {});
     const next = waiting ? "" : ` Ping <@&${agent.roleId}> with your request to start.`;
     await interaction.update({ content: `**${agent.name}** will work in \`${project}\`.${next}`, components: [], allowedMentions: NO_MENTIONS });
     const thread = interaction.channel;
@@ -212,15 +219,21 @@ export class Router {
       return void this.run(thread, agent, ping);
     }
     this.waiting.set(key, ping);
-    const menu = new StringSelectMenuBuilder()
-      .setCustomId(`pick:${agent.id}`)
-      .setPlaceholder("Pick a project")
-      .addOptions(projects.slice(0, 25).map((project) => ({ label: clip(project, 100), value: project })));
-    await thread.send({
-      content: `Which project should **${agent.name}** work in?`,
-      components: [new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(menu)],
-      allowedMentions: NO_MENTIONS,
-    });
+    await thread.send({ ...pickerMessage(agent, projects, null), allowedMentions: NO_MENTIONS });
+  }
+
+  /** For /project: a dropdown that moves an agent to another project in this thread, or why it can't. */
+  async projectPicker(threadId: string, agent: Agent, userId: string): Promise<{ content: string; components?: ActionRowBuilder<MessageActionRowComponentBuilder>[] }> {
+    const thread = this.store.thread(threadId);
+    if (!thread) return { content: "Run this inside a #tasks post." };
+    if (userId !== thread.ownerId && userId !== agent.ownerId && !this.access.isOwner(userId))
+      return { content: `Only <@${thread.ownerId}>, who opened this post, or <@${agent.ownerId}> can change **${agent.name}**'s project here.` };
+    if (this.active.has(`${threadId}:${agent.id}`)) return { content: `**${agent.name}** is working; \`/stop\` it first.` };
+    const host = this.host(agent.deviceId);
+    if (!host?.online) return { content: `**${agent.name}**'s machine is offline, so its projects can't be listed.` };
+    const projects = await host.projects();
+    if (!projects.length) return { content: `**${agent.name}** has no project folders on its machine yet.` };
+    return pickerMessage(agent, projects, this.store.session(threadId, agent.id)?.project ?? null);
   }
 
   private session(threadId: string, agent: Agent): Session {
@@ -332,6 +345,20 @@ export class Router {
     // With several agents in a thread, the tag shows whatever happened most recently.
     await thread.setAppliedTags(tagIds(parent, [TAGS[status]])).catch(() => {});
   }
+}
+
+function pickerMessage(agent: Agent, projects: string[], current: string | null) {
+  const listed = projects.slice(0, 25);
+  // Keep the current pick visible even when it isn't among the first 25.
+  if (current && projects.includes(current) && !listed.includes(current)) listed.splice(24, 1, current);
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(`pick:${agent.id}`)
+    .setPlaceholder("Pick a project")
+    .addOptions(listed.map((project) => ({ label: clip(project, 100), value: project, default: project === current })));
+  return {
+    content: `Which project should **${agent.name}** work in?${current ? ` Now: \`${current}\`.` : ""}`,
+    components: [new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(menu)],
+  };
 }
 
 function tagIds(forum: ForumChannel, names: string[]): string[] {

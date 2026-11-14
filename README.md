@@ -15,6 +15,8 @@ Agents run on their owners' machines with their own logins. Those never leave th
 
 When an agent wants to run a command or change files, **its owner** gets Approve / Approve for this task / Deny buttons: it's their machine. Questions from the agent go to its owner and whoever pinged it.
 
+Each agent's project is set per post, and every reply names it. `/project agent:…` switches it; the agent then starts a fresh session in the new folder, with the post so far as context.
+
 `/stop` stops the agents working in a thread. `/status` shows them, or every thread with an agent at work.
 
 ## Connecting your agents

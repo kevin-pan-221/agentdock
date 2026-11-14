@@ -18,6 +18,10 @@ export const COMMANDS = [
     .setDescription("Open a task thread, then ping an agent in it")
     .addStringOption((option) => option.setName("title").setDescription("Optional; otherwise named after your first request")),
   new SlashCommandBuilder().setName("stop").setDescription("Stop the agents working in this thread"),
+  new SlashCommandBuilder()
+    .setName("project")
+    .setDescription("Switch which project an agent works in, in this post")
+    .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true)),
   new SlashCommandBuilder().setName("status").setDescription("Show the agents in this thread, or every thread with one working"),
   new SlashCommandBuilder()
     .setName("agents")
@@ -91,10 +95,15 @@ export async function handleAutocomplete(interaction: AutocompleteInteraction, c
   const names =
     interaction.commandName === "alerts"
       ? context.alerts.repos()
-      : context.store
-          .agents()
-          .filter((agent) => agent.ownerId === interaction.user.id || context.access.isOwner(interaction.user.id))
-          .map((agent) => agent.name);
+      : interaction.commandName === "project"
+        ? context.store
+            .agents()
+            .filter((agent) => context.access.canPing(interaction.user.id, interaction.member, agent))
+            .map((agent) => agent.name)
+        : context.store
+            .agents()
+            .filter((agent) => agent.ownerId === interaction.user.id || context.access.isOwner(interaction.user.id))
+            .map((agent) => agent.name);
   await interaction.respond(
     names
       .filter((name) => name.toLowerCase().includes(typed))
@@ -126,6 +135,15 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
         const stopped = context.router.stop(interaction.channelId, userId);
         if (!stopped.length) return reply(interaction, "Nothing you can stop is running here.");
         return await interaction.reply({ content: `Stopping ${stopped.join(", ")}… (<@${userId}>)`, allowedMentions: { parse: [] } });
+      }
+      case "project": {
+        const name = interaction.options.getString("agent", true);
+        const agent = context.store.agents().find((candidate) => candidate.name === name);
+        if (!agent || !context.access.canPing(userId, interaction.member, agent)) return reply(interaction, `You can't use an agent called **${name}**.`);
+        // Listing a remote machine's projects can take longer than Discord waits for a first reply.
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const picker = await context.router.projectPicker(interaction.channelId, agent, userId);
+        return await interaction.editReply({ ...picker, allowedMentions: { parse: [] } });
       }
       case "status": {
         const lines = context.router.status(interaction.channelId);
