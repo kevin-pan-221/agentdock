@@ -259,6 +259,8 @@ interface PermissionOption {
  */
 export class AntigravityRunner implements AgentRunner {
   private connection: Promise<AcpConnection> | undefined;
+  /** Sessions already open in each runtime process; a new process starts with none. */
+  private readonly open = new WeakMap<AcpConnection, Set<string>>();
 
   constructor(
     private readonly runtime: AntigravityRuntime | undefined,
@@ -308,7 +310,10 @@ export class AntigravityRunner implements AgentRunner {
     let session = sessionId;
     try {
       connection = await this.start();
-      if (session) {
+      const open = this.open.get(connection) ?? new Set<string>();
+      this.open.set(connection, open);
+      // Resuming a session the runtime already has open only costs time.
+      if (session && !open.has(session)) {
         try {
           await connection.request("session/resume", { sessionId: session, cwd, mcpServers: [] });
         } catch {
@@ -317,6 +322,7 @@ export class AntigravityRunner implements AgentRunner {
         }
       }
       if (!session) session = (await connection.request<{ sessionId: string }>("session/new", { cwd, mcpServers: [] })).sessionId;
+      open.add(session);
       if (model)
         await connection
           .request("session/set_config_option", { sessionId: session, configId: "model", value: model })

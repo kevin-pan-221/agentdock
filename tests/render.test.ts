@@ -45,12 +45,25 @@ test("finished paragraphs are posted as new messages; nothing is edited", async 
   const reply = new ChatReply(sink, 60_000);
   reply.append("Looking at the repo.\n\nFound two issues");
   await reply.flush();
-  assert.deepEqual(sent, ["Looking at the repo.\n\nFound two issues"], "flush posts everything");
+  assert.deepEqual(sent, ["Looking at the repo.", "Found two issues"], "flush posts everything");
   reply.append(":\n\n1. keys\n2. CORS");
   await reply.finish("in api · 4s");
-  assert.deepEqual(sent.slice(1), [":\n\n1. keys\n2. CORS\n-# in api · 4s"]);
+  assert.deepEqual(sent.slice(2), [":\n\n1. keys\n2. CORS\n-# in api · 4s"]);
   assert.equal(edits(), 0);
   assert.equal(reply.text, "Looking at the repo.\n\nFound two issues:\n\n1. keys\n2. CORS");
+});
+
+test("the first finished paragraph goes out at once; later ones wait for a pause", async () => {
+  const { sent, sink } = recorder();
+  const reply = new ChatReply(sink, 60_000);
+  reply.append("Sure, looking now.\n\nThe config");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, ["Sure, looking now."]);
+  reply.append(" file has keys.\n\nAlso CORS");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.length, 1, "the second paragraph waits for a pause");
+  await reply.finish();
+  assert.deepEqual(sent, ["Sure, looking now.", "The config file has keys.\n\nAlso CORS"]);
 });
 
 test("a pause posts whole paragraphs and keeps the unfinished one", async () => {
@@ -58,7 +71,7 @@ test("a pause posts whole paragraphs and keeps the unfinished one", async () => 
   const reply = new ChatReply(sink, 5);
   reply.append("First paragraph.\n\nSecond is still being wri");
   await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.deepEqual(sent, ["First paragraph."]);
+  assert.deepEqual(sent, ["First paragraph."], "the unfinished paragraph stays back");
   reply.append("tten.");
   await reply.finish();
   assert.deepEqual(sent, ["First paragraph.", "Second is still being written."]);
@@ -76,5 +89,5 @@ test("notes stand on their own line and the shaping runs on what's posted", asyn
   reply.note("In web, where bub worked last.");
   reply.append("on it");
   await reply.finish();
-  assert.deepEqual(sent, ["-# IN WEB, WHERE BUB WORKED LAST.\n\nON IT"]);
+  assert.deepEqual(sent, ["-# IN WEB, WHERE BUB WORKED LAST.", "ON IT"]);
 });

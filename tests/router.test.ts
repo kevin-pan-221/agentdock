@@ -6,7 +6,7 @@ import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
 import type { Voices } from "../src/discord/voices.js";
 import type { AgentHost, HostTurn } from "../src/hosts/types.js";
-import { autoApproves, describeStep, Router } from "../src/router.js";
+import { autoApproves, describeStep, Router, timingLine } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
 const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null, permission: "ask", model: null };
@@ -455,7 +455,8 @@ test("raw <@name> mentions written by an agent are resolved too", async () => {
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   await h.settle();
   await h.settle();
-  assert.match(h.voiced.join("\n"), /^<@555>\n\nSecurity report/m);
+  assert.equal(h.voiced[0], "<@555>", "the first paragraph goes out on its own, resolved");
+  assert.match(h.voiced[1] ?? "", /^Security report/);
   assert.equal(h.pingable("555"), true);
 });
 
@@ -468,4 +469,15 @@ test("steps are described in plain words, without commands or paths", () => {
   assert.equal(describeStep("Edit `src/a.ts`"), "editing files");
   assert.equal(describeStep("Grep `TODO`"), "looking through the code");
   assert.equal(describeStep("Searching the web"), "looking something up online");
+});
+
+test("each reply logs where the time went", async () => {
+  const { SnowflakeUtil } = await import("discord.js");
+  const sentAt = Date.UTC(2026, 10, 13, 23, 0, 0);
+  const id = SnowflakeUtil.generate({ timestamp: sentAt }).toString();
+  assert.equal(
+    timingLine("bub", id, sentAt + 300, sentAt + 2_100, sentAt + 4_500),
+    "[bub] turn took 4.2s · agent started 0.3s after the message · first words after 1.8s",
+  );
+  assert.equal(timingLine("bub", "0", 1_000, undefined, 2_000), "[bub] turn took 1.0s · no text");
 });
