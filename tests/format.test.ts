@@ -47,5 +47,6 @@ test("@names become mentions, longest name first, and code is left alone", () =>
   assert.equal(toDiscord("@bubby please check, cc @kevin.pan.", { mentions }), "<@&2> please check, cc <@9>.");
   assert.equal(toDiscord("Hey @Bub!", { mentions }), "Hey <@&1>!");
   assert.equal(toDiscord("email me@bub.com", { mentions }), "email me@bub.com");
+  assert.equal(toDiscord("<@bubby> and <@!kevin.pan> and <@123>", { mentions }), "<@&2> and <@9> and <@123>", "raw mentions with names resolve; real ones stay");
   assert.equal(toDiscord("```\n| a | b |\n|---|---|\n@bub\n```", { mentions }), "```\n| a | b |\n|---|---|\n@bub\n```");
 });

@@ -24,7 +24,7 @@ import type { ApprovalRequest, ModelOption, TurnResult, Usage } from "./agents/t
 import type { Agent, PermissionLevel, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
 import { toDiscord } from "./discord/format.js";
-import { MemberNames } from "./discord/names.js";
+import { MemberNames, plainMentions } from "./discord/names.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
 const UNTITLED = "New task";
@@ -420,7 +420,7 @@ export class Router {
     return [
       `[AgentDock: you are "${agent.name}", and your replies are posted in a Discord thread.`,
       "Discord can't show Markdown tables or links to local files: use short lists, and paths relative to the repository.",
-      "To notify someone in the server, write @ and their Discord username.",
+      "To notify someone in the server, write @ and their name in plain text, like @amy (not <@...>).",
       others.length
         ? `To hand something to another agent here, mention it by name (${others.join(", ")}); it gets your whole reply.]`
         : "]",
@@ -441,7 +441,7 @@ export class Router {
   }
 
   private mentionedAgents(text: string, from: Agent): Agent[] {
-    const lower = text.toLowerCase();
+    const lower = plainMentions(text).toLowerCase();
     return this.store
       .agents()
       .filter((other) => other.id !== from.id)
@@ -655,7 +655,7 @@ function newDirectoryForm(agent: Agent) {
 
 /** People an agent's reply mentions, among those it was allowed to mention. */
 export function mentionedPeople(text: string, mentions: { name: string; mention: string }[]): string[] {
-  const lower = text.toLowerCase();
+  const lower = plainMentions(text).toLowerCase();
   const ids = new Set<string>();
   for (const { name, mention } of mentions) {
     // Role mentions are agents, handled as hand-offs rather than pings.
