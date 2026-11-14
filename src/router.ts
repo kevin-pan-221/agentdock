@@ -266,6 +266,8 @@ export class Router {
     await save("working");
     const reply = new LiveReply(await this.voices.sink(thread, agent));
     const started = Date.now();
+    let steps = 0;
+    reply.status("Working…");
     const audience = (userIds: string[]) => ({ agentName: agent.name, userIds: [...new Set(userIds)] });
     const waitForPerson = async <T>(ask: () => Promise<T>): Promise<T> => {
       await reply.flush();
@@ -284,14 +286,12 @@ export class Router {
       signal: turn.abort.signal,
       handlers: {
         onText: (delta) => reply.append(delta),
-        onActivity: (summary) => reply.note(summary),
+        // Tool calls update one status line rather than piling up in the chat.
+        onActivity: (summary) => reply.status(`Working… ${clip(summary, 80)} · ${++steps} step${steps === 1 ? "" : "s"}`),
         approve: (request, signal) => {
           // Read the level fresh, so changing it takes effect mid-turn.
           const level = this.store.agent(agent.id)?.permission ?? "ask";
-          if (ping.userId === agent.ownerId && autoApproves(level, request)) {
-            reply.note(`Approved automatically: ${request.title}`);
-            return Promise.resolve("allow");
-          }
+          if (ping.userId === agent.ownerId && autoApproves(level, request)) return Promise.resolve("allow");
           return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId]), request, signal));
         },
         ask: (questions, signal) =>
