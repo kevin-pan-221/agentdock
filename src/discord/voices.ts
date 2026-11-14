@@ -19,13 +19,21 @@ export class Voices {
 
   constructor(private readonly store: Store) {}
 
-  async sink(thread: AnyThreadChannel, agent: { name: string; provider: Provider }): Promise<MessageSink> {
+  /**
+   * `pingable` says which mentioned people an agent's message may notify: only people AgentDock
+   * resolved for it, never @everyone or arbitrary IDs the agent typed.
+   */
+  async sink(thread: AnyThreadChannel, agent: { name: string; provider: Provider }, pingable: (userId: string) => boolean = () => false): Promise<MessageSink> {
+    const allowed = (content: string) => ({
+      parse: [] as [],
+      users: [...new Set([...content.matchAll(/<@(\d+)>/g)].map((match) => match[1]!))].filter(pingable),
+    });
     const parent = thread.parent;
     if (!(parent instanceof ForumChannel || parent instanceof TextChannel)) {
       // No webhook possible here; fall back to AgentDock's own messages, labelled with the agent.
       return {
         send: async (content) => {
-          const message = await thread.send({ content: `**${agent.name}:** ${content}`, allowedMentions: { parse: [] } });
+          const message = await thread.send({ content: `**${agent.name}:** ${content}`, allowedMentions: allowed(content) });
           return { edit: (next: string) => message.edit({ content: `**${agent.name}:** ${next}`, allowedMentions: { parse: [] } }) };
         },
       };
@@ -38,7 +46,7 @@ export class Voices {
           username: agent.name.slice(0, 80),
           avatarURL: AVATARS[agent.provider],
           threadId: thread.id,
-          allowedMentions: { parse: [] },
+          allowedMentions: allowed(content),
         });
         return { edit: (next: string) => webhook.editMessage(message.id, { content: next, threadId: thread.id }) };
       },

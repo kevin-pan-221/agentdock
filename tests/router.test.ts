@@ -6,7 +6,7 @@ import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
 import type { Voices } from "../src/discord/voices.js";
 import type { AgentHost, HostTurn } from "../src/hosts/types.js";
-import { autoApproves, describeStep, mentionedPeople, noticeFor, Router } from "../src/router.js";
+import { autoApproves, describeStep, Router } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
 const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null, permission: "ask", model: null };
@@ -36,7 +36,13 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
   };
   const replies: string[] = [];
   const voiced: string[] = [];
-  const voices = { sink: async () => ({ send: async (content: string) => (voiced.push(content), { edit: async () => {} }) }) } as unknown as Voices;
+  let pingable: (userId: string) => boolean = () => false;
+  const voices = {
+    sink: async (_thread: unknown, _agent: unknown, allow: (userId: string) => boolean) => {
+      pingable = allow;
+      return { send: async (content: string) => (voiced.push(content), { edit: async () => {} }) };
+    },
+  } as unknown as Voices;
   const router = new Router(store, (id) => (id === "d1" ? host : undefined), new Prompts(), new Access(() => "kevin", () => "role"), voices);
 
   const history = new Map<string, unknown>([
@@ -91,7 +97,7 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
     await router.handle(message, [store.agent(amysCodex.id)!], text, tasks);
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, opened, general, says };
+  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, opened, general, says, pingable: (id: string) => pingable(id) };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -424,37 +430,8 @@ test("an agent that mentions another hands it the reply, up to the hand-off limi
   assert.match(h.sent.at(-1)?.content ?? "", /handed off 3 times in a row/);
 });
 
-test("a finished reply pings the people it mentions, and the asker after a long task", () => {
-  const base = { agentName: "bub", askedBy: "kevin", took: "12m 4s", mentioned: [] as string[] };
-  assert.equal(noticeFor({ ...base, tookMs: 30_000, status: "completed" }), undefined, "quick replies stay quiet");
-  assert.deepEqual(noticeFor({ ...base, tookMs: 30_000, status: "completed", mentioned: ["amy"] }), {
-    content: "-# <@amy>, **bub** mentioned you above.",
-    users: ["amy"],
-  });
-  assert.deepEqual(noticeFor({ ...base, tookMs: 724_000, status: "completed", mentioned: ["kevin", "amy"] }), {
-    content: "-# <@kevin>, **bub** is done (12m 4s). It also mentioned <@amy>.",
-    users: ["kevin", "amy"],
-  });
-  assert.match(noticeFor({ ...base, tookMs: 724_000, status: "failed" })?.content ?? "", /stopped with an error \(12m 4s\)/);
-  assert.equal(noticeFor({ ...base, tookMs: 724_000, status: "interrupted" }), undefined, "you stopped it, you know");
-});
 
-test("only people the agent may mention count, by name or by mention", () => {
-  const real = [{ name: "Amy", mention: "<@111>" }, { name: "kevin.pan", mention: "<@222>" }, { name: "bubby", mention: "<@&333>" }];
-  assert.deepEqual(mentionedPeople("thanks @amy, cc <@222> and @bubby; @everyone", real), ["111", "222"]);
-});
 
-test("the mention ping is a new message after the reply", async () => {
-  const h = harness(["api"]);
-  h.says.push("Done, @Amy. Keys rotated.");
-  await h.ping("amy", "rotate the keys");
-  await h.settle();
-  h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  await h.settle();
-  const notice = h.sent.at(-1) as unknown as { content: string; allowedMentions: { users?: string[] } } | undefined;
-  assert.equal(notice?.content, "-# <@amy>, **amy's Codex** mentioned you above.");
-  assert.deepEqual(notice?.allowedMentions.users, ["amy"]);
-});
 
 test("an agent can mention anyone in the server, and they get pinged", async () => {
   const h = harness(["api"]);
@@ -465,9 +442,9 @@ test("an agent can mention anyone in the server, and they get pinged", async () 
   await h.settle();
   await h.settle();
   assert.match(h.voiced.join("\n"), /<@555> the keys in config\.js are exposed; @nobody-here can ignore this\./);
-  const notice = h.sent.at(-1) as unknown as { content: string; allowedMentions: { users?: string[] } } | undefined;
-  assert.equal(notice?.content, "-# <@555>, **amy's Codex** mentioned you above.");
-  assert.deepEqual(notice?.allowedMentions.users, ["555"]);
+  assert.equal(h.pingable("555"), true, "the agent's own message may ping them");
+  assert.equal(h.pingable("999"), false, "but not anyone it wasn't resolved for");
+  assert.equal(h.sent.some((message) => /mentioned you/.test(message.content)), false, "no separate ping line");
 });
 
 test("raw <@name> mentions written by an agent are resolved too", async () => {
@@ -479,7 +456,7 @@ test("raw <@name> mentions written by an agent are resolved too", async () => {
   await h.settle();
   await h.settle();
   assert.match(h.voiced.join("\n"), /^<@555>\n\nSecurity report/m);
-  assert.equal((h.sent.at(-1) as unknown as { content: string }).content, "-# <@555>, **amy's Codex** mentioned you above.");
+  assert.equal(h.pingable("555"), true);
 });
 
 test("steps are described in plain words, without commands or paths", () => {
