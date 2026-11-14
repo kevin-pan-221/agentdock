@@ -10,6 +10,14 @@ Each person runs their own bot on their own machine, with their own agent logins
 
 You need Node 22.13+ and at least one agent installed and signed in (`claude`, `codex`, or Antigravity).
 
+There's nothing to install first: `npx` fetches AgentDock and runs it.
+
+```sh
+npx github:kevin-pan-221/agentdock setup
+```
+
+The first run downloads about 300 MB (most of it is Claude Code, which Anthropic's SDK bundles) and takes under a minute; after that it starts in a second. To get a plain `agentdock` command instead, install it once with `npm install -g github:kevin-pan-221/agentdock`. The steps below write `agentdock`; with `npx`, put `npx github:kevin-pan-221/agentdock` in its place.
+
 1. Open <https://discord.com/developers/applications> and click **New Application**. Its name is what people will @mention.
 2. Go to **Bot**, click **Reset Token**, and copy the token.
 3. In the folder that holds your repos, run `agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents, and prints an invite link.
