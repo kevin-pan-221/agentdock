@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Interaction, Message } from "discord.js";
+import type { Interaction, Message, TextChannel } from "discord.js";
 import { Access } from "../src/access.js";
 import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
@@ -39,26 +39,41 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
     id: "thread1",
     name: "New task",
     parent: null,
+    parentId: "tasks",
     isThread: () => true,
     guild: { members: { fetch: async (id: string) => ({ displayName: id === "amy" ? "Amy" : "Bob" }) } },
     messages: { fetch: async () => history },
     send: async (message: { content: string }) => (sent.push(message), { id: "picker" }),
     setName: async (name: string) => void (thread.name = name),
+    members: { add: async () => {} },
   };
+  const opened: string[] = [];
+  const tasks = {
+    id: "tasks",
+    threads: {
+      create: async ({ name }: { name: string }) => {
+        opened.push(name);
+        thread.name = name;
+        return thread;
+      },
+    },
+  } as unknown as TextChannel;
+  const general = { id: "general", isThread: () => false };
   let nextId = 200;
-  const ping = async (userId: string, text: string, roles = ["role"]) => {
+  const ping = async (userId: string, text: string, roles = ["role"], channel: unknown = thread) => {
     const message = {
       id: String(nextId++),
+      url: "https://discord.com/channels/g/general/1",
       author: { id: userId },
       member: { roles },
-      channel: thread,
+      channel,
       reply: async ({ content }: { content: string }) => void replies.push(content),
       react: async () => {},
     } as unknown as Message;
-    await router.handle(message, [store.agent(amysCodex.id)!], text);
+    await router.handle(message, [store.agent(amysCodex.id)!], text, tasks);
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle };
+  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, opened, general };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -132,4 +147,21 @@ test("with several projects, the agent asks which one and starts once it's picke
   await h.settle();
   assert.equal(h.turns[0]?.project, "web");
   assert.equal(h.store.session("thread1", amysCodex.id)?.project, "web");
+});
+
+test("a ping outside #tasks opens a #tasks post for it and links there", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "Fix the flaky login test\nit fails on CI", ["role"], h.general);
+  await h.settle();
+  assert.deepEqual(h.opened, ["Fix the flaky login test"]);
+  assert.match(h.sent[0]?.content ?? "", /<@amy> asked in .*:\nFix the flaky login test/);
+  assert.match(h.replies[0] ?? "", /^Started in /);
+  assert.equal(h.turns[0]?.project, "api");
+});
+
+test("a ping outside #tasks that can't run doesn't open a post", async () => {
+  const h = harness(["api"]);
+  await h.ping("bob", "run the migrations", ["role"], h.general);
+  assert.deepEqual(h.opened, []);
+  assert.match(h.replies[0] ?? "", /isn't shared/);
 });

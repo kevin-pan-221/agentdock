@@ -78,17 +78,30 @@ export class Router {
     return thread;
   }
 
-  /** A message that pings one or more agents. Returns false when it pings none. */
-  async handle(message: Message, agents: Agent[], text: string): Promise<boolean> {
+  /**
+   * A message that pings one or more agents. Agents only work in #tasks: a ping anywhere else
+   * opens a #tasks post with the request, and the original channel gets a link to it.
+   * Returns false when it pings none.
+   */
+  async handle(message: Message, agents: Agent[], text: string, tasks: TasksChannel): Promise<boolean> {
     if (!agents.length) return false;
-    let thread: AnyThreadChannel;
-    if (message.channel.isThread()) thread = message.channel;
-    else if (message.channel.type === ChannelType.GuildText)
-      // A ping in a plain channel gets its own thread, so the work doesn't flood the channel.
-      thread = await message.startThread({ name: clip(text.split("\n")[0] || UNTITLED, 90) });
-    else return false;
-    this.store.createThread({ threadId: thread.id, ownerId: message.author.id });
-    for (const agent of agents) await this.ping(thread, agent, message, text);
+    const channel = message.channel;
+    if (channel.isThread() && channel.parentId === tasks.id) {
+      this.store.createThread({ threadId: channel.id, ownerId: message.author.id });
+      for (const agent of agents) await this.ping(channel, agent, message, text);
+      return true;
+    }
+    // Say no here, before opening a post that nothing would run in.
+    const ready: Agent[] = [];
+    for (const agent of agents) {
+      const refusal = this.refusal(agent, message);
+      if (refusal) await message.reply({ content: refusal, allowedMentions: NO_MENTIONS }).catch(() => {});
+      else ready.push(agent);
+    }
+    if (!ready.length) return true;
+    const thread = await this.openFrom(tasks, message, text);
+    await message.reply({ content: `Started in ${thread}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
+    for (const agent of ready) await this.ping(thread, agent, message, text);
     return true;
   }
 
@@ -149,13 +162,34 @@ export class Router {
     for (const turn of this.active.values()) turn.abort.abort();
   }
 
+  /** Why this person can't use this agent right now, if they can't. */
+  private refusal(agent: Agent, message: Message): string | undefined {
+    if (!this.access.canPing(message.author.id, message.member, agent))
+      return `**${agent.name}** runs on <@${agent.ownerId}>'s machine and isn't shared. They can share it with \`/agents share\`.`;
+    if (!this.host(agent.deviceId)?.online)
+      return `**${agent.name}** is offline: its machine isn't connected right now. <@${agent.ownerId}> can start it with \`agentdock start\`.`;
+    return undefined;
+  }
+
+  /** Opens a #tasks post for a request made somewhere else, quoting it. */
+  private async openFrom(tasks: TasksChannel, message: Message, text: string): Promise<AnyThreadChannel> {
+    const name = clip(text.split("\n")[0] || UNTITLED, 90);
+    const content = `<@${message.author.id}> asked in ${message.url}:\n${text}`.slice(0, 2000);
+    const thread =
+      tasks instanceof ForumChannel
+        ? await tasks.threads.create({ name, message: { content, allowedMentions: NO_MENTIONS }, appliedTags: tagIds(tasks, [TAGS.new]) })
+        : await tasks.threads.create({ name, type: ChannelType.PublicThread });
+    if (!(tasks instanceof ForumChannel)) await thread.send({ content, allowedMentions: NO_MENTIONS });
+    this.store.createThread({ threadId: thread.id, ownerId: message.author.id });
+    await thread.members.add(message.author.id).catch(() => {});
+    return thread;
+  }
+
   private async ping(thread: AnyThreadChannel, agent: Agent, message: Message, text: string) {
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
-    if (!this.access.canPing(message.author.id, message.member, agent))
-      return reply(`**${agent.name}** runs on <@${agent.ownerId}>'s machine and isn't shared. They can share it with \`/agents share\`.`);
-    const host = this.host(agent.deviceId);
-    if (!host?.online)
-      return reply(`**${agent.name}** is offline: its machine isn't connected right now. <@${agent.ownerId}> can start it with \`agentdock start\`.`);
+    const refusal = this.refusal(agent, message);
+    if (refusal) return reply(refusal);
+    const host = this.host(agent.deviceId)!;
     const key = `${thread.id}:${agent.id}`;
     const ping = { text, userId: message.author.id, messageId: message.id };
     const turn = this.active.get(key);
