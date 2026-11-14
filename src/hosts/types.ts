@@ -17,6 +17,8 @@ export interface AgentHost {
   projects(): Promise<string[]>;
   runTurn(provider: Provider, turn: HostTurn): Promise<TurnResult>;
   models(provider: Provider): Promise<ModelOption[]>;
+  /** Makes a new directory in the machine's projects folder; rejects with why it can't. */
+  createProject(name: string): Promise<string>;
   /** undefined when the agent's CLI doesn't report usage. */
   usage(provider: Provider): Promise<Usage | undefined>;
 }

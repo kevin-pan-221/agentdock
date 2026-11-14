@@ -19,6 +19,12 @@ export class LocalHost implements AgentHost {
     return this.folders.list().map((project) => project.name);
   }
 
+  async createProject(name: string): Promise<string> {
+    const created = this.folders.create(name);
+    if (typeof created === "string") throw new Error(created);
+    return created.name;
+  }
+
   async models(provider: Provider): Promise<ModelOption[]> {
     return (await this.runners[provider]?.models?.()) ?? [];
   }

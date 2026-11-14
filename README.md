@@ -9,13 +9,13 @@ Agents run on their owners' machines with their own logins. Those never leave th
 ## Using it
 
 1. Run `/task` to open a post in `#tasks`. Agents only work in `#tasks`: ping one anywhere else and AgentDock opens a `#tasks` post with your request and links to it.
-2. Ping an agent with what you want: `@amy's Codex fix the flaky login test`. If its machine has several projects, it asks which one first.
+2. Ping an agent with what you want: `@amy's Codex fix the flaky login test`. If its machine has several directories, it asks which one first; the list also offers **➕ New directory…** to start an empty one.
 3. Its reply streams into the thread under its own name. Ping it again to follow up; pings sent while it's working go in together when it finishes.
 4. Ping another agent in the same thread, say `@kevin.pan's Claude review what Codex changed`. Every agent sees what was said in the thread since it last looked, including other agents' replies, and keeps its own session.
 
 When an agent wants to run a command or change files, **its owner** gets an "Approval needed" card (it's their machine) and answers in the thread: **yes**, **no**, or **always** (stop asking for that kind of action in this task). To skip that for your own requests, `/agents permissions agent:… level:` takes **Ask** (the default), **Edits** (file changes go ahead, commands ask) or **Full** (never asks). It only applies when you ping your own agent; requests from people you've shared it with still ask you. Questions come as a "Your input is needed" card for its owner and whoever pinged it: reply with an option's number or your own answer. If two cards are waiting, use Discord's Reply on the one you mean; otherwise a reply answers the newest.
 
-Each agent's project is set per post, and every reply names it. `/project agent:…` switches it; the agent then starts a fresh session in the new folder, with the post so far as context.
+Each agent's directory is set per post, and every reply names it. `/directory agent:…` switches it, or makes a new one (an empty git repo in the machine's projects folder); the agent then starts a fresh session there, with the post so far as context.
 
 `/status agent:…` shows one agent: its machine and whether it's online, its model, permission level and sharing, the threads it's working in now, and its recent threads.
 

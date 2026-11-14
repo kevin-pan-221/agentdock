@@ -62,6 +62,9 @@ test("a machine pairs with a code, runs a turn with an approval, and reconnects 
   assert.deepEqual(await remote.projects(), ["api"]);
   assert.deepEqual(await remote.models("codex"), [{ value: "m1", label: "Model One" }]);
   assert.deepEqual(await remote.usage("codex"), { windows: [{ label: "5-hour", usedPercent: 12 }] });
+  assert.equal(await remote.createProject("fresh"), "fresh");
+  assert.deepEqual((await remote.projects()).sort(), ["api", "fresh"], "made on the connector's machine");
+  await assert.rejects(remote.createProject("../escape"), /letters, numbers/);
 
   let text = "";
   const activity: string[] = [];

@@ -20,6 +20,11 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
     online: options.online ?? true,
     projects: async () => projects,
     models: async () => [{ value: "gpt-6", label: "GPT-6" }],
+    createProject: async (name: string) => {
+      if (projects.includes(name)) throw new Error("already there");
+      projects.push(name);
+      return name;
+    },
     usage: async () => ({ windows: [{ label: "5-hour", usedPercent: 42 }] }),
     runTurn: (provider, turn) => {
       turns.push({ ...turn, provider });
@@ -126,12 +131,13 @@ test("with several projects, the agent asks which one and starts once it's picke
   const h = harness(["api", "web"]);
   await h.ping("amy", "tidy the styles");
   assert.equal(h.turns.length, 0);
-  assert.match(h.sent[0]?.content ?? "", /Which project should \*\*amy's Codex\*\* work in/);
+  assert.match(h.sent[0]?.content ?? "", /Which directory should \*\*amy's Codex\*\* work in/);
 
   const pick = (userId: string) => {
     const replies: string[] = [];
     const interaction = {
       isStringSelectMenu: () => true,
+      isModalSubmit: () => false,
       customId: `pick:${amysCodex.id}`,
       channelId: "thread1",
       channel: h.thread,
@@ -175,6 +181,7 @@ test("a project picked after a restart is saved, and the agent asks to be pinged
   const updates: { content: string }[] = [];
   const interaction = {
     isStringSelectMenu: () => true,
+      isModalSubmit: () => false,
     customId: `pick:${amysCodex.id}`,
     channelId: "thread1",
     channel: h.thread,
@@ -193,7 +200,7 @@ test("a project picked after a restart is saved, and the agent asks to be pinged
   assert.equal(h.turns[0]?.project, "web", "no second question");
 });
 
-test("/project moves an agent to another project with a fresh session, keeping the thread as context", async () => {
+test("/directory moves an agent to another project with a fresh session, keeping the thread as context", async () => {
   const h = harness(["api", "web"]);
   h.store.createThread({ threadId: "thread1", ownerId: "amy" });
   h.store.saveSession({ threadId: "thread1", agentId: amysCodex.id, project: "api", sessionId: "s1", status: "done", seenMessageId: "150" });
@@ -206,6 +213,7 @@ test("/project moves an agent to another project with a fresh session, keeping t
 
   const interaction = {
     isStringSelectMenu: () => true,
+      isModalSubmit: () => false,
     customId: `pick:${amysCodex.id}`,
     channelId: "thread1",
     channel: h.thread,
@@ -279,4 +287,47 @@ test("an agent's status shows where it runs, its settings, and what it's working
   assert.match(status, /Model: `gpt-6` · never asks · shared with everyone/);
   assert.match(status, /\*\*Working now\*\*\n- <#thread1> · working in `api`/);
   assert.match(status, /\*\*Recent threads\*\*\n- <#999> · `web` · done/);
+});
+
+test("New directory asks for a name, creates it on the agent's machine, and starts there", async () => {
+  const h = harness(["api", "web"]);
+  await h.ping("amy", "start a fresh app");
+  assert.match(h.sent[0]?.content ?? "", /Which directory should/);
+  const shown: unknown[] = [];
+  const menu = {
+    isStringSelectMenu: () => true,
+    isModalSubmit: () => false,
+    customId: `pick:${amysCodex.id}`,
+    channelId: "thread1",
+    channel: h.thread,
+    user: { id: "amy" },
+    values: ["agentdock:new-directory"],
+    showModal: async (form: unknown) => void shown.push(form),
+  } as unknown as Interaction;
+  await h.router.handlePicker(menu);
+  assert.equal(shown.length, 1, "the name form opens");
+  assert.equal(h.turns.length, 0);
+
+  const edits: { content: string }[] = [];
+  const form = (name: string) =>
+    ({
+      isStringSelectMenu: () => false,
+      isModalSubmit: () => true,
+      customId: `newdir:${amysCodex.id}`,
+      channelId: "thread1",
+      channel: h.thread,
+      user: { id: "amy" },
+      fields: { getTextInputValue: () => name },
+      deferUpdate: async () => {},
+      editReply: async (options: { content: string }) => void edits.push(options),
+      followUp: async (options: { content: string }) => void edits.push(options),
+    }) as unknown as Interaction;
+  await h.router.handlePicker(form("api"));
+  assert.match(edits[0]?.content ?? "", /Couldn't create `api`: already there/);
+
+  await h.router.handlePicker(form("fresh-app"));
+  await h.settle();
+  assert.match(edits[1]?.content ?? "", /will work in a new directory, `fresh-app`/);
+  assert.equal(h.turns[0]?.project, "fresh-app");
+  assert.match(h.turns[0]!.prompt, /start a fresh app$/);
 });

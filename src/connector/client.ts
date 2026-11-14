@@ -96,6 +96,12 @@ export class Connector {
         return this.send({ type: "projects", requestId: message.requestId, projects: await this.host.projects() });
       case "stop":
         return this.turns.get(message.turnId)?.abort();
+      case "createProject":
+        try {
+          return this.send({ type: "projectCreated", requestId: message.requestId, name: await this.host.createProject(message.name) });
+        } catch (error) {
+          return this.send({ type: "projectCreated", requestId: message.requestId, error: describe(error) });
+        }
       case "models":
         try {
           return this.send({ type: "modelsResult", requestId: message.requestId, models: await this.host.models(message.provider) });
