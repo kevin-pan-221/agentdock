@@ -20,7 +20,7 @@ import { LiveReply } from "./discord/render.js";
 import type { StatusTag, TasksChannel } from "./discord/setup.js";
 import type { Voices } from "./discord/voices.js";
 import type { AgentHost } from "./hosts/types.js";
-import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
+import type { ApprovalRequest, ModelOption, TurnResult, Usage } from "./agents/types.js";
 import type { Agent, PermissionLevel, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
 import { toDiscord } from "./discord/format.js";
@@ -32,6 +32,8 @@ const CONTEXT_MESSAGES = 50;
 const CONTEXT_CHARS = 12_000;
 /** Agents may hand work to each other this many times in a row before a person has to step in. */
 const MAX_HANDOFFS = 3;
+/** Past this, whoever asked gets pinged when the agent finishes, so they can walk away. */
+const DONE_PING_AFTER_MS = 2 * 60_000;
 
 const TAGS: Record<SessionStatus, StatusTag> = {
   new: "New",
@@ -567,6 +569,16 @@ export class Router {
     this.active.delete(key);
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
     await save(status, result.sessionId ?? session.sessionId);
+    // The reply streamed in as edits, and edits never notify, so a fresh line does the pinging.
+    const notice = noticeFor({
+      agentName: agent.name,
+      askedBy: ping.userId,
+      tookMs: Date.now() - started,
+      took,
+      status: result.status,
+      mentioned: mentionedPeople(reply.text, mentions),
+    });
+    if (notice) await thread.send({ content: notice.content, allowedMentions: { parse: [], users: notice.users } }).catch(() => {});
     // An agent that mentions another agent hands it the reply, as if its owner had pinged it.
     if (result.status === "completed")
       for (const other of this.mentionedAgents(reply.text, agent)) await this.forward(thread, agent, other, reply.text);
@@ -633,6 +645,40 @@ function newDirectoryForm(agent: Agent) {
           .setRequired(true),
       ),
     );
+}
+
+/** People an agent's reply mentions, among those it was allowed to mention. */
+export function mentionedPeople(text: string, mentions: { name: string; mention: string }[]): string[] {
+  const lower = text.toLowerCase();
+  const ids = new Set<string>();
+  for (const { name, mention } of mentions) {
+    // Role mentions are agents, handled as hand-offs rather than pings.
+    const user = /^<@(?!&)([^>]+)>$/.exec(mention)?.[1];
+    if (user && (lower.includes(`@${name.toLowerCase()}`) || text.includes(mention))) ids.add(user);
+  }
+  return [...ids];
+}
+
+/**
+ * The one line, if any, that pings people once a reply is finished: whoever asked, when the work
+ * took a while (unless they stopped it), and anyone the agent mentioned.
+ */
+export function noticeFor(turn: {
+  agentName: string;
+  askedBy: string;
+  tookMs: number;
+  took: string;
+  status: TurnResult["status"];
+  mentioned: string[];
+}): { content: string; users: string[] } | undefined {
+  const long = turn.tookMs >= DONE_PING_AFTER_MS && turn.status !== "interrupted";
+  const others = turn.mentioned.filter((id) => !long || id !== turn.askedBy);
+  if (!long && !others.length) return undefined;
+  const list = (ids: string[]) => ids.map((id) => `<@${id}>`).join(", ");
+  if (!long) return { content: `-# ${list(others)}, **${turn.agentName}** mentioned you above.`, users: others };
+  const outcome = turn.status === "completed" ? `is done (${turn.took})` : `stopped with an error (${turn.took})`;
+  const also = others.length ? ` It also mentioned ${list(others)}.` : "";
+  return { content: `-# <@${turn.askedBy}>, **${turn.agentName}** ${outcome}.${also}`, users: [turn.askedBy, ...others] };
 }
 
 function pickerMessage(agent: Agent, projects: string[], current: string | null) {
