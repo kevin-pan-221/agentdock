@@ -30,3 +30,25 @@ test("connect rejects a malformed repository name before calling GitHub", async 
   const alerts = new Alerts(new Store(":memory:"), async () => assert.fail("should not call gh"));
   await assert.rejects(alerts.connect("not a repo", channel), AlertError);
 });
+
+test("gh errors become plain instructions", async () => {
+  const { mkdtempSync, writeFileSync, chmodSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { gh } = await import("../src/alerts.js");
+  const bin = mkdtempSync(join(tmpdir(), "gh-"));
+  const fake = (stderr: string) => {
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\necho '${stderr}' >&2\nexit 1\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+  };
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    fake('gh: Not Found (HTTP 404)\ngh: This API operation needs the "admin:repo_hook" scope.');
+    await assert.rejects(gh(["api", "x"]), /gh auth refresh -h github.com -s admin:repo_hook/);
+    fake("gh: Not Found (HTTP 404)");
+    await assert.rejects(gh(["api", "x"]), /admin of it/);
+  } finally {
+    process.env.PATH = path;
+  }
+});
