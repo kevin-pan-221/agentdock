@@ -23,12 +23,15 @@ import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
 import type { Agent, PermissionLevel, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
+import { toDiscord } from "./discord/format.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
 const UNTITLED = "New task";
 /** How much of the thread an agent is shown when it's pinged. */
 const CONTEXT_MESSAGES = 50;
 const CONTEXT_CHARS = 12_000;
+/** Agents may hand work to each other this many times in a row before a person has to step in. */
+const MAX_HANDOFFS = 3;
 
 const TAGS: Record<SessionStatus, StatusTag> = {
   new: "New",
@@ -67,6 +70,8 @@ export class Router {
   private readonly active = new Map<string, ActiveTurn>();
   private readonly waiting = new Map<string, WaitingForProject>();
   private readonly modelCache = new Map<string, { at: number; models: ModelOption[] }>();
+  /** Agent-to-agent hand-offs in a row, per thread; a person's message resets it. */
+  private readonly handoffs = new Map<string, number>();
 
   constructor(
     private readonly store: Store,
@@ -84,6 +89,7 @@ export class Router {
   async handle(message: Message, agents: Agent[], text: string, tasks: TasksChannel): Promise<boolean> {
     if (!agents.length) return false;
     const channel = message.channel;
+    if (channel.isThread()) this.handoffs.delete(channel.id);
     const intent = parseIntent(text);
     if (intent) {
       const inTask = channel.isThread() && channel.parentId === tasks.id ? channel : undefined;
@@ -364,13 +370,24 @@ export class Router {
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
     const refusal = this.refusal(agent, message);
     if (refusal) return reply(refusal);
+    const ping = { text, userId: message.author.id, messageId: message.id };
+    await this.begin(thread, agent, ping, reply, () => message.react("⏳").catch(() => {}));
+  }
+
+  /** Runs a ping once the agent knows its directory, asking for one first when it doesn't. */
+  private async begin(
+    thread: AnyThreadChannel,
+    agent: Agent,
+    ping: WaitingForProject,
+    reply: (content: string) => Promise<unknown>,
+    queued: () => Promise<unknown>,
+  ) {
     const host = this.host(agent.deviceId)!;
     const key = `${thread.id}:${agent.id}`;
-    const ping = { text, userId: message.author.id, messageId: message.id };
     const turn = this.active.get(key);
     if (turn) {
       turn.queue.push(ping);
-      await message.react("⏳").catch(() => {});
+      await queued();
       return;
     }
 
@@ -390,6 +407,61 @@ export class Router {
     }
     this.waiting.set(key, ping);
     await thread.send({ ...pickerMessage(agent, projects, null), allowedMentions: NO_MENTIONS });
+  }
+
+  private briefing(agent: Agent): string {
+    const others = this.store
+      .agents()
+      .filter((other) => other.id !== agent.id)
+      .map((other) => `@${other.name}`);
+    return [
+      `[AgentDock: you are "${agent.name}", and your replies are posted in a Discord thread.`,
+      "Discord can't show Markdown tables or links to local files: use short lists, and paths relative to the repository.",
+      others.length
+        ? `To hand something to another agent here, mention it by name (${others.join(", ")}); it gets your whole reply.]`
+        : "]",
+    ].join(" ");
+  }
+
+  /** Names an agent might write after "@": the other agents, and the people in this conversation. */
+  private async mentionables(thread: AnyThreadChannel, agent: Agent, pingerId: string) {
+    const agents = this.store.agents().map((other) => ({ name: other.name, mention: `<@&${other.roleId}>` }));
+    const people = new Set([pingerId, agent.ownerId, this.store.thread(thread.id)?.ownerId].filter((id): id is string => Boolean(id)));
+    const named = await Promise.all(
+      [...people].map(async (id) => {
+        const member = await thread.guild.members.fetch(id).catch(() => null);
+        return member ? [member.displayName, member.user.username].map((name) => ({ name, mention: `<@${id}>` })) : [];
+      }),
+    );
+    return [...agents, ...named.flat()];
+  }
+
+  private mentionedAgents(text: string, from: Agent): Agent[] {
+    const lower = text.toLowerCase();
+    return this.store
+      .agents()
+      .filter((other) => other.id !== from.id)
+      .filter((other) => lower.includes(`@${other.name.toLowerCase()}`) || text.includes(`<@&${other.roleId}>`));
+  }
+
+  /** Passes one agent's reply to another it mentioned, within the hand-off limit and the target's sharing. */
+  private async forward(thread: AnyThreadChannel, from: Agent, to: Agent, said: string) {
+    const note = (content: string) => thread.send({ content: `-# ${content}`, allowedMentions: NO_MENTIONS }).catch(() => {});
+    const count = (this.handoffs.get(thread.id) ?? 0) + 1;
+    if (count > MAX_HANDOFFS)
+      return note(`Not passing this to **${to.name}**: the agents have handed off ${MAX_HANDOFFS} times in a row. Ping it yourself to go on.`);
+    this.handoffs.set(thread.id, count);
+    const owner = await thread.guild.members.fetch(from.ownerId).catch(() => null);
+    if (!this.access.canPing(from.ownerId, owner, to))
+      return note(`**${from.name}** mentioned **${to.name}**, but it isn't shared with <@${from.ownerId}>.`);
+    if (!this.host(to.deviceId)?.online) return note(`**${from.name}** mentioned **${to.name}**, but its machine is offline.`);
+    const ping: WaitingForProject = {
+      text: `${from.name} (another agent in this thread) wrote this and mentioned you:\n${said.length > 6_000 ? `${said.slice(0, 6_000)}…` : said}`,
+      userId: from.ownerId,
+      messageId: thread.lastMessageId ?? "0",
+    };
+    await note(`Passed to **${to.name}**.`);
+    await this.begin(thread, to, ping, note, () => note(`**${to.name}** will see it when it's done.`));
   }
 
   /** For /directory: a dropdown that moves an agent to another directory in this thread, or why it can't. */
@@ -425,14 +497,19 @@ export class Router {
     if (!host || !session.project) return;
     const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], started: Date.now(), steps: 0 };
     this.active.set(key, turn);
-    const prompt = await this.withContext(thread, agent, session, ping);
+    const asked = await this.withContext(thread, agent, session, ping);
+    // A new session learns once where its replies go, so it writes for Discord from the start.
+    const prompt = session.sessionId ? asked : `${this.briefing(agent)}\n\n${asked}`;
     const save = (status: SessionStatus, sessionId = session.sessionId) => {
       this.store.saveSession({ ...session, sessionId, status, seenMessageId: ping.messageId });
       return this.setTag(thread, status);
     };
     if (thread.name === UNTITLED) await thread.setName(clip(ping.text.split("\n")[0] || UNTITLED, 90)).catch(() => {});
     await save("working");
-    const reply = new LiveReply(await this.voices.sink(thread, agent));
+    const mentions = await this.mentionables(thread, agent, ping.userId);
+    const reply = new LiveReply(await this.voices.sink(thread, agent), 1500, (text) =>
+      toDiscord(text, { project: session.project, mentions }),
+    );
     const started = Date.now();
     let steps = 0;
     reply.status("Working…");
@@ -490,6 +567,9 @@ export class Router {
     this.active.delete(key);
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
     await save(status, result.sessionId ?? session.sessionId);
+    // An agent that mentions another agent hands it the reply, as if its owner had pinged it.
+    if (result.status === "completed")
+      for (const other of this.mentionedAgents(reply.text, agent)) await this.forward(thread, agent, other, reply.text);
     // Pings that came in while the agent worked go to it together, in order.
     const last = turn.queue.at(-1);
     if (last) void this.run(thread, agent, { ...last, text: turn.queue.map((queued) => queued.text).join("\n\n") });

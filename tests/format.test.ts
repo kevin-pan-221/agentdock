@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { shortPath, toDiscord } from "../src/discord/format.js";
+
+const project = "webapp";
+
+test("tables become lists Discord can show", () => {
+  const table = [
+    "**Suggested Remediation Priority**",
+    "| Priority | Task | Target Component |",
+    "| :--- | :--- | :--- |",
+    "| **P0 - Critical** | Revoke & rotate exposed API keys | [`server/config.js`](file:///Users/me/Desktop/Projects/webapp/repo/render.yaml) |",
+    "| P2 - Medium | Update dependencies (`npm audit fix`) | `client/package.json` |",
+    "Done.",
+  ].join("\n");
+  assert.equal(
+    toDiscord(table, { project }),
+    [
+      "**Suggested Remediation Priority**",
+      "- **P0 - Critical** · Revoke & rotate exposed API keys · `webapp/repo/render.yaml`",
+      "- **P2 - Medium** · Update dependencies (`npm audit fix`) · `client/package.json`",
+      "Done.",
+    ].join("\n"),
+  );
+  assert.equal(toDiscord("| Key | Value |\n|---|---|\n| port | 8080 |"), "- **port**: 8080");
+});
+
+test("local file links and paths start at the project", () => {
+  assert.equal(
+    toDiscord("Keys are in [`server/config.js`](file:///Users/me/Desktop/Projects/webapp/repo/server/config.js#L26-L27):", { project }),
+    "Keys are in `webapp/repo/server/config.js:26-27`:",
+  );
+  assert.equal(
+    toDiscord("Edited /Users/me/Desktop/Projects/webapp/repo/server/index.js and ran tests.", { project }),
+    "Edited webapp/repo/server/index.js and ran tests.",
+  );
+  assert.equal(shortPath("file:///home/amy/code/other/x.ts#L3", project), "~/code/other/x.ts:3");
+  assert.equal(shortPath("/Users/me/Desktop/Projects/webapp", project), "webapp");
+});
+
+test("@names become mentions, longest name first, and code is left alone", () => {
+  const mentions = [
+    { name: "bubby", mention: "<@&2>" },
+    { name: "bub", mention: "<@&1>" },
+    { name: "kevin.pan", mention: "<@9>" },
+  ];
+  assert.equal(toDiscord("@bubby please check, cc @kevin.pan.", { mentions }), "<@&2> please check, cc <@9>.");
+  assert.equal(toDiscord("Hey @Bub!", { mentions }), "Hey <@&1>!");
+  assert.equal(toDiscord("email me@bub.com", { mentions }), "email me@bub.com");
+  assert.equal(toDiscord("```\n| a | b |\n|---|---|\n@bub\n```", { mentions }), "```\n| a | b |\n|---|---|\n@bub\n```");
+});

@@ -15,6 +15,8 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
   const store = new Store(":memory:");
   store.saveAgent(amysCodex);
   const turns: (HostTurn & { provider: Provider })[] = [];
+  /** What the agent says on its next turns; "on it" once these run out. */
+  const says: string[] = [];
   const finishers: ((result: TurnResult) => void)[] = [];
   const host: AgentHost = {
     online: options.online ?? true,
@@ -28,7 +30,7 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
     usage: async () => ({ windows: [{ label: "5-hour", usedPercent: 42 }] }),
     runTurn: (provider, turn) => {
       turns.push({ ...turn, provider });
-      turn.handlers.onText("on it");
+      turn.handlers.onText(says.shift() ?? "on it");
       return new Promise((resolve) => finishers.push(resolve));
     },
   };
@@ -48,7 +50,8 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
     parent: null,
     parentId: "tasks",
     isThread: () => true,
-    guild: { members: { fetch: async (id: string) => ({ displayName: id === "amy" ? "Amy" : "Bob" }) } },
+    guild: { members: { fetch: async (id: string) => ({ displayName: id === "amy" ? "Amy" : "Bob", user: { username: id }, roles: ["role"] }) } },
+    lastMessageId: "500",
     messages: { fetch: async () => history },
     send: async (message: { content: string }) => (sent.push(message), { id: "picker" }),
     setName: async (name: string) => void (thread.name = name),
@@ -80,7 +83,7 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
     await router.handle(message, [store.agent(amysCodex.id)!], text, tasks);
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, opened, general };
+  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, opened, general, says };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -92,6 +95,7 @@ test("a ping runs the agent in its only project, with the thread so far as conte
   assert.equal(h.turns[0]?.provider, "codex");
   assert.match(h.turns[0]!.prompt, /Kevin: the login page 500s\nkevin\.pan's Claude: Fixed it, see auth\.ts/);
   assert.match(h.turns[0]!.prompt, /Amy \(on Discord\): can you double-check that fix\?$/);
+  assert.match(h.turns[0]!.prompt, /^\[AgentDock: you are "amy's Codex", and your replies are posted in a Discord thread\./, "new sessions get the briefing");
   assert.equal(h.thread.name, "can you double-check that fix?");
   assert.equal(h.store.session("thread1", amysCodex.id)?.status, "working");
 
@@ -105,7 +109,7 @@ test("a ping runs the agent in its only project, with the thread so far as conte
   assert.match(h.turns[1]!.prompt, /and add a test\n\nand update the docs$/);
   assert.equal(h.turns[1]?.sessionId, "s1");
   assert.match(h.voiced.join("\n"), /on it/);
-  assert.match(h.voiced.join("\n"), /-# in api · \d+s · ping @amy's Codex to continue/);
+  assert.match(h.voiced.join("\n"), /-# in api · \d+s · ping <@&r1> to continue/);
 });
 
 test("someone else can't ping an agent until its owner shares it", async () => {
@@ -379,5 +383,35 @@ test("a new thread carries on in the agent's last directory and says so", async 
   assert.equal(h.turns[0]?.sessionId, null, "a new thread still gets a fresh session");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   await h.settle();
-  assert.match(h.voiced.join("\n"), /In `web`, where amy's Codex worked last\. Say "@amy's Codex work in …" to switch\./);
+  assert.match(h.voiced.join("\n"), /In `web`, where amy's Codex worked last\. Say "<@&r1> work in …" to switch\./);
+});
+
+test("an agent that mentions another hands it the reply, up to the hand-off limit", async () => {
+  const h = harness(["api"]);
+  const bubby: Agent = { ...amysCodex, id: "d1:claude", provider: "claude", name: "bubby", roleId: "r2" };
+  h.store.saveAgent(bubby);
+  h.says.push(
+    "Found hardcoded keys in server/config.js. @bubby can you rotate them?",
+    "@amy's Codex your turn",
+    "@bubby your turn",
+    "@amy's Codex your turn",
+  );
+  await h.ping("amy", "audit the repo");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  await h.settle();
+  assert.equal(h.turns.length, 2);
+  assert.equal(h.turns[1]?.provider, "claude");
+  assert.match(h.turns[1]!.prompt, /amy's Codex \(another agent in this thread\) wrote this and mentioned you:\nFound hardcoded keys/);
+  assert.match(h.voiced.join("\n"), /<@&r2> can you rotate them/, "the mention renders as a real one");
+
+  // Two agents mentioning each other stop after the limit.
+  for (let index = 1; index <= 4; index++) {
+    h.finishers[index]?.({ status: "completed", sessionId: "s" });
+    await h.settle();
+    await h.settle();
+  }
+  assert.equal(h.turns.length, 4, "three hand-offs in a row, then it waits for a person");
+  assert.match(h.sent.at(-1)?.content ?? "", /handed off 3 times in a row/);
 });
