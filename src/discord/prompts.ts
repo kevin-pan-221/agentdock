@@ -1,28 +1,11 @@
 import { randomUUID } from "node:crypto";
-import {
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  MessageFlags,
-  ModalBuilder,
-  StringSelectMenuBuilder,
-  TextInputBuilder,
-  TextInputStyle,
-  type ButtonInteraction,
-  type Interaction,
-  type Message,
-  type MessageActionRowComponentBuilder,
-  type ModalSubmitInteraction,
-  type StringSelectMenuInteraction,
-} from "discord.js";
+import { EmbedBuilder, MessageFlags, type Interaction, type Message } from "discord.js";
 import type { Answers, ApprovalDecision, ApprovalRequest, Question } from "../agents/types.js";
 
+/** Where prompts are posted: a task thread. */
 export interface PromptChannel {
-  send(options: {
-    content: string;
-    components: ActionRowBuilder<MessageActionRowComponentBuilder>[];
-    allowedMentions: { parse: []; users?: string[] };
-  }): Promise<Message>;
+  id: string;
+  send(options: { content: string; embeds: EmbedBuilder[]; allowedMentions: { parse: []; users?: string[] } }): Promise<Message>;
 }
 
 /** Who a prompt is for, and which agent is asking. */
@@ -33,204 +16,170 @@ export interface PromptAudience {
 }
 
 interface Pending {
-  kind: "approval" | "question";
+  threadId: string;
   audience: PromptAudience;
   message: Message;
-  question?: Question;
+  embed: EmbedBuilder;
+  /** Turns a reply into an answer, or says what to reply instead. */
+  read(text: string): { value: string[]; shown: string } | { retry: string };
   resolve(value: string[]): void;
 }
 
-const NO_MENTIONS = { parse: [] } as { parse: [] };
+const COLORS = { waiting: 0xf0b232, done: 0x23a55a, cancelled: 0x80848e };
 const CODE_FENCE = /```/g;
 
-function fenced(text: string, max = 1400): string {
+function fenced(text: string, max = 1000): string {
   const clipped = text.length > max ? `${text.slice(0, max)}\n…` : text;
   return `\`\`\`\n${clipped.replace(CODE_FENCE, "ʼʼʼ")}\n\`\`\``;
 }
 
+/** Reads a chat reply to an approval: yes, no, or always. */
+export function readApproval(text: string): ApprovalDecision | undefined {
+  const reply = text.trim().toLowerCase().replace(/[.!]+$/, "");
+  if (/^(always|yes,? always|allow always|always allow|yes for (this|the) task|for (this|the) task)\b/.test(reply)) return "allow_for_task";
+  if (/^(y|yes|yeah|yep|yup|ok|okay|sure|approve[d]?|allow|go|go ahead|do it|lgtm)\b/.test(reply) || /^(👍|✅)/u.test(reply)) return "allow";
+  if (/^(n|no|nope|nah|deny|denied|don'?t|stop|cancel|reject)\b/.test(reply) || /^(👎|❌)/u.test(reply)) return "deny";
+  return undefined;
+}
+
+/** Reads a chat reply to a question: option numbers, an option's name, or free text. */
+export function readAnswer(question: Question, text: string): string[] {
+  const reply = text.trim();
+  const parts = reply.split(/(?:\s*,\s*|\s+and\s+|\s+)/i).filter(Boolean);
+  if (parts.length && parts.every((part) => /^\d+$/.test(part))) {
+    const picked = parts.map((part) => question.options[Number(part) - 1]?.label);
+    if (picked.every((label) => label !== undefined) && (question.multiSelect || picked.length === 1)) return picked as string[];
+  }
+  const named = question.options.find((option) => option.label.toLowerCase() === reply.toLowerCase());
+  return [named?.label ?? reply];
+}
+
 /**
- * Approval buttons and agent questions, posted into the thread by AgentDock itself. Only the
- * people in the prompt's audience can answer it: an agent's actions are approved by the person
- * whose machine it runs on.
+ * Approvals and agent questions, posted as cards that people answer by replying in the thread.
+ * Only the card's audience can answer it; a reply that pings an agent is never taken as an answer.
  */
 export class Prompts {
   private readonly pending = new Map<string, Pending>();
 
-  async approval(
-    channel: PromptChannel,
-    audience: PromptAudience,
-    request: ApprovalRequest,
-    signal: AbortSignal,
-  ): Promise<ApprovalDecision> {
-    const id = randomUUID();
-    const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-      new ButtonBuilder().setCustomId(`approval:${id}:allow`).setLabel("Approve").setStyle(ButtonStyle.Success),
-      new ButtonBuilder()
-        .setCustomId(`approval:${id}:allow_for_task`)
-        .setLabel("Approve for this task")
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId(`approval:${id}:deny`).setLabel("Deny").setStyle(ButtonStyle.Danger),
-    );
-    const content = [
-      `${audience.userIds.map((id) => `<@${id}>`).join(" ")} **${audience.agentName}** needs approval: **${request.title}**`,
-      fenced(request.detail),
-      ...(request.reason ? [`-# ${request.reason.replace(/\n/g, " ")}`] : []),
-    ].join("\n");
-    const message = await channel.send({ content, components: [row], allowedMentions: { parse: [], users: audience.userIds } });
-    const [decision] = await this.wait(id, { kind: "approval", audience, message }, signal);
+  async approval(channel: PromptChannel, audience: PromptAudience, request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> {
+    const embed = new EmbedBuilder()
+      .setColor(COLORS.waiting)
+      .setTitle("Approval needed")
+      .setDescription(
+        [
+          `**${audience.agentName}** wants to: **${request.title}**`,
+          fenced(request.detail),
+          ...(request.reason ? [`-# ${request.reason.replace(/\n/g, " ")}`] : []),
+        ].join("\n"),
+      )
+      .setFooter({ text: "Reply yes, no, or always (stop asking for this kind of action in this task)." });
+    const [decision] = await this.post(channel, audience, embed, signal, (text) => {
+      const decision = readApproval(text);
+      if (!decision) return { retry: "Reply **yes**, **no**, or **always**." };
+      const shown = decision === "deny" ? "Denied" : decision === "allow_for_task" ? "Approved for the rest of this task" : "Approved";
+      return { value: [decision], shown };
+    });
     return (decision as ApprovalDecision | undefined) ?? "deny";
   }
 
   /** Asks each question in turn and collects the answers by question ID. */
-  async questions(
-    channel: PromptChannel,
-    audience: PromptAudience,
-    questions: Question[],
-    signal: AbortSignal,
-  ): Promise<Answers> {
+  async questions(channel: PromptChannel, audience: PromptAudience, questions: Question[], signal: AbortSignal): Promise<Answers> {
     const answers: Answers = {};
     for (const question of questions) {
       if (signal.aborted) break;
-      const id = randomUUID();
-      const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [];
-      if (question.multiSelect && question.options.length) {
-        rows.push(
-          new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-            new StringSelectMenuBuilder()
-              .setCustomId(`choose:${id}`)
-              .setPlaceholder("Choose any that apply")
-              .setMinValues(1)
-              .setMaxValues(question.options.length)
-              .addOptions(
-                question.options.slice(0, 25).map((option) => ({
-                  label: option.label.slice(0, 100),
-                  value: option.label.slice(0, 100),
-                  ...(option.description ? { description: option.description.slice(0, 100) } : {}),
-                })),
-              ),
-          ),
-        );
-      } else {
-        // Up to four options per row; Discord allows five buttons in a row.
-        for (let start = 0; start < Math.min(question.options.length, 16); start += 4) {
-          rows.push(
-            new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-              question.options.slice(start, start + 4).map((option, offset) =>
-                new ButtonBuilder()
-                  .setCustomId(`answer:${id}:${start + offset}`)
-                  .setLabel(option.label.slice(0, 80))
-                  .setStyle(ButtonStyle.Primary),
-              ),
-            ),
-          );
-        }
-      }
-      rows.push(
-        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-          new ButtonBuilder()
-            .setCustomId(`other:${id}`)
-            .setLabel(question.options.length ? "Other…" : "Answer…")
-            .setStyle(ButtonStyle.Secondary),
-        ),
+      const options = question.options.map(
+        (option, index) => `${index + 1}. **${option.label}**${option.description ? ` — ${option.description}` : ""}`,
       );
-      const descriptions = question.options
-        .filter((option) => option.description)
-        .map((option) => `- **${option.label}**: ${option.description}`);
-      const content = [
-        `**${audience.agentName}** asks — **${question.header || "Question"}:** ${question.question}`,
-        ...descriptions,
-      ].join("\n");
-      const message = await channel.send({ content, components: rows.slice(0, 5), allowedMentions: NO_MENTIONS });
-      answers[question.id] = await this.wait(id, { kind: "question", audience, message, question }, signal);
+      const hint = !options.length
+        ? "Reply with your answer."
+        : question.multiSelect
+          ? "Reply with the numbers that apply, like 1, 3, or with your own answer."
+          : "Reply with a number, or with your own answer.";
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.waiting)
+        .setTitle("Your input is needed")
+        .setAuthor({ name: `${audience.agentName}${question.header ? ` · ${question.header}` : ""}`.slice(0, 256) })
+        .setDescription([`**${question.question}**`, ...(options.length ? ["", ...options] : [])].join("\n").slice(0, 4000))
+        .setFooter({ text: hint });
+      answers[question.id] = await this.post(channel, audience, embed, signal, (text) => {
+        const value = readAnswer(question, text);
+        return { value, shown: value.join(", ") };
+      });
     }
     return answers;
   }
 
-  /** Handles a button, menu, or form belonging to a prompt; false when it is not one of ours. */
-  async handle(interaction: Interaction): Promise<boolean> {
-    if (!interaction.isButton() && !interaction.isStringSelectMenu() && !interaction.isModalSubmit()) return false;
-    const [kind, id, value] = interaction.customId.split(":");
-    if (!id || !["approval", "answer", "other", "choose", "otherText"].includes(kind ?? "")) return false;
-    const pending = this.pending.get(id);
-    if (!pending) {
-      await interaction.reply({ content: "This prompt is no longer waiting for an answer.", flags: MessageFlags.Ephemeral });
+  /**
+   * A message in a thread where a card is waiting for its author. Returns true when it answered
+   * one (or was told how to), so it isn't handled as anything else.
+   */
+  async answer(message: Message): Promise<boolean> {
+    const waiting = [...this.pending.entries()].filter(
+      ([, pending]) => pending.threadId === message.channelId && pending.audience.userIds.includes(message.author.id),
+    );
+    if (!waiting.length) return false;
+    // A Discord reply picks its card; otherwise the newest card gets it.
+    const replyTo = message.reference?.messageId;
+    const [id, pending] = waiting.find(([, candidate]) => candidate.message.id === replyTo) ?? waiting.at(-1)!;
+    const read = pending.read(message.content);
+    if ("retry" in read) {
+      await message.reply({ content: read.retry, allowedMentions: { parse: [] } }).catch(() => {});
       return true;
     }
-    if (!pending.audience.userIds.includes(interaction.user.id)) {
-      const who = pending.audience.userIds.map((userId) => `<@${userId}>`).join(" or ");
-      await interaction.reply({
-        content: `Only ${who} can answer this for **${pending.audience.agentName}**.`,
-        allowedMentions: NO_MENTIONS,
-        flags: MessageFlags.Ephemeral,
-      });
-      return true;
-    }
-    if (kind === "approval" && interaction.isButton()) {
-      const label = value === "deny" ? "Denied" : value === "allow_for_task" ? "Approved for this task" : "Approved";
-      await this.settle(id, [value ?? "deny"], `${label} by <@${interaction.user.id}>`, interaction);
-    } else if (kind === "answer" && interaction.isButton()) {
-      const option = pending.question?.options[Number(value)];
-      if (option) await this.settle(id, [option.label], `Answered **${option.label}** (<@${interaction.user.id}>)`, interaction);
-    } else if (kind === "choose" && interaction.isStringSelectMenu()) {
-      await this.settle(id, interaction.values, `Answered **${interaction.values.join(", ")}** (<@${interaction.user.id}>)`, interaction);
-    } else if (kind === "other" && interaction.isButton()) {
-      await interaction.showModal(
-        new ModalBuilder()
-          .setCustomId(`otherText:${id}`)
-          .setTitle((pending.question?.header || "Your answer").slice(0, 45))
-          .addComponents(
-            new ActionRowBuilder<TextInputBuilder>().addComponents(
-              new TextInputBuilder()
-                .setCustomId("text")
-                .setLabel("Answer")
-                .setStyle(TextInputStyle.Paragraph)
-                .setMaxLength(2000)
-                .setRequired(true),
-            ),
-          ),
-      );
-    } else if (kind === "otherText" && interaction.isModalSubmit()) {
-      const text = interaction.fields.getTextInputValue("text");
-      await this.settle(id, [text], `Answered by <@${interaction.user.id}>: ${text.slice(0, 200)}`, interaction);
-    }
+    this.pending.delete(id);
+    pending.resolve(read.value);
+    await message.react("✅").catch(() => {});
+    const who = message.member?.displayName ?? message.author.username;
+    pending.embed.setColor(COLORS.done).setFooter({ text: `${read.shown.slice(0, 200)} — ${who}` });
+    await pending.message.edit({ embeds: [pending.embed] }).catch(() => {});
     return true;
   }
 
-  private wait(id: string, entry: Omit<Pending, "resolve">, signal: AbortSignal): Promise<string[]> {
-    return new Promise((resolve) => {
-      const cancel = () => {
-        if (!this.pending.delete(id)) return;
-        void entry.message.edit({ content: `${entry.message.content}\n-# Cancelled: the task stopped.`, components: [] }).catch(() => {});
-        resolve([]);
-      };
-      this.pending.set(id, {
-        ...entry,
-        resolve: (value) => {
-          signal.removeEventListener("abort", cancel);
-          resolve(value);
-        },
-      });
-      if (signal.aborted) cancel();
-      else signal.addEventListener("abort", cancel, { once: true });
-    });
+  /** Buttons left on cards from before prompts moved to chat replies. */
+  async handle(interaction: Interaction): Promise<boolean> {
+    if (!interaction.isButton() && !interaction.isStringSelectMenu() && !interaction.isModalSubmit()) return false;
+    const [kind] = interaction.customId.split(":");
+    if (!["approval", "answer", "other", "choose", "otherText"].includes(kind ?? "")) return false;
+    await interaction.reply({ content: "This prompt has expired.", flags: MessageFlags.Ephemeral }).catch(() => {});
+    return true;
   }
 
-  private async settle(
-    id: string,
-    value: string[],
-    outcome: string,
-    interaction: ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction,
-  ) {
-    const pending = this.pending.get(id);
-    if (!pending) return;
-    this.pending.delete(id);
-    pending.resolve(value);
-    const content = `${pending.message.content}\n-# ${outcome}`;
-    if (interaction.isModalSubmit()) {
-      await interaction.deferUpdate().catch(() => {});
-      await pending.message.edit({ content, components: [], allowedMentions: NO_MENTIONS }).catch(() => {});
-    } else {
-      await interaction.update({ content, components: [], allowedMentions: NO_MENTIONS });
-    }
+  private post(channel: PromptChannel, audience: PromptAudience, embed: EmbedBuilder, signal: AbortSignal, read: Pending["read"]): Promise<string[]> {
+    const id = randomUUID();
+    return new Promise((resolve) => {
+      let sent: Message | undefined;
+      const onAbort = () => {
+        this.pending.delete(id);
+        embed.setColor(COLORS.cancelled).setFooter({ text: "Cancelled: the task stopped." });
+        void sent?.edit({ embeds: [embed] }).catch(() => {});
+        resolve([]);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      channel
+        .send({
+          content: audience.userIds.map((userId) => `<@${userId}>`).join(" "),
+          embeds: [embed],
+          allowedMentions: { parse: [], users: audience.userIds },
+        })
+        .then((message) => {
+          sent = message;
+          if (signal.aborted) return onAbort();
+          this.pending.set(id, {
+            threadId: channel.id,
+            audience,
+            message,
+            embed,
+            read,
+            resolve: (value) => {
+              signal.removeEventListener("abort", onAbort);
+              resolve(value);
+            },
+          });
+        })
+        .catch(() => {
+          signal.removeEventListener("abort", onAbort);
+          resolve([]);
+        });
+    });
   }
 }
