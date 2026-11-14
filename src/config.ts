@@ -1,26 +1,37 @@
-import { z } from "zod";
-
-const snowflake = z.string().regex(/^\d{17,20}$/, "must be a Discord ID (Developer Mode > Copy ID)");
-
-const Env = z.object({
-  DISCORD_TOKEN: z.string().min(50, "is missing; paste your bot token into .env"),
+export interface Config {
+  DISCORD_TOKEN: string;
   /** Defaults to whoever owns the bot application in the Discord developer portal. */
-  OWNER_DISCORD_ID: snowflake.optional(),
+  OWNER_DISCORD_ID?: string;
   /** Defaults to the only server the bot is in. */
-  GUILD_ID: snowflake.optional(),
+  GUILD_ID?: string;
   /** Where the bot keeps its SQLite state. Relative to the project folder. */
-  DATA_DIR: z.string().default(".data"),
+  DATA_DIR: string;
   /** How people run the AgentDock command line, shown in /setup. Defaults to this copy, which only works here. */
-  AGENTDOCK_COMMAND: z.string().min(1).optional(),
-});
+  AGENTDOCK_COMMAND?: string;
+}
 
-export type Config = z.infer<typeof Env>;
+const SNOWFLAKE = /^\d{17,20}$/;
 
+/** Reads the central bot's settings from the environment (.env). */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // `KEY=` with nothing after it means "not set", as it does in .env.example.
-  const set = Object.fromEntries(Object.entries(env).filter(([, value]) => value !== ""));
-  const parsed = Env.safeParse(set);
-  if (parsed.success) return parsed.data;
-  const problems = parsed.error.issues.map((issue) => `  ${issue.path.join(".")} ${issue.message}`);
-  throw new Error(`Fix these settings in .env:\n${problems.join("\n")}`);
+  const value = (key: string) => env[key] || undefined;
+  const problems: string[] = [];
+  const token = value("DISCORD_TOKEN");
+  if (!token || token.length < 50) problems.push("  DISCORD_TOKEN is missing; paste your bot token into .env");
+  for (const key of ["OWNER_DISCORD_ID", "GUILD_ID"]) {
+    const id = value(key);
+    if (id && !SNOWFLAKE.test(id)) problems.push(`  ${key} must be a Discord ID (Developer Mode > Copy ID)`);
+  }
+  if (problems.length || !token) throw new Error(`Fix these settings in .env:\n${problems.join("\n")}`);
+  const owner = value("OWNER_DISCORD_ID");
+  const guild = value("GUILD_ID");
+  const command = value("AGENTDOCK_COMMAND");
+  return {
+    DISCORD_TOKEN: token,
+    DATA_DIR: value("DATA_DIR") ?? ".data",
+    ...(owner ? { OWNER_DISCORD_ID: owner } : {}),
+    ...(guild ? { GUILD_ID: guild } : {}),
+    ...(command ? { AGENTDOCK_COMMAND: command } : {}),
+  };
 }
