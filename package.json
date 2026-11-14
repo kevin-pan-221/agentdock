@@ -27,7 +27,7 @@
     "typescript": "5.9.3",
     "typescript-eslint": "8.46.4"
   },
-  "description": "A Discord bot that runs your own Codex and Claude Code agents on your machine.",
+  "description": "Your own Discord bot for the Claude Code, Codex and Antigravity on your machine.",
   "bin": {
     "agentdock": "bin/agentdock.mjs"
   },

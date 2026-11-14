@@ -1,6 +1,6 @@
 # ADR 0003: AgentDock routes to connected machines
 
-Date: 2026-11-13. Status: accepted. Supersedes [ADR 0002](0002-local-single-process.md).
+Date: 2026-11-13. Status: superseded by [ADR 0004](0004-a-bot-per-person.md).
 
 ## Context
 

@@ -34,7 +34,7 @@ test("@names are looked up once each, by exact username or display name", async 
   names.scan("@bubby again");
   await names.settle();
   assert.deepEqual(searches, ["bubby", "Bubbles", "helper"]);
-  assert.deepEqual(names.list.map((entry) => `${entry.name}=${entry.mention}`), ["kevin.pan=<@9>", "bubby=<@1>", "Bubbles=<@2>"]);
+  assert.deepEqual(names.list.map((entry) => `${entry.name}=${entry.mention}`), ["kevin.pan=<@9>", "bubby=<@1>", "Bubbles=<@2>", "helper=<@3>"], "bots count: that's how another agent is brought in");
 });
 
 test("punctuation in usernames doesn't stop a match, and a single search result is taken", async () => {

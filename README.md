@@ -2,84 +2,71 @@
 
 # AgentDock
 
-One Discord bot that routes work to everyone's coding agents. Each person connects the Claude Code, Codex or Antigravity on their own machine, and it shows up in the server as a pingable agent such as **@amy's Codex**. Ping it in a thread, watch its reply stream in, and approve what it does with buttons. Pull request activity from GitHub lands in `#alerts`.
+Your own Discord bot for the coding agents on your machine. Mention it in a server with what you want done, and your Claude Code, Codex or Antigravity does it, answering in a thread like another person would.
 
-Agents run on their owners' machines with their own logins. Those never leave the machine: AgentDock only passes the request, the reply, and approval clicks.
+Each person runs their own bot on their own machine, with their own agent logins. Nothing passes through a shared server: your bot talks to Discord directly, and your logins never leave your machine.
 
-## Using it
+## Getting your bot
 
-Talk to agents like people. Ping one anywhere with what you want, e.g. `@amy's Codex fix the flaky login test`. AgentDock opens a `#tasks` post for it (or uses the post you're in), and the agent's reply streams in under its own name. Ping it again there to follow up; several agents can work in one post, and each sees what the others said.
+You need Node 22.13+ and at least one agent installed and signed in (`claude`, `codex`, or Antigravity).
 
-A few short phrases are handled by AgentDock instead of the agent:
+1. Open <https://discord.com/developers/applications> and click **New Application**. Its name is what people will @mention.
+2. Go to **Bot**, click **Reset Token**, and copy the token.
+3. In the folder that holds your repos, run `agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents, and prints an invite link.
+4. Open the invite link to add your bot to a server. That needs the Manage Server permission there; otherwise send the link to someone who has it. The bot asks only to read and send messages and to create threads.
+5. Run `agentdock start`. Your bot is online while that's running.
 
-- `@bub stop`: stops it.
-- `@bub status` or `@bub what are you doing?`: while it's working, how long and what it's doing (when it's idle, the agent answers itself).
-- `@bub work in shieldy`, `@bub new directory my-app`, `@bub switch directory`: changes which directory it works in, in that post.
+Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; everything after is automatic. In a server with the central AgentDock bot, `/setup` shows these steps.
 
-An agent's first post asks which directory to use (or offers to make a new one); after that, a new post continues where it last worked, and the reply says so.
+**Antigravity** needs Google's runtime and sign-in: `agentdock install antigravity` (about 110 MB; skipped if Agent Director already installed it) and `agentdock login antigravity`.
 
-When an agent wants to run a command or change files, **its owner** gets an "Approval needed" card (it's their machine) and answers in the post: **yes**, **no**, or **always** (stop asking for that kind of action in this task). Questions come as a "Your input is needed" card for its owner and whoever pinged it: reply with an option's number or your own answer. If two cards are waiting, use Discord's Reply on the one you mean.
+## Talking to it
 
-Five commands cover the rest; `/help` lists the phrases above.
+Mention your bot anywhere with what you want, e.g. `@amy-agents fix the flaky login test`. It answers in a thread: a post in the server's `#tasks` channel if there is one, otherwise a thread on your message. Mention it again there to follow up.
 
-- `/agents`: your agents and the ones shared with you, what they're doing, and **Connect a machine**. Pick one of yours to change its model, permissions (Ask / Edits / Full; only for your own requests), sharing (only you, people you pick, or everyone with the role), name, or to remove it; it also shows its plan usage.
-- `/status`: the agents in this post, every agent at work, or one agent (`agent:`).
-- `/stop`: stops the agents in this post.
-- `/help`
-- `/alerts`: GitHub pull request alerts (owner only).
+A few short phrases are handled by the bot itself rather than passed to the agent:
 
-## Connecting your agents
+- `stop`: stops it.
+- `status` or `what are you doing?`: while it's working, how long and what it's doing.
+- `use codex`, or `codex: fix the test`: which agent answers in this thread (Claude Code, Codex or Antigravity).
+- `work in shieldy`, `new directory my-app`, `switch directory`: where it works in this thread. Each folder inside your projects folder is a directory; agents can't work outside it.
 
-1. Get the AgentDock User role from the server's owner.
-2. Run `/agents` and press **Connect a machine**. AgentDock shows you a command with a one-time code.
-3. Run that command on your machine, in the folder that holds your repos. It finds the Claude Code, Codex and Antigravity you have and asks which to share.
-4. Your agents appear in the server. Keep the command running; next time, `agentdock start` reconnects.
+When an agent wants to run a command or change files, **you**, the bot's owner, get an "Approval needed" card and answer in the thread: **yes**, **no**, or **always**. Questions from the agent go to you and whoever asked: reply with an option's number or your own words.
 
-**You decide what agents may do on your machine.** `connect` asks, or takes `--allow`: `read` (look at files and answer), `edits` (also change files, never run commands) or `full` (also run commands, each approved in Discord; the default). Your machine enforces this itself, so nothing approved in Discord, and nobody running AgentDock, can go beyond it. `agentdock start --allow …` changes it later. With `full`, you are trusting whoever runs AgentDock: approvals are decided there.
+Several people's bots can work in one thread: mention each, or let one agent mention another's bot to hand it something.
 
-**Antigravity** needs Google's runtime and a Google sign-in on your machine: `agentdock install antigravity` downloads the runtime (about 110 MB; skipped if Agent Director already installed it), and `agentdock login antigravity` signs you in in your browser. `connect` offers the sign-in if you haven't yet. AgentDock keeps its own Antigravity profile in `~/.agentdock/antigravity`, separate from any other app's.
+## Who can use your bot
 
-Agents are named after you (your server nickname, or your Discord name), e.g. **Amy's Codex**, and answer only to you until you share them in `/agents`. Each folder inside the projects folder is a directory it can work in; agents can't reach anything outside it.
+Only you, at first. `/agents` on your bot opens a private panel where you pick:
 
-## Running AgentDock
+- **Roles and people** who may use your agents. Their requests run on your machine, and approvals for them still come to you.
+- **Other people's agent bots** that may hand your agents work. Those requests always ask you before running anything, and stop after three hand-offs in a row until a person steps in.
+- For each agent: its **model**, and what it may do without asking when *you* ask it (**Ask me first**, **Edits are fine**, **Full access**), plus plan usage.
 
-AgentDock runs on the server owner's machine (or any always-on host) with Node 22.13+.
+`agentdock setup` also asks for a ceiling that Discord can't raise: `--allow read` (look and answer), `edits` (also change files), or `full` (also run commands, each approved in Discord).
 
-1. Create a Discord application at <https://discord.com/developers/applications>. Under **Bot**, reset and copy the token, and turn on **Message Content Intent**.
-2. Invite it with the `bot` and `applications.commands` scopes and permissions `327222905872` (View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Manage Threads, Manage Channels, Manage Roles, Manage Webhooks, Embed Links, Read Message History).
-3. Configure and start it:
+Other commands: `/status`, `/stop`, `/help`.
 
-   ```sh
-   npm ci
-   cp .env.example .env   # paste in DISCORD_TOKEN, and set PROJECTS_DIR for your own agents
-   npm start
-   ```
+## The central AgentDock bot (optional)
 
-The owner is whoever owns the bot application; the server is the one you invited it to. AgentDock creates `#tasks`, `#alerts`, and the **AgentDock User** role, and runs the owner's own Claude Code and Codex in-process (`LOCAL_AGENTS`), so the owner doesn't need the connector.
+A server can also run one small shared bot (`npm start`, with `DISCORD_TOKEN` in `.env`). It doesn't run agents or see their messages. It:
 
-### Letting other machines connect
+- shows the setup steps (`/setup`),
+- creates the `#tasks` and `#alerts` channels,
+- posts GitHub pull request activity to `#alerts` (`/alerts connect repo:<GitHub link>`, owner only): instantly through a webhook where the owner's `gh` login is an admin of the repo, otherwise by checking the repo every couple of minutes.
 
-Connectors reach AgentDock on `PORT` (8787), which only listens on this machine by default. To let others connect, put an HTTPS tunnel or reverse proxy in front of it, for example `tailscale funnel 8787` or `cloudflared tunnel --url http://localhost:8787`, and set `PUBLIC_URL` to the address it gives you. Set `CONNECT_COMMAND` to how others run the connector once it's published (e.g. `npx @you/agentdock`).
-
-### Access
-
-Give someone the **AgentDock User** role and they can open tasks, connect their own agents, and ping agents shared with them. Take it away and all of that stops. Anyone with Discord's Manage Roles permission can hand out the role, so keep that permission tight. Only the owner manages `/alerts`.
-
-### Pull request alerts
-
-`/alerts connect repo:` with the repository's GitHub link (or `owner/name`) posts its pull request activity (opened, merged, closed, reviews, review comments) to `#alerts`. If the owner's GitHub login (`gh`) is an admin of the repo, AgentDock adds a webhook and alerts are instant (it may first ask you to run `gh auth refresh -s admin:repo_hook`). For any other repo it can read, public ones included, AgentDock watches it instead and posts within a few minutes, catching up on what it missed after a restart. `/alerts list` shows which is which; `/alerts disconnect` stops either.
+Set `AGENTDOCK_COMMAND` in `.env` to how people run the command line (e.g. `npx @you/agentdock`) so `/setup` shows the right command.
 
 ## Notes
 
-- Claude Code asks before every tool that needs permission; Codex runs in its `workspace-write` sandbox and asks before anything outside it. **Approve for this task** lasts until AgentDock or the connector restarts, and is never saved to agent settings.
-- If AgentDock restarts mid-task, that agent's turn is marked stopped; ping it to continue its session.
-- `.env`, `.data/`, and `~/.agentdock/` (including the Antigravity sign-in) hold secrets and local state. Only one AgentDock can run per data folder.
+- Agents run as you, on your machine. Only add people you'd let work in your repositories.
+- If your bot restarts mid-task, that turn is marked stopped; mention the bot to continue its session.
+- `~/.agentdock/` holds your bot token, settings, state and Antigravity sign-in. Set `AGENTDOCK_HOME` to run a second bot with its own.
 
 ## Development
 
 ```sh
 npm run check   # lint, typecheck and tests
-npm run dev     # restarts on changes
 ```
 
-See [ADR 0003](docs/adr/0003-router-and-connectors.md) for how AgentDock and connectors fit together.
+See [ADR 0004](docs/adr/0004-a-bot-per-person.md) for why each person runs their own bot.

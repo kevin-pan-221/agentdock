@@ -3,4 +3,4 @@
 import { register } from "tsx/esm/api";
 
 register();
-await import("../src/connector/cli.ts");
+await import("../src/cli.ts");
