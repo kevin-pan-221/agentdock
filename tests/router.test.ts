@@ -6,7 +6,7 @@ import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
 import type { Voices } from "../src/discord/voices.js";
 import type { AgentHost, HostTurn } from "../src/hosts/types.js";
-import { autoApproves, mentionedPeople, noticeFor, Router } from "../src/router.js";
+import { autoApproves, describeStep, mentionedPeople, noticeFor, Router } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
 const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null, permission: "ask", model: null };
@@ -62,6 +62,7 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
     messages: { fetch: async () => history },
     send: async (message: { content: string }) => (sent.push(message), { id: "picker" }),
     setName: async (name: string) => void (thread.name = name),
+    sendTyping: async () => {},
     members: { add: async () => {} },
   };
   const opened: string[] = [];
@@ -349,7 +350,7 @@ test("'stop' and 'status' are answered by AgentDock while the agent works", asyn
   await h.settle();
   h.turns[0]!.handlers.onActivity("Running `npm test`");
   await h.ping("amy", "what are you doing?");
-  assert.match(h.replies.at(-1) ?? "", /amy's Codex\*\* is working in <#thread1> · \d+s · 1 step · last step: Running `npm test`/);
+  assert.match(h.replies.at(-1) ?? "", /amy's Codex\*\* is working in <#thread1> · \d+s · 1 step · running tests/);
   assert.equal(h.turns.length, 1, "not queued for the agent");
 
   await h.ping("bob", "stop", ["role"]);
@@ -479,4 +480,15 @@ test("raw <@name> mentions written by an agent are resolved too", async () => {
   await h.settle();
   assert.match(h.voiced.join("\n"), /^<@555>\n\nSecurity report/m);
   assert.equal((h.sent.at(-1) as unknown as { content: string }).content, "-# <@555>, **amy's Codex** mentioned you above.");
+});
+
+test("steps are described in plain words, without commands or paths", () => {
+  assert.equal(describeStep("Running `npm test`"), "running tests");
+  assert.equal(describeStep("git status && ls -la"), "working with git");
+  assert.equal(describeStep("sqlite3 /Users/kevinpan/.agentdock/antigravity/conversations/7f.db"), "running a command");
+  assert.equal(describeStep("view_file"), "reading files");
+  assert.equal(describeStep("Read `src/a.ts`"), "reading files");
+  assert.equal(describeStep("Edit `src/a.ts`"), "editing files");
+  assert.equal(describeStep("Grep `TODO`"), "looking through the code");
+  assert.equal(describeStep("Searching the web"), "looking something up online");
 });

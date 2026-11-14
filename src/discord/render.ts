@@ -53,25 +53,26 @@ export interface MessageSink {
 }
 
 /**
- * Streams an agent's reply into Discord: one message is edited as text arrives, and a new one
- * starts whenever the current one is full. Edits are throttled to stay inside rate limits.
+ * Posts an agent's reply the way a person types: each finished paragraph goes out as a new
+ * message once the agent pauses, nothing is edited afterwards, and the footer rides on the last
+ * message. Code blocks are never cut in the middle.
  */
-export class LiveReply {
-  private buffer = "";
-  /** A line shown under the reply while the agent works, replaced rather than appended. */
-  private statusLine: string | undefined;
-  private message: Editable | undefined;
+export class ChatReply {
+  /** Text not posted yet. */
+  private pending = "";
+  /** Everything the agent said, as it said it, for anything that reads the reply afterwards. */
+  private said = "";
   private timer: NodeJS.Timeout | undefined;
   private writing: Promise<void> = Promise.resolve();
 
-  /** Everything the agent said, as it said it, for anything that reads the reply afterwards. */
-  private said = "";
-
   constructor(
     private readonly sink: MessageSink,
-    private readonly intervalMs = 1500,
-    /** Reshapes text for Discord before it's shown; must leave already-shaped text as it is. */
+    /** How long the agent must pause before finished paragraphs are posted. */
+    private readonly idleMs = 2500,
+    /** Reshapes text for Discord just before it's posted. */
     private readonly shape: (text: string) => string = (text) => text,
+    /** Runs before each post, e.g. to look up names the text mentions. */
+    private readonly prepare: (text: string) => Promise<void> = async () => {},
   ) {}
 
   get text(): string {
@@ -79,63 +80,69 @@ export class LiveReply {
   }
 
   append(text: string) {
-    this.buffer += text;
+    this.pending += text;
     this.said += text;
-    this.schedule();
+    // A long stretch without a pause still goes out in pieces rather than all at the end.
+    if (paragraphEnd(this.pending) > 1500) this.post(false);
+    else this.schedule();
   }
 
-  /** Shows (or clears) the one live status line under the reply, e.g. what the agent is doing now. */
-  status(line: string | undefined) {
-    this.statusLine = line?.replace(/\n/g, " ");
-    this.schedule();
-  }
-
-  /** Adds a small grey line that stays, such as the footer. */
+  /** A small grey line of its own, such as where the agent is working. */
   note(line: string) {
-    const lead = this.buffer && !this.buffer.endsWith("\n") ? "\n" : "";
-    this.buffer += `${lead}-# ${line.replace(/\n/g, " ")}\n`;
+    const lead = this.pending && !this.pending.endsWith("\n\n") ? "\n\n" : "";
+    this.pending += `${lead}-# ${line.replace(/\n/g, " ")}\n\n`;
     this.schedule();
   }
 
-  /** Writes everything so far, so a prompt that follows appears after it. */
+  /** Posts everything so far, so a prompt that follows appears after it. */
   flush(): Promise<void> {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = undefined;
-    this.writing = this.writing.then(() => this.write()).catch(() => {});
-    return this.writing;
+    return this.post(true);
   }
 
   async finish(footer?: string): Promise<void> {
-    this.statusLine = undefined;
-    if (footer) this.note(footer);
-    await this.flush();
+    if (footer) this.pending = `${this.pending.trimEnd()}\n-# ${footer}`;
+    await this.post(true);
   }
 
   private schedule() {
-    this.timer ??= setTimeout(() => {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
       this.timer = undefined;
-      void this.flush();
-    }, this.intervalMs);
+      void this.post(false);
+    }, this.idleMs);
   }
 
-  private async write() {
-    const chunks = splitMessage(this.shape(this.buffer));
-    const status = this.statusLine ? `-# ${this.statusLine}` : "";
-    if (!chunks.length) {
-      if (!status) return;
-      chunks.push("");
+  /** Posts whole paragraphs, or everything when `all`. */
+  private post(all: boolean): Promise<void> {
+    if (all && this.timer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
     }
-    // Every chunk but the last is complete: finish it and move on to a fresh message.
-    while (chunks.length > 1) {
-      const full = chunks.shift()!;
-      if (this.message) await this.message.edit(full);
-      else await this.sink.send(full);
-      this.message = undefined;
-      this.buffer = chunks.join("\n");
-    }
-    // The status line rides on the newest message only and never becomes part of the text.
-    const last = status ? (chunks[0] ? `${chunks[0]}\n${status}` : status) : chunks[0]!;
-    if (this.message) await this.message.edit(last);
-    else this.message = await this.sink.send(last);
+    this.writing = this.writing
+      .then(async () => {
+        const cut = all ? this.pending.length : paragraphEnd(this.pending);
+        if (cut <= 0) return;
+        const part = this.pending.slice(0, cut).trim();
+        this.pending = this.pending.slice(cut);
+        if (!part) return;
+        await this.prepare(part);
+        for (const chunk of splitMessage(this.shape(part))) await this.sink.send(chunk);
+      })
+      .catch(() => {});
+    return this.writing;
   }
+}
+
+/** Where the last finished paragraph ends (after a blank line outside code), or 0. */
+export function paragraphEnd(text: string): number {
+  let inCode = false;
+  let end = 0;
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    const next = offset + line.length + 1;
+    if (FENCE.test(line)) inCode = !inCode;
+    else if (!inCode && line.trim() === "" && offset > 0 && next <= text.length) end = next;
+    offset = next;
+  }
+  return end;
 }
