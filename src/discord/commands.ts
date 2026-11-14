@@ -129,7 +129,7 @@ export async function handleAutocomplete(interaction: AutocompleteInteraction, c
   const typed = focused.value.toLowerCase();
   const names =
     interaction.commandName === "alerts"
-      ? context.alerts.repos()
+      ? context.alerts.repos().map(({ repo }) => repo)
       : interaction.commandName === "project"
         ? context.store
             .agents()
@@ -349,21 +349,26 @@ async function alertsCommand(interaction: ChatInputCommandInteraction, context: 
   const sub = interaction.options.getSubcommand();
   if (sub === "list") {
     const repos = context.alerts.repos();
-    return reply(interaction, repos.length ? repos.map((repo) => `- \`${repo}\``).join("\n") : "No repositories connected.");
+    const how = { webhook: "instant (webhook)", watching: "watched, every ~2 minutes" };
+    return reply(interaction, repos.length ? repos.map(({ repo, how: kind }) => `- \`${repo}\` · ${how[kind]}`).join("\n") : "No repositories connected.");
   }
   const repo = interaction.options.getString("repo", true).trim();
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   if (sub === "connect") {
     const { alerts } = await context.setup();
     const result = await context.alerts.connect(repo, alerts);
-    if (result.outcome === "already") return interaction.editReply(`\`${result.repo}\` is already connected.`);
-    if (result.outcome === "connected") return interaction.editReply(`Pull request activity from \`${result.repo}\` will appear in ${alerts}.`);
+    if (result.outcome === "already")
+      return interaction.editReply(`\`${result.repo}\` is already connected${result.how === "watching" ? " (watched)" : ""}.`);
+    if (result.outcome === "connected") return interaction.editReply(`Pull request activity from \`${result.repo}\` will appear in ${alerts} right away.`);
     // The payload URL can post into #alerts, so it only ever goes to the owner, privately.
+    const watching = result.outcome === "watching";
     return interaction.editReply(
       [
-        `I couldn't add it for you. ${result.reason}`,
+        watching
+          ? `Watching \`${result.repo}\`: new pull requests, merges, reviews and review comments show up in ${alerts} within a few minutes. (A webhook would be instant, but ${result.reason.replace(/^GitHub said no: /, "").replace(/\.$/, "")}.)`
+          : `I couldn't add it for you. ${result.reason}`,
         "",
-        `Add it yourself in a minute, as an admin of \`${result.repo}\`:`,
+        watching ? `-# For instant alerts instead, an admin of \`${result.repo}\` can add a webhook:` : `Add it yourself in a minute, as an admin of \`${result.repo}\`:`,
         `1. Open ${result.settingsUrl}`,
         "2. **Payload URL:**",
         "```",
@@ -372,7 +377,9 @@ async function alertsCommand(interaction: ChatInputCommandInteraction, context: 
         "3. **Content type:** `application/json`",
         "4. **Which events:** *Let me select individual events* → **Pull requests**, **Pull request reviews**, **Pull request review comments** (or *Send me everything*)",
         "5. **Add webhook**",
-        `-# Activity then shows up in ${alerts}. Keep the URL private: anyone with it can post there. Hooks added this way don't appear in /alerts list; remove them in the same GitHub settings page.`,
+        watching
+          ? "-# Then run /alerts disconnect for this repo, so its activity isn't posted twice. Keep the URL private: anyone with it can post there."
+          : `-# Activity then shows up in ${alerts}. Keep the URL private: anyone with it can post there. Hooks added this way don't appear in /alerts list; remove them in the same GitHub settings page.`,
       ].join("\n"),
     );
   }

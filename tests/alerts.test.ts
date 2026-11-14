@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TextChannel } from "discord.js";
-import { AlertError, Alerts, parseRepo } from "../src/alerts.js";
+import { AlertError, Alerts, eventEmbed, parseRepo, RepoWatcher } from "../src/alerts.js";
 import { Store } from "../src/store.js";
 
 const channel = {
@@ -20,7 +20,7 @@ test("connect creates a GitHub hook to the channel webhook, and disconnect remov
   assert.equal((await alerts.connect("octo/repo", channel)).outcome, "already");
   assert.ok(calls[0]?.includes("config[url]=https://discord.com/api/webhooks/w1/secret/github"));
   assert.ok(calls[0]?.includes("events[]=pull_request_review"));
-  assert.deepEqual(alerts.repos(), ["octo/repo"]);
+  assert.deepEqual(alerts.repos(), [{ repo: "octo/repo", how: "webhook" }]);
   assert.equal(await alerts.disconnect("octo/repo"), true);
   assert.deepEqual(calls[1], ["api", "--method", "DELETE", "repos/octo/repo/hooks/42"]);
   assert.deepEqual(alerts.repos(), []);
@@ -47,7 +47,7 @@ test("gh errors become plain instructions", async () => {
     fake('gh: Not Found (HTTP 404)\ngh: This API operation needs the "admin:repo_hook" scope.');
     await assert.rejects(gh(["api", "x"]), /gh auth refresh -h github.com -s admin:repo_hook/);
     fake("gh: Not Found (HTTP 404)");
-    await assert.rejects(gh(["api", "x"]), /admin of it/);
+    await assert.rejects(gh(["api", "x"]), /isn.t an admin of that repository/);
   } finally {
     process.env.PATH = path;
   }
@@ -74,21 +74,90 @@ test("connect accepts a GitHub link", async () => {
   const alerts = new Alerts(store, async (args) => (calls.push(args), JSON.stringify({ id: 7 })));
   assert.equal((await alerts.connect("https://github.com/octo/repo/pull/3", channel)).outcome, "connected");
   assert.ok(calls[0]?.includes("repos/octo/repo/hooks"));
-  assert.deepEqual(alerts.repos(), ["octo/repo"]);
+  assert.deepEqual(alerts.repos(), [{ repo: "octo/repo", how: "webhook" }]);
 });
 
-test("when gh can't add the hook, connect hands back the manual steps instead", async () => {
-  const store = new Store(":memory:");
-  const alerts = new Alerts(store, async () => {
-    throw new AlertError("GitHub said no: not an admin.");
+test("without the GitHub CLI, connect hands back the manual webhook steps", async () => {
+  const alerts = new Alerts(new Store(":memory:"), async () => {
+    throw new AlertError("The GitHub CLI (`gh`) isn't installed on this machine.", "no-gh");
   });
   const result = await alerts.connect("https://github.com/octo/repo", channel);
-  assert.deepEqual(result, {
-    outcome: "manual",
-    repo: "octo/repo",
-    reason: "GitHub said no: not an admin.",
-    payloadUrl: "https://discord.com/api/webhooks/w1/secret/github",
-    settingsUrl: "https://github.com/octo/repo/settings/hooks/new",
+  assert.equal(result.outcome, "manual");
+  assert.equal(result.outcome === "manual" && result.payloadUrl, "https://discord.com/api/webhooks/w1/secret/github");
+  assert.deepEqual(alerts.repos(), []);
+});
+
+test("without admin rights, connect watches the repo instead, starting from its newest event", async () => {
+  const store = new Store(":memory:");
+  const calls: string[][] = [];
+  const alerts = new Alerts(store, async (args) => {
+    calls.push(args);
+    if (args.includes("POST")) throw new AlertError("GitHub said no: not an admin.", "refused");
+    if (args[1] === "repos/octo/repo/events?per_page=1") return JSON.stringify([{ id: "500", type: "PushEvent" }]);
+    return "octo/repo";
   });
-  assert.deepEqual(alerts.repos(), [], "nothing is recorded for a hook AgentDock didn't add");
+  const result = await alerts.connect("https://github.com/octo/repo", channel);
+  assert.equal(result.outcome, "watching");
+  assert.deepEqual(store.watchedRepos(), [{ repo: "octo/repo", lastEventId: "500" }]);
+  assert.deepEqual(alerts.repos(), [{ repo: "octo/repo", how: "watching" }]);
+  assert.deepEqual((await alerts.connect("octo/repo", channel)).outcome, "already");
+  assert.equal(await alerts.disconnect("octo/repo"), true);
+  assert.deepEqual(store.watchedRepos(), []);
+});
+
+test("a repo that can't be found or read isn't watched", async () => {
+  const store = new Store(":memory:");
+  const alerts = new Alerts(store, async () => {
+    throw new AlertError("GitHub said no.", "refused");
+  });
+  await assert.rejects(alerts.connect("octo/missing", channel), /Can't find `octo\/missing`/);
+  assert.deepEqual(store.watchedRepos(), []);
+});
+
+const events = [
+  { id: "103", type: "PullRequestReviewEvent", actor: { login: "amy" }, payload: { action: "created", pull_request: { number: 7 }, review: { state: "approved", body: "Looks good", html_url: "https://github.com/octo/repo/pull/7#r1" } } },
+  { id: "102", type: "PullRequestReviewEvent", actor: { login: "amy" }, payload: { action: "updated", pull_request: { number: 7 }, review: { state: "approved" } } },
+  { id: "101", type: "PullRequestEvent", actor: { login: "bob" }, payload: { action: "closed", number: 7, pull_request: { number: 7 } } },
+  { id: "100", type: "PullRequestEvent", actor: { login: "bob" }, payload: { action: "opened", number: 7, pull_request: { number: 7 } } },
+];
+const pull7 = { number: 7, title: "Add search", html_url: "https://github.com/octo/repo/pull/7", merged: true, body: "Adds search." };
+
+test("the watcher posts only events newer than its cursor, oldest first, with PR titles looked up", async () => {
+  const store = new Store(":memory:");
+  store.watchRepo("octo/repo", "100");
+  const posted: { title?: string; url?: string; description?: string }[][] = [];
+  const lookups: string[] = [];
+  const watcher = new RepoWatcher(store, async (embeds) => void posted.push(embeds), async (args) => {
+    if (args[1]?.startsWith("repos/octo/repo/events")) return JSON.stringify(events);
+    lookups.push(args[1]!);
+    return JSON.stringify(pull7);
+  });
+  await watcher.pollAll();
+  assert.deepEqual(
+    posted[0]?.map((embed) => embed.title),
+    ["[octo/repo] Pull request merged: #7 Add search", "[octo/repo] Pull request approved: #7 Add search"],
+  );
+  assert.equal(posted[0]?.[1]?.description, "Looks good");
+  assert.deepEqual(lookups, ["repos/octo/repo/pulls/7"], "one lookup per PR per poll");
+  assert.deepEqual(store.watchedRepos(), [{ repo: "octo/repo", lastEventId: "103" }]);
+
+  await watcher.pollAll();
+  assert.equal(posted.length, 1, "nothing new, nothing posted");
+});
+
+test("a repo watched before it had any events starts from its first one without posting it", async () => {
+  const store = new Store(":memory:");
+  store.watchRepo("octo/repo", null);
+  const posted: unknown[] = [];
+  const watcher = new RepoWatcher(store, async (embeds) => void posted.push(embeds), async () => JSON.stringify(events));
+  await watcher.pollAll();
+  assert.equal(posted.length, 0);
+  assert.equal(store.watchedRepos()[0]?.lastEventId, "103");
+});
+
+test("events become embeds shaped like GitHub's own posts", () => {
+  assert.equal(eventEmbed("octo/repo", events[3]!, { ...pull7, merged: false })?.title, "[octo/repo] Pull request opened: #7 Add search");
+  assert.equal(eventEmbed("octo/repo", events[2]!, { ...pull7, merged: false })?.title, "[octo/repo] Pull request closed: #7 Add search");
+  assert.equal(eventEmbed("octo/repo", events[2]!, undefined)?.url, "https://github.com/octo/repo/pull/7", "works without the lookup");
+  assert.equal(eventEmbed("octo/repo", events[1]!, undefined), undefined, "a review's follow-up \"updated\" event isn't posted again");
 });
