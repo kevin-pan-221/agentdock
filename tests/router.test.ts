@@ -9,7 +9,7 @@ import type { AgentHost, HostTurn } from "../src/hosts/types.js";
 import { autoApproves, Router } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
-const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null, permission: "ask" };
+const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null, permission: "ask", model: null };
 
 function harness(projects: string[], options: { online?: boolean } = {}) {
   const store = new Store(":memory:");
@@ -19,6 +19,8 @@ function harness(projects: string[], options: { online?: boolean } = {}) {
   const host: AgentHost = {
     online: options.online ?? true,
     projects: async () => projects,
+    models: async () => [{ value: "gpt-6", label: "GPT-6" }],
+    usage: async () => ({ windows: [{ label: "5-hour", usedPercent: 42 }] }),
     runTurn: (provider, turn) => {
       turns.push({ ...turn, provider });
       turn.handlers.onText("on it");
@@ -252,4 +254,15 @@ test("full access skips approvals for the owner's pings but not for people it's 
   assert.equal(card.content, "<@amy>", "Bob's request still asks Amy");
   assert.equal(card.embeds[0]?.data.title, "Approval needed");
   assert.match(card.embeds[0]?.data.description ?? "", /amy's Codex\*\* wants to: \*\*Run a command/);
+});
+
+test("an agent's model goes with each turn and shows in the footer", async () => {
+  const h = harness(["api"]);
+  h.store.saveAgent({ ...amysCodex, model: "gpt-6" });
+  await h.ping("amy", "go");
+  await h.settle();
+  assert.equal(h.turns[0]?.model, "gpt-6");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  assert.match(h.voiced.join("\n"), /-# in api · gpt-6 · /);
 });

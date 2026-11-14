@@ -4,9 +4,11 @@ import {
   clip,
   type AgentRunner,
   type ApprovalDecision,
+  type ModelOption,
   type Question,
   type TurnOptions,
   type TurnResult,
+  type Usage,
 } from "./types.js";
 
 type Json = Record<string, unknown>;
@@ -149,7 +151,38 @@ export class CodexRunner implements AgentRunner {
     await this.server.close();
   }
 
-  async runTurn({ sessionId, cwd, prompt, handlers, signal }: TurnOptions): Promise<TurnResult> {
+  async models(): Promise<ModelOption[]> {
+    await this.server.start();
+    const { data } = await this.server.request<{ data: { model: string; displayName: string; hidden: boolean; isDefault: boolean }[] }>(
+      "model/list",
+      {},
+    );
+    return data.filter((model) => !model.hidden).map((model) => ({ value: model.model, label: model.displayName, isDefault: model.isDefault }));
+  }
+
+  async usage(): Promise<Usage | undefined> {
+    await this.server.start();
+    type Window = { usedPercent: number; windowDurationMins: number | null; resetsAt: number | null } | null;
+    const { rateLimits } = await this.server.request<{ rateLimits: { primary: Window; secondary: Window; planType: string | null } }>(
+      "account/rateLimits/read",
+      {},
+    );
+    const windows: Usage["windows"] = [];
+    for (const [fallback, window] of [
+      ["Short-term", rateLimits.primary],
+      ["Weekly", rateLimits.secondary],
+    ] as const) {
+      if (!window) continue;
+      windows.push({
+        label: window.windowDurationMins ? windowName(window.windowDurationMins) : fallback,
+        usedPercent: window.usedPercent,
+        ...(window.resetsAt ? { resetsAt: window.resetsAt * 1000 } : {}),
+      });
+    }
+    return { ...(rateLimits.planType ? { plan: rateLimits.planType } : {}), windows };
+  }
+
+  async runTurn({ sessionId, cwd, prompt, handlers, signal, model }: TurnOptions): Promise<TurnResult> {
     try {
       await this.server.start();
     } catch (cause) {
@@ -275,6 +308,7 @@ export class CodexRunner implements AgentRunner {
         .request<{ turn: { id: string } }>("turn/start", {
           threadId: thread,
           input: [{ type: "text", text: prompt, text_elements: [] }],
+          ...(model ? { model } : {}),
         })
         .then(({ turn }) => {
           turnId = turn.id;
@@ -285,4 +319,11 @@ export class CodexRunner implements AgentRunner {
         );
     });
   }
+}
+
+function windowName(minutes: number): string {
+  if (minutes % (60 * 24 * 7) === 0) return minutes === 60 * 24 * 7 ? "Weekly" : `${minutes / (60 * 24 * 7)}-week`;
+  if (minutes % (60 * 24) === 0) return `${minutes / (60 * 24)}-day`;
+  if (minutes % 60 === 0) return `${minutes / 60}-hour`;
+  return `${minutes}-minute`;
 }

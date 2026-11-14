@@ -96,6 +96,18 @@ export class Connector {
         return this.send({ type: "projects", requestId: message.requestId, projects: await this.host.projects() });
       case "stop":
         return this.turns.get(message.turnId)?.abort();
+      case "models":
+        try {
+          return this.send({ type: "modelsResult", requestId: message.requestId, models: await this.host.models(message.provider) });
+        } catch (error) {
+          return this.send({ type: "modelsResult", requestId: message.requestId, models: [], error: describe(error) });
+        }
+      case "usage":
+        try {
+          return this.send({ type: "usageResult", requestId: message.requestId, usage: (await this.host.usage(message.provider)) ?? null });
+        } catch (error) {
+          return this.send({ type: "usageResult", requestId: message.requestId, usage: null, error: describe(error) });
+        }
       case "decision":
         this.decisions.get(message.requestId)?.resolve(message.decision);
         return this.decisions.delete(message.requestId);
@@ -118,6 +130,7 @@ export class Connector {
           project: message.project,
           sessionId: message.sessionId,
           prompt: message.prompt,
+          model: message.model ?? null,
           handlers,
           signal: abort.signal,
         });
@@ -155,4 +168,8 @@ export class Connector {
   private send(message: ConnectorMessage) {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
   }
+}
+
+function describe(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, 1000);
 }

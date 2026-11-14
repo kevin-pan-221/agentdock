@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
 let promptId;
+let model;
 createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
   if (message.method === "initialize") send({ id: message.id, result: { protocolVersion: 1, authMethods: [{ id: "oauth-personal" }] } });
@@ -11,10 +12,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (process.env.FAKE_SIGNED_OUT) process.stderr.write("Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/v2/auth?x=1\n");
     else send({ id: message.id, result: {} });
   } else if (message.method === "session/resume") send({ id: message.id, error: { code: -32002, message: "no such session" } });
-  else if (message.method === "session/new") send({ id: message.id, result: { sessionId: "s1" } });
+  else if (message.method === "session/new")
+    send({ id: message.id, result: { sessionId: "s1", configOptions: [{ id: "model", type: "select", currentValue: "gemini-3-pro", options: [
+      { value: "gemini-3-pro", name: "Gemini 3 Pro" },
+      { name: "Others", options: [{ value: "claude-opus", name: "Claude Opus" }] },
+    ] }] } });
+  else if (message.method === "session/set_config_option") {
+    model = message.params.value;
+    send({ id: message.id, result: {} });
+  }
   else if (message.method === "session/prompt") {
     promptId = message.id;
-    update("s1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Looking." } });
+    update("s1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: model ? `[${model}] Looking.` : "Looking." } });
     update("s1", { sessionUpdate: "tool_call", toolCallId: "t1", title: "Run ls", kind: "execute" });
     send({
       id: 900,

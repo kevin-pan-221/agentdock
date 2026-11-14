@@ -9,6 +9,7 @@ import { AlertError, type Alerts } from "../alerts.js";
 import type { DeviceServer } from "../hosts/remote.js";
 import type { Registry } from "../registry.js";
 import type { Router } from "../router.js";
+import type { Usage } from "../agents/types.js";
 import { LOCAL_DEVICE, type Agent, type PermissionLevel, type Store } from "../store.js";
 import type { GuildSetup } from "./setup.js";
 
@@ -41,6 +42,21 @@ export const COMMANDS = [
         .setDescription("Stop someone pinging one of your agents; leave out the person to stop sharing with everyone")
         .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true))
         .addUserOption((option) => option.setName("user").setDescription("Who; leave empty to stop sharing with everyone")),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("model")
+        .setDescription("Choose which model one of your agents uses")
+        .addStringOption((option) => option.setName("agent").setDescription("Which agent").setRequired(true).setAutocomplete(true))
+        .addStringOption((option) =>
+          option.setName("model").setDescription("A model its machine offers, or default").setRequired(true).setAutocomplete(true),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("usage")
+        .setDescription("How much of your subscriptions' limits your agents have used")
+        .addStringOption((option) => option.setName("agent").setDescription("One agent; leave empty for all of yours").setAutocomplete(true)),
     )
     .addSubcommand((sub) =>
       sub
@@ -108,7 +124,9 @@ export interface CommandContext {
 }
 
 export async function handleAutocomplete(interaction: AutocompleteInteraction, context: CommandContext) {
-  const typed = interaction.options.getFocused().toLowerCase();
+  const focused = interaction.options.getFocused(true);
+  if (focused.name === "model") return modelChoices(interaction, context, focused.value);
+  const typed = focused.value.toLowerCase();
   const names =
     interaction.commandName === "alerts"
       ? context.alerts.repos()
@@ -207,15 +225,26 @@ async function agentsCommand(interaction: ChatInputCommandInteraction, context: 
         : agent.usersRoleId
           ? `shared with <@&${agent.usersRoleId}>`
           : "owner only";
-      return `<@&${agent.roleId}> · <@${agent.ownerId}> · ${state} · ${sharing}${level}`;
+      const model = agent.model ? ` · \`${agent.model}\`` : "";
+      return `<@&${agent.roleId}> · <@${agent.ownerId}> · ${state} · ${sharing}${level}${model}`;
     });
     return reply(interaction, lines.join("\n"));
   }
+  if (sub === "usage") return usageCommand(interaction, context);
   const name = interaction.options.getString("agent", true);
   const agent = context.store.agents().find((candidate) => candidate.name === name);
   if (!agent) return reply(interaction, `There's no agent called **${name}**.`);
   const mayManage = agent.ownerId === userId || (sub === "remove" && context.access.isOwner(userId));
   if (!mayManage) return reply(interaction, `**${agent.name}** belongs to <@${agent.ownerId}>.`);
+  if (sub === "model") {
+    const requested = interaction.options.getString("model", true).trim();
+    const model = requested === "" || requested.toLowerCase() === "default" ? null : requested;
+    context.registry.setModel(agent, model);
+    return reply(
+      interaction,
+      model ? `**${agent.name}** uses \`${model}\` from its next turn on.` : `**${agent.name}** uses its CLI's default model from its next turn on.`,
+    );
+  }
   if (sub === "permissions") {
     const level = interaction.options.getString("level", true) as PermissionLevel;
     context.registry.setPermission(agent, level);
@@ -266,6 +295,54 @@ async function agentsCommand(interaction: ChatInputCommandInteraction, context: 
   if (machineRemoved) context.devices.hosts.get(agent.deviceId)?.close();
   const local = agent.deviceId === LOCAL_DEVICE ? " It comes back when AgentDock restarts, unless it's removed from LOCAL_AGENTS." : "";
   return reply(interaction, `Removed **${agent.name}**.${machineRemoved ? " That machine is disconnected; connecting it again needs a new code." : ""}${local}`);
+}
+
+/** Model names for an agent, from its machine; falls back to what was typed if that takes too long. */
+async function modelChoices(interaction: AutocompleteInteraction, context: CommandContext, typed: string) {
+  const agent = context.store.agents().find((candidate) => candidate.name === interaction.options.getString("agent"));
+  const fallback = [{ name: "Default (the CLI's own choice)", value: "default" }, ...(typed ? [{ name: typed, value: typed }] : [])];
+  if (!agent || agent.ownerId !== interaction.user.id) return interaction.respond(fallback.slice(0, 1));
+  // Discord gives autocomplete three seconds; listing models can start a CLI, so cap the wait.
+  const models = await Promise.race([
+    context.router.models(agent).catch(() => undefined),
+    new Promise<undefined>((resolve) => setTimeout(resolve, 2_500)),
+  ]);
+  if (!models) return interaction.respond(fallback);
+  const needle = typed.toLowerCase();
+  const choices = models
+    .filter((model) => `${model.label} ${model.value}`.toLowerCase().includes(needle))
+    .map((model) => ({ name: `${model.label}${model.isDefault ? " (default)" : ""}${model.label === model.value ? "" : ` · ${model.value}`}`.slice(0, 100), value: model.value }));
+  return interaction.respond([fallback[0]!, ...choices].slice(0, 25));
+}
+
+async function usageCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {
+  const name = interaction.options.getString("agent");
+  const mine = context.store.agents().filter((agent) => agent.ownerId === interaction.user.id && (!name || agent.name === name));
+  if (!mine.length) return reply(interaction, name ? `You don't have an agent called **${name}**.` : "You haven't connected any agents yet.");
+  // Reading usage starts each agent's CLI, which takes a few seconds.
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const reports = await Promise.all(
+    mine.map(async (agent) => {
+      try {
+        return formatUsage(agent.name, await context.router.usage(agent));
+      } catch (error) {
+        return `**${agent.name}** · couldn't read usage: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }),
+  );
+  return reply(interaction, reports.join("\n\n").slice(0, 1900));
+}
+
+export function formatUsage(name: string, usage: Usage | undefined): string {
+  if (!usage) return `**${name}** · its CLI doesn't report usage`;
+  if (!usage.windows.length) return `**${name}**${usage.plan ? ` · ${usage.plan} plan` : ""} · no limits reported`;
+  const lines = usage.windows.map((window) => {
+    const used = Math.max(0, Math.min(100, window.usedPercent));
+    const bar = "▓".repeat(Math.round(used / 10)).padEnd(10, "░");
+    const resets = window.resetsAt ? ` · resets <t:${Math.round(window.resetsAt / 1000)}:R>` : "";
+    return `${window.label} \`${bar}\` ${Math.round(used)}%${resets}`;
+  });
+  return [`**${name}**${usage.plan ? ` · ${usage.plan} plan` : ""}`, ...lines].join("\n");
 }
 
 async function alertsCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {

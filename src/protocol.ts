@@ -49,6 +49,23 @@ export const ConnectorMessage = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("ask"), turnId: id, requestId: id, questions: z.array(question).min(1).max(10) }),
   z.object({ type: z.literal("done"), turnId: id, result: turnResult }),
+  z.object({
+    type: z.literal("modelsResult"),
+    requestId: id,
+    models: z.array(z.object({ value: z.string().max(200), label: z.string().max(200), isDefault: z.boolean().optional() })).max(200),
+    error: z.string().max(1000).optional(),
+  }),
+  z.object({
+    type: z.literal("usageResult"),
+    requestId: id,
+    usage: z
+      .object({
+        plan: z.string().max(100).optional(),
+        windows: z.array(z.object({ label: z.string().max(100), usedPercent: z.number(), resetsAt: z.number().optional() })).max(20),
+      })
+      .nullable(),
+    error: z.string().max(1000).optional(),
+  }),
 ]);
 export type ConnectorMessage = z.infer<typeof ConnectorMessage>;
 
@@ -68,7 +85,10 @@ export const HubMessage = z.discriminatedUnion("type", [
     project: projectName,
     sessionId: z.string().nullable(),
     prompt: z.string(),
+    model: z.string().nullable().optional(),
   }),
+  z.object({ type: z.literal("models"), requestId: id, provider }),
+  z.object({ type: z.literal("usage"), requestId: id, provider }),
   z.object({ type: z.literal("stop"), turnId: id }),
   z.object({ type: z.literal("decision"), requestId: id, decision: z.enum(["allow", "allow_for_task", "deny"]) }),
   z.object({ type: z.literal("answers"), requestId: id, answers: z.record(z.string(), z.array(z.string())) }),

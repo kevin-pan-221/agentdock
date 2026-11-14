@@ -43,9 +43,25 @@ export interface TurnResult {
   error?: string;
 }
 
+export interface ModelOption {
+  /** What the agent's CLI takes as its model. */
+  value: string;
+  label: string;
+  isDefault?: boolean;
+}
+
+/** How much of a subscription's limits are used, as the agent's own CLI reports it. */
+export interface Usage {
+  /** e.g. "max" or "plus", when the CLI says. */
+  plan?: string;
+  windows: { label: string; usedPercent: number; resetsAt?: number }[];
+}
+
 export interface TurnOptions {
   /** Continue this session; omit to start a new one. */
   sessionId: string | null;
+  /** The model to use; null for the CLI's default. */
+  model?: string | null;
   cwd: string;
   prompt: string;
   handlers: TurnHandlers;
@@ -54,6 +70,10 @@ export interface TurnOptions {
 
 export interface AgentRunner {
   runTurn(options: TurnOptions): Promise<TurnResult>;
+  /** The models this machine's login can use. */
+  models?(): Promise<ModelOption[]>;
+  /** Subscription usage, when the CLI exposes it. */
+  usage?(): Promise<Usage | undefined>;
   close?(): Promise<void>;
 }
 

@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { Provider, TurnHandlers, TurnResult } from "../agents/types.js";
+import type { ModelOption, Provider, TurnHandlers, TurnResult, Usage } from "../agents/types.js";
 import { ConnectorMessage, parse, PROTOCOL_VERSION, type HubMessage } from "../protocol.js";
 import type { Store } from "../store.js";
 import type { AgentHost, HostTurn } from "./types.js";
@@ -29,6 +29,7 @@ export class RemoteHost implements AgentHost {
   private projectNames: string[] = [];
   private readonly turns = new Map<string, ActiveTurn>();
   private readonly projectRequests = new Map<string, (projects: string[]) => void>();
+  private readonly infoRequests = new Map<string, (message: ConnectorMessage) => void>();
 
   constructor(readonly deviceId: string) {}
 
@@ -47,6 +48,8 @@ export class RemoteHost implements AgentHost {
       for (const [turnId, turn] of this.turns) this.finish(turnId, turn, { status: "failed", sessionId: null, error: "The machine running this agent disconnected." });
       for (const resolve of this.projectRequests.values()) resolve(this.projectNames);
       this.projectRequests.clear();
+      for (const resolve of this.infoRequests.values()) resolve({ type: "usageResult", requestId: "", usage: null, error: "disconnected" });
+      this.infoRequests.clear();
     });
   }
 
@@ -66,7 +69,38 @@ export class RemoteHost implements AgentHost {
     });
   }
 
-  runTurn(provider: Provider, { project, sessionId, prompt, handlers, signal }: HostTurn): Promise<TurnResult> {
+  async models(provider: Provider): Promise<ModelOption[]> {
+    const reply = await this.ask({ type: "models", requestId: randomUUID(), provider });
+    if (!reply || reply.type !== "modelsResult") throw new Error("That machine didn't list its models in time; its connector may need updating.");
+    if (reply.error) throw new Error(reply.error);
+    return reply.models;
+  }
+
+  async usage(provider: Provider): Promise<Usage | undefined> {
+    const reply = await this.ask({ type: "usage", requestId: randomUUID(), provider });
+    if (!reply || reply.type !== "usageResult") throw new Error("That machine didn't report usage in time; its connector may need updating.");
+    if (reply.error) throw new Error(reply.error);
+    return reply.usage ?? undefined;
+  }
+
+  /** Asks the connector something that isn't part of a turn; older connectors never answer. */
+  private ask(message: HubMessage & { requestId: string }): Promise<ConnectorMessage | undefined> {
+    if (!this.socket) return Promise.reject(new Error("That machine is offline."));
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.infoRequests.delete(message.requestId);
+        resolve(undefined);
+      }, 20_000);
+      this.infoRequests.set(message.requestId, (reply) => {
+        clearTimeout(timer);
+        this.infoRequests.delete(message.requestId);
+        resolve(reply);
+      });
+      this.send(message);
+    });
+  }
+
+  runTurn(provider: Provider, { project, sessionId, prompt, model, handlers, signal }: HostTurn): Promise<TurnResult> {
     if (!this.socket) return Promise.resolve({ status: "failed", sessionId, error: "This agent's machine is offline." });
     const turnId = randomUUID();
     return new Promise((resolve) => {
@@ -80,7 +114,7 @@ export class RemoteHost implements AgentHost {
           resolve(result.sessionId === null ? { ...result, sessionId } : result);
         },
       });
-      this.send({ type: "turn", turnId, provider, project, sessionId, prompt });
+      this.send({ type: "turn", turnId, provider, project, sessionId, prompt, model: model ?? null });
     });
   }
 
@@ -96,6 +130,7 @@ export class RemoteHost implements AgentHost {
       this.projectRequests.delete(message.requestId);
       return;
     }
+    if (message.type === "modelsResult" || message.type === "usageResult") return this.infoRequests.get(message.requestId)?.(message);
     if (!("turnId" in message)) return;
     const turn = this.turns.get(message.turnId);
     if (!turn) return;

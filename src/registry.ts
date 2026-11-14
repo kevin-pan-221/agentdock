@@ -34,6 +34,7 @@ export class Registry {
         shared: existing?.shared ?? false,
         usersRoleId: existing?.usersRoleId ?? null,
         permission: existing?.permission ?? "ask",
+        model: existing?.model ?? null,
       };
       await this.ensureRole(agent);
       added.push({ provider, name });
@@ -74,6 +75,10 @@ export class Registry {
     }
     this.store.saveAgent({ ...agent, name });
     return undefined;
+  }
+
+  setModel(agent: Agent, model: string | null) {
+    this.store.saveAgent({ ...agent, model });
   }
 
   setPermission(agent: Agent, permission: Agent["permission"]) {

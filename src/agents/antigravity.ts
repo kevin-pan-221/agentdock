@@ -1,9 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { clip, type AgentRunner, type ApprovalDecision, type TurnOptions, type TurnResult } from "./types.js";
+import { clip, type AgentRunner, type ApprovalDecision, type ModelOption, type TurnOptions, type TurnResult } from "./types.js";
 
 type Json = Record<string, unknown>;
 
@@ -235,6 +235,19 @@ const DECISION_KINDS: Record<ApprovalDecision, string[]> = {
   deny: ["reject_once", "reject_always"],
 };
 
+interface ConfigChoice {
+  value: string;
+  name?: string;
+}
+
+/** A session setting; a select's options may come grouped. */
+interface ConfigOption {
+  id: string;
+  type: string;
+  currentValue?: string;
+  options?: (ConfigChoice | { name?: string; options?: ConfigChoice[] })[];
+}
+
 interface PermissionOption {
   optionId: string;
   kind: string;
@@ -267,7 +280,18 @@ export class AntigravityRunner implements AgentRunner {
     return this.connection;
   }
 
-  async runTurn({ sessionId, cwd, prompt, handlers, signal }: TurnOptions): Promise<TurnResult> {
+  /** Antigravity lists models per session, so this opens a throwaway one to read them. */
+  async models(): Promise<ModelOption[]> {
+    const connection = await this.start();
+    const created = await connection.request<{ sessionId: string; configOptions?: ConfigOption[] }>("session/new", { cwd: tmpdir(), mcpServers: [] });
+    const model = created.configOptions?.find((option) => option.id === "model");
+    if (model?.type !== "select") return [];
+    return (model.options ?? [])
+      .flatMap((entry) => ("value" in entry ? [entry] : (entry.options ?? [])))
+      .map((option) => ({ value: option.value, label: option.name ?? option.value, isDefault: option.value === model.currentValue }));
+  }
+
+  async runTurn({ sessionId, cwd, prompt, handlers, signal, model }: TurnOptions): Promise<TurnResult> {
     let connection: AcpConnection;
     let session = sessionId;
     try {
@@ -281,6 +305,7 @@ export class AntigravityRunner implements AgentRunner {
         }
       }
       if (!session) session = (await connection.request<{ sessionId: string }>("session/new", { cwd, mcpServers: [] })).sessionId;
+      if (model) await connection.request("session/set_config_option", { sessionId: session, configId: "model", value: model });
     } catch (cause) {
       return { status: "failed", sessionId, error: cause instanceof Error ? cause.message : String(cause) };
     }

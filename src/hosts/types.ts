@@ -1,10 +1,12 @@
-import type { Provider, TurnHandlers, TurnResult } from "../agents/types.js";
+import type { ModelOption, Provider, TurnHandlers, TurnResult, Usage } from "../agents/types.js";
 
 export interface HostTurn {
   /** A project name from `projects()`; the host maps it to a folder itself. */
   project: string;
   sessionId: string | null;
   prompt: string;
+  /** null for the agent's default model. */
+  model?: string | null;
   handlers: TurnHandlers;
   signal: AbortSignal;
 }
@@ -14,4 +16,7 @@ export interface AgentHost {
   readonly online: boolean;
   projects(): Promise<string[]>;
   runTurn(provider: Provider, turn: HostTurn): Promise<TurnResult>;
+  models(provider: Provider): Promise<ModelOption[]>;
+  /** undefined when the agent's CLI doesn't report usage. */
+  usage(provider: Provider): Promise<Usage | undefined>;
 }
