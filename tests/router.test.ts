@@ -331,3 +331,53 @@ test("New directory asks for a name, creates it on the agent's machine, and star
   assert.equal(h.turns[0]?.project, "fresh-app");
   assert.match(h.turns[0]!.prompt, /start a fresh app$/);
 });
+
+test("'stop' and 'status' are answered by AgentDock while the agent works", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "build the thing");
+  await h.settle();
+  h.turns[0]!.handlers.onActivity("Running `npm test`");
+  await h.ping("amy", "what are you doing?");
+  assert.match(h.replies.at(-1) ?? "", /amy's Codex\*\* is working in <#thread1> · \d+s · 1 step · last step: Running `npm test`/);
+  assert.equal(h.turns.length, 1, "not queued for the agent");
+
+  await h.ping("bob", "stop", ["role"]);
+  assert.match(h.replies.at(-1) ?? "", /isn't shared|isn't working on anything you can stop/);
+  await h.ping("amy", "stop");
+  assert.match(h.replies.at(-1) ?? "", /Stopping \*\*amy's Codex\*\*/);
+  assert.equal(h.turns[0]!.signal.aborted, true);
+});
+
+test("'status' while idle goes to the agent itself", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "status");
+  await h.settle();
+  assert.match(h.turns[0]?.prompt ?? "", /status$/);
+});
+
+test("'work in' and 'new directory' change the directory for the thread", async () => {
+  const h = harness(["api", "web"]);
+  h.store.createThread({ threadId: "thread1", ownerId: "amy" });
+  await h.ping("amy", "work in nowhere");
+  assert.match(h.replies.at(-1) ?? "", /There's no `nowhere`.*new directory nowhere/);
+  await h.ping("amy", "work in WEB");
+  assert.match(h.replies.at(-1) ?? "", /will work in `web` here/);
+  assert.equal(h.store.session("thread1", amysCodex.id)?.project, "web");
+  await h.ping("amy", "new directory fresh");
+  assert.match(h.replies.at(-1) ?? "", /a new directory, `fresh`/);
+  assert.equal(h.store.session("thread1", amysCodex.id)?.project, "fresh");
+  assert.equal(h.turns.length, 0, "none of that reached the agent");
+});
+
+test("a new thread carries on in the agent's last directory and says so", async () => {
+  const h = harness(["api", "web"]);
+  h.store.saveSession({ threadId: "900", agentId: amysCodex.id, project: "web", sessionId: "old", status: "done", seenMessageId: null });
+  await h.ping("amy", "next task");
+  await h.settle();
+  assert.equal(h.sent.length, 0, "no picker");
+  assert.equal(h.turns[0]?.project, "web");
+  assert.equal(h.turns[0]?.sessionId, null, "a new thread still gets a fresh session");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  assert.match(h.voiced.join("\n"), /In `web`, where amy's Codex worked last\. Say "@amy's Codex work in …" to switch\./);
+});

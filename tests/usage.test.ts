@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatUsage } from "../src/discord/commands.js";
+import { formatUsage } from "../src/discord/panel.js";
 
 test("usage shows a bar, a percentage and a relative reset time per window", () => {
   const text = formatUsage("bub", {

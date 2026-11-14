@@ -100,9 +100,11 @@ export class Registry {
     }
     const member = await guild.members.fetch(userId);
     await member.roles.add(role, `Shared ${agent.name}`);
+    this.store.setShared(agent.id, userId, true);
   }
 
   async unshareWith(agent: Agent, userId: string): Promise<boolean> {
+    this.store.setShared(agent.id, userId, false);
     const guild = this.guild();
     if (!guild || !agent.usersRoleId) return false;
     const member = await guild.members.fetch(userId).catch(() => null);

@@ -134,6 +134,7 @@ export class Store {
         permission TEXT NOT NULL DEFAULT 'ask',
         model TEXT
       );
+      CREATE TABLE IF NOT EXISTS agent_shares (agent_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (agent_id, user_id));
       CREATE TABLE IF NOT EXISTS threads (thread_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (
         thread_id TEXT NOT NULL,
@@ -239,7 +240,20 @@ export class Store {
     );
   }
 
+  /** People an agent was shared with through AgentDock (its users role is what grants access). */
+  shares(agentId: string): string[] {
+    return (this.db.prepare("SELECT user_id FROM agent_shares WHERE agent_id = ? ORDER BY user_id").all(agentId) as { user_id: string }[]).map(
+      (row) => row.user_id,
+    );
+  }
+
+  setShared(agentId: string, userId: string, shared: boolean) {
+    if (shared) this.db.prepare("INSERT OR IGNORE INTO agent_shares (agent_id, user_id) VALUES (?, ?)").run(agentId, userId);
+    else this.db.prepare("DELETE FROM agent_shares WHERE agent_id = ? AND user_id = ?").run(agentId, userId);
+  }
+
   removeAgent(id: string) {
+    this.db.prepare("DELETE FROM agent_shares WHERE agent_id = ?").run(id);
     this.db.prepare("DELETE FROM agents WHERE id = ?").run(id);
     this.db.prepare("DELETE FROM sessions WHERE agent_id = ?").run(id);
   }

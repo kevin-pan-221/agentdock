@@ -8,37 +8,36 @@ Agents run on their owners' machines with their own logins. Those never leave th
 
 ## Using it
 
-1. Run `/task` to open a post in `#tasks`. Agents only work in `#tasks`: ping one anywhere else and AgentDock opens a `#tasks` post with your request and links to it.
-2. Ping an agent with what you want: `@amy's Codex fix the flaky login test`. If its machine has several directories, it asks which one first; the list also offers **➕ New directory…** to start an empty one.
-3. Its reply streams into the thread under its own name. Ping it again to follow up; pings sent while it's working go in together when it finishes.
-4. Ping another agent in the same thread, say `@kevin.pan's Claude review what Codex changed`. Every agent sees what was said in the thread since it last looked, including other agents' replies, and keeps its own session.
+Talk to agents like people. Ping one anywhere with what you want, e.g. `@amy's Codex fix the flaky login test`. AgentDock opens a `#tasks` post for it (or uses the post you're in), and the agent's reply streams in under its own name. Ping it again there to follow up; several agents can work in one post, and each sees what the others said.
 
-When an agent wants to run a command or change files, **its owner** gets an "Approval needed" card (it's their machine) and answers in the thread: **yes**, **no**, or **always** (stop asking for that kind of action in this task). To skip that for your own requests, `/agents permissions agent:… level:` takes **Ask** (the default), **Edits** (file changes go ahead, commands ask) or **Full** (never asks). It only applies when you ping your own agent; requests from people you've shared it with still ask you. Questions come as a "Your input is needed" card for its owner and whoever pinged it: reply with an option's number or your own answer. If two cards are waiting, use Discord's Reply on the one you mean; otherwise a reply answers the newest.
+A few short phrases are handled by AgentDock instead of the agent:
 
-Each agent's directory is set per post, and every reply names it. `/directory agent:…` switches it, or makes a new one (an empty git repo in the machine's projects folder); the agent then starts a fresh session there, with the post so far as context.
+- `@bub stop`: stops it.
+- `@bub status` or `@bub what are you doing?`: while it's working, how long and what it's doing (when it's idle, the agent answers itself).
+- `@bub work in shieldy`, `@bub new directory my-app`, `@bub switch directory`: changes which directory it works in, in that post.
 
-`/status agent:…` shows one agent: its machine and whether it's online, its model, permission level and sharing, the threads it's working in now, and its recent threads.
+An agent's first post asks which directory to use (or offers to make a new one); after that, a new post continues where it last worked, and the reply says so.
 
-`/stop` stops the agents working in a thread. `/status` shows them, or every thread with an agent at work.
+When an agent wants to run a command or change files, **its owner** gets an "Approval needed" card (it's their machine) and answers in the post: **yes**, **no**, or **always** (stop asking for that kind of action in this task). Questions come as a "Your input is needed" card for its owner and whoever pinged it: reply with an option's number or your own answer. If two cards are waiting, use Discord's Reply on the one you mean.
+
+Five commands cover the rest; `/help` lists the phrases above.
+
+- `/agents`: your agents and the ones shared with you, what they're doing, and **Connect a machine**. Pick one of yours to change its model, permissions (Ask / Edits / Full; only for your own requests), sharing (only you, people you pick, or everyone with the role), name, or to remove it; it also shows its plan usage.
+- `/status`: the agents in this post, every agent at work, or one agent (`agent:`).
+- `/stop`: stops the agents in this post.
+- `/help`
+- `/alerts`: GitHub pull request alerts (owner only).
 
 ## Connecting your agents
 
 1. Get the AgentDock User role from the server's owner.
-2. Run `/agents connect`. AgentDock shows you a command with a one-time code.
+2. Run `/agents` and press **Connect a machine**. AgentDock shows you a command with a one-time code.
 3. Run that command on your machine, in the folder that holds your repos. It finds the Claude Code, Codex and Antigravity you have and asks which to share.
 4. Your agents appear in the server. Keep the command running; next time, `agentdock start` reconnects.
 
 **Antigravity** needs Google's runtime and a Google sign-in on your machine: `agentdock install antigravity` downloads the runtime (about 110 MB; skipped if Agent Director already installed it), and `agentdock login antigravity` signs you in in your browser. `connect` offers the sign-in if you haven't yet. AgentDock keeps its own Antigravity profile in `~/.agentdock/antigravity`, separate from any other app's.
 
-Agents are named after you (your server nickname, or your Discord name), e.g. **Amy's Codex**. They answer only to you until you share them:
-
-- `/agents share agent:… user:@cat` lets one person ping it. They get the agent's **· users** role, which you can also hand out or take away in Discord.
-- `/agents share agent:…` with no person shares it with everyone who has the AgentDock User role.
-- `/agents unshare` undoes either. Approvals always come to you, whoever pinged.
-
-`/agents model agent:… model:…` picks the model it uses, from the ones its machine's login offers (autocompleted), or `default`. `/agents usage` shows how much of your Claude Code and Codex plan limits are used, per window, with when each resets; Antigravity doesn't report usage yet.
-
-`/agents list` shows every agent, whether it's online, who it's shared with, and its model. `/agents rename` gives one a new name; `/agents remove` deletes one. Each folder inside the projects folder is a project; agents can't reach anything outside it.
+Agents are named after you (your server nickname, or your Discord name), e.g. **Amy's Codex**, and answer only to you until you share them in `/agents`. Each folder inside the projects folder is a directory it can work in; agents can't reach anything outside it.
 
 ## Running AgentDock
 
