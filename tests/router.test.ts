@@ -6,7 +6,7 @@ import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
 import type { Voices } from "../src/discord/voices.js";
 import type { AgentHost, HostTurn } from "../src/hosts/types.js";
-import { autoApproves, Router } from "../src/router.js";
+import { autoApproves, mentionedPeople, noticeFor, Router } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
 const amysCodex: Agent = { id: "d1:codex", deviceId: "d1", ownerId: "amy", provider: "codex", name: "amy's Codex", roleId: "r1", shared: false, usersRoleId: null, permission: "ask", model: null };
@@ -414,4 +414,36 @@ test("an agent that mentions another hands it the reply, up to the hand-off limi
   }
   assert.equal(h.turns.length, 4, "three hand-offs in a row, then it waits for a person");
   assert.match(h.sent.at(-1)?.content ?? "", /handed off 3 times in a row/);
+});
+
+test("a finished reply pings the people it mentions, and the asker after a long task", () => {
+  const base = { agentName: "bub", askedBy: "kevin", took: "12m 4s", mentioned: [] as string[] };
+  assert.equal(noticeFor({ ...base, tookMs: 30_000, status: "completed" }), undefined, "quick replies stay quiet");
+  assert.deepEqual(noticeFor({ ...base, tookMs: 30_000, status: "completed", mentioned: ["amy"] }), {
+    content: "-# <@amy>, **bub** mentioned you above.",
+    users: ["amy"],
+  });
+  assert.deepEqual(noticeFor({ ...base, tookMs: 724_000, status: "completed", mentioned: ["kevin", "amy"] }), {
+    content: "-# <@kevin>, **bub** is done (12m 4s). It also mentioned <@amy>.",
+    users: ["kevin", "amy"],
+  });
+  assert.match(noticeFor({ ...base, tookMs: 724_000, status: "failed" })?.content ?? "", /stopped with an error \(12m 4s\)/);
+  assert.equal(noticeFor({ ...base, tookMs: 724_000, status: "interrupted" }), undefined, "you stopped it, you know");
+});
+
+test("only people the agent may mention count, by name or by mention", () => {
+  const real = [{ name: "Amy", mention: "<@111>" }, { name: "kevin.pan", mention: "<@222>" }, { name: "bubby", mention: "<@&333>" }];
+  assert.deepEqual(mentionedPeople("thanks @amy, cc <@222> and @bubby; @everyone", real), ["111", "222"]);
+});
+
+test("the mention ping is a new message after the reply", async () => {
+  const h = harness(["api"]);
+  h.says.push("Done, @Amy. Keys rotated.");
+  await h.ping("amy", "rotate the keys");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  const notice = h.sent.at(-1) as unknown as { content: string; allowedMentions: { users?: string[] } } | undefined;
+  assert.equal(notice?.content, "-# <@amy>, **amy's Codex** mentioned you above.");
+  assert.deepEqual(notice?.allowedMentions.users, ["amy"]);
 });
