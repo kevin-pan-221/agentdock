@@ -168,7 +168,7 @@ client.on(Events.MessageCreate, async (message) => {
     if (!text) return;
     if (!(await router.handle(message, agents, text, (await setup()).tasks))) {
       const yours = store.agents().filter((agent) => agent.ownerId === message.author.id || agent.shared);
-      const list = yours.length ? yours.map((agent) => `<@&${agent.roleId}>`).join(", ") : "none yet: connect yours with `/agents connect`";
+      const list = yours.length ? yours.map((agent) => `<@&${agent.roleId}>`).join(", ") : "none yet: connect yours with `/agents`";
       await message.reply({ content: `Ping an agent rather than me. Yours and agents shared with everyone: ${list}`, allowedMentions: { parse: [] } });
     }
   } catch (error) {

@@ -15,7 +15,7 @@ import { Connector } from "./client.js";
 
 const USAGE = `AgentDock connector: shares the Claude Code, Codex and Antigravity on this machine with your Discord server.
 
-  agentdock connect <code> --server <url>   Connect this machine (get the command from /agents connect)
+  agentdock connect <code> --server <url>   Connect this machine (get the command from /agents in Discord)
   agentdock start                           Reconnect with the saved settings
   agentdock forget                          Delete the saved settings from this machine
   agentdock install antigravity             Download Google's Antigravity runtime (about 110 MB)
@@ -71,12 +71,12 @@ async function main() {
 
   if (command === "start") {
     const saved = load();
-    if (!saved) return fail("This machine isn't connected yet. Run /agents connect in Discord to get a connect command.");
+    if (!saved) return fail("This machine isn't connected yet. Run /agents in Discord and press Connect a machine.");
     return run(saved, { token: saved.token });
   }
 
   if (command === "connect") {
-    if (!code || !values.server) return fail("Usage: agentdock connect <code> --server <url>. Copy the full command from /agents connect.");
+    if (!code || !values.server) return fail("Usage: agentdock connect <code> --server <url>. Copy the full command from /agents in Discord.");
     const codexPath = values["codex-path"] ?? "codex";
     const antigravityPath = values["antigravity-path"];
     const projectsDir = resolve(values.projects ?? process.cwd());

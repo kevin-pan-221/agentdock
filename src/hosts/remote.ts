@@ -8,6 +8,9 @@ import type { Store } from "../store.js";
 import type { AgentHost, HostTurn } from "./types.js";
 
 const PAIRING_TTL_MS = 10 * 60_000;
+/** Wrong codes allowed, across all connections, before pairing pauses for the rest of the window. */
+const MAX_WRONG_CODES = 10;
+const WRONG_CODE_WINDOW_MS = 10 * 60_000;
 const HELLO_TIMEOUT_MS = 10_000;
 const PROJECTS_TIMEOUT_MS = 5_000;
 const HEARTBEAT_MS = 30_000;
@@ -188,6 +191,8 @@ export interface NewMachine {
 export class DeviceServer {
   readonly hosts = new Map<string, RemoteHost>();
   private readonly pairings = new Map<string, { ownerId: string; expires: number }>();
+  /** When wrong pairing codes were tried, to stop guessing. */
+  private wrongCodes: number[] = [];
   private http: Server | undefined;
   private wss: WebSocketServer | undefined;
   private heartbeat: NodeJS.Timeout | undefined;
@@ -207,8 +212,9 @@ export class DeviceServer {
   /** A fresh one-time code for `ownerId`; any earlier unused code of theirs stops working. */
   createPairing(ownerId: string): string {
     for (const [code, pairing] of this.pairings) if (pairing.ownerId === ownerId || pairing.expires < Date.now()) this.pairings.delete(code);
-    const raw = Array.from({ length: 6 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
-    const code = `${raw.slice(0, 3)}-${raw.slice(3)}`;
+    // Eight characters from 32 is about a trillion codes; with the attempt limit, guessing is hopeless.
+    const raw = Array.from({ length: 8 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
+    const code = `${raw.slice(0, 4)}-${raw.slice(4)}`;
     this.pairings.set(code, { ownerId, expires: Date.now() + PAIRING_TTL_MS });
     return code;
   }
@@ -261,10 +267,16 @@ export class DeviceServer {
       if (message.version !== PROTOCOL_VERSION) return reject("This connector is out of date. Run it again with npx to get the latest.");
       try {
         if (message.type === "pair") {
+          const now = Date.now();
+          this.wrongCodes = this.wrongCodes.filter((at) => at > now - WRONG_CODE_WINDOW_MS);
+          if (this.wrongCodes.length >= MAX_WRONG_CODES) return reject("Too many wrong codes were tried. Wait a few minutes, then get a new code from /agents.");
           const code = message.code.trim().toUpperCase();
           const pairing = this.pairings.get(code);
           this.pairings.delete(code);
-          if (!pairing || pairing.expires < Date.now()) return reject("That code is wrong or expired. Run /agents connect for a new one.");
+          if (!pairing || pairing.expires < now) {
+            this.wrongCodes.push(now);
+            return reject("That code is wrong or expired. Get a new one from /agents.");
+          }
           const token = randomBytes(32).toString("base64url");
           const deviceId = randomUUID();
           this.store.createDevice({ id: deviceId, ownerId: pairing.ownerId, label: message.label, tokenHash: hashToken(token) });
