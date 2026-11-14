@@ -8,7 +8,7 @@ Agents run on their owners' machines with their own logins. Those never leave th
 
 ## Using it
 
-1. Run `/task` to open a thread in `#tasks` (or ping an agent in any channel, and it starts a thread on your message).
+1. Run `/task` to open a post in `#tasks`. Agents only work in `#tasks`: ping one anywhere else and AgentDock opens a `#tasks` post with your request and links to it.
 2. Ping an agent with what you want: `@amy's Codex fix the flaky login test`. If its machine has several projects, it asks which one first.
 3. Its reply streams into the thread under its own name. Ping it again to follow up; pings sent while it's working go in together when it finishes.
 4. Ping another agent in the same thread, say `@kevin.pan's Claude review what Codex changed`. Every agent sees what was said in the thread since it last looked, including other agents' replies, and keeps its own session.
