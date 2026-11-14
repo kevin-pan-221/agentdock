@@ -25,3 +25,12 @@ test("anything longer goes to the agent", () => {
   ])
     assert.equal(parseIntent(text), undefined, text);
 });
+
+test("an agent can be picked for a thread, alone or with the request", async () => {
+  const { parseAgentChoice } = await import("../src/intents.js");
+  assert.deepEqual(parseAgentChoice("use codex"), { provider: "codex", rest: "" });
+  assert.deepEqual(parseAgentChoice("switch to Claude Code."), { provider: "claude", rest: "" });
+  assert.deepEqual(parseAgentChoice("gemini: summarize the repo"), { provider: "antigravity", rest: "summarize the repo" });
+  assert.deepEqual(parseAgentChoice("Codex, fix the test\nit fails on CI"), { provider: "codex", rest: "fix the test\nit fails on CI" });
+  for (const text of ["use codex style naming in this file", "claude code is failing to start", "fix the codex config"]) assert.equal(parseAgentChoice(text), undefined, text);
+});

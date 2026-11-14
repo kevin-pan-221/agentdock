@@ -1,3 +1,5 @@
+import type { Provider } from "./agents/types.js";
+
 /**
  * The few things people say to an agent that AgentDock handles itself instead of passing on.
  * A phrase only counts when it is the whole message, so "stop using tabs and fix lint" still
@@ -39,5 +41,27 @@ export function parseIntent(text: string): Intent | undefined {
     const match = message.match(pattern);
     if (match) return intent(match);
   }
+  return undefined;
+}
+
+const AGENT_WORDS: Record<string, Provider> = {
+  claude: "claude",
+  "claude code": "claude",
+  codex: "codex",
+  antigravity: "antigravity",
+  gemini: "antigravity",
+};
+const AGENT = "(claude code|claude|codex|antigravity|gemini)";
+
+/**
+ * A bot can hold several agents. "use codex" switches the thread to one; "codex: fix the test"
+ * (or "codex, …") switches and gives it the request in one go.
+ */
+export function parseAgentChoice(text: string): { provider: Provider; rest: string } | undefined {
+  const message = text.trim();
+  const only = new RegExp(`^(?:use|switch to|with) ${AGENT}[.!]?$`, "i").exec(message);
+  if (only) return { provider: AGENT_WORDS[only[1]!.toLowerCase()]!, rest: "" };
+  const lead = new RegExp(`^(?:use |with )?${AGENT}\\s*[:,]\\s+([\\s\\S]+)$`, "i").exec(message);
+  if (lead) return { provider: AGENT_WORDS[lead[1]!.toLowerCase()]!, rest: lead[2]!.trim() };
   return undefined;
 }

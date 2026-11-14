@@ -1,15 +1,17 @@
 import type { APIInteractionGuildMember, GuildMember } from "discord.js";
+import type { Store } from "./store.js";
 
 export type Member = GuildMember | APIInteractionGuildMember | null | undefined;
 
 /**
- * Who may do what. Anyone with the AgentDock User role can open tasks and connect their own
- * agents. The bot's owner also manages server-wide settings such as alerts.
+ * Who may use this bot's agents. They run on the owner's machine, so the owner decides: the
+ * roles and people picked in /agents, and the other bots allowed to hand work over. Nobody
+ * else gets an answer.
  */
 export class Access {
   constructor(
     private readonly ownerId: () => string,
-    private readonly roleId: () => string | undefined,
+    private readonly store: Store,
   ) {}
 
   isOwner(userId: string): boolean {
@@ -17,22 +19,38 @@ export class Access {
     return owner !== "" && userId === owner;
   }
 
+  get roles(): string[] {
+    return this.list("allowedRoles");
+  }
+
+  get users(): string[] {
+    return this.list("allowedUsers");
+  }
+
+  /** Other agents' bots that may mention this one to hand it work. */
+  get bots(): string[] {
+    return this.list("allowedBots");
+  }
+
+  set(kind: "allowedRoles" | "allowedUsers" | "allowedBots", ids: string[]) {
+    this.store.setSetting(kind, JSON.stringify([...new Set(ids)]));
+  }
+
   canUse(userId: string, member: Member): boolean {
-    return this.isOwner(userId) || hasRole(member, this.roleId());
+    if (this.isOwner(userId) || this.users.includes(userId) || this.bots.includes(userId)) return true;
+    if (!member) return false;
+    const allowed = this.roles;
+    // Interactions can carry raw member data, where roles are a plain ID list.
+    const roles = member.roles;
+    return Array.isArray(roles) ? roles.some((id) => allowed.includes(id)) : allowed.some((id) => roles.cache.has(id));
   }
 
-  /**
-   * An agent runs on its owner's machine, so others may ping it only once its owner shares it:
-   * with everyone who can use AgentDock, or with the holders of the agent's own users role.
-   */
-  canPing(userId: string, member: Member, agent: { ownerId: string; shared: boolean; usersRoleId: string | null }): boolean {
-    if (!this.canUse(userId, member)) return false;
-    return userId === agent.ownerId || agent.shared || hasRole(member, agent.usersRoleId ?? undefined);
+  private list(key: string): string[] {
+    try {
+      const value: unknown = JSON.parse(this.store.setting(key) ?? "[]");
+      return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+    } catch {
+      return [];
+    }
   }
-}
-
-function hasRole(member: Member, roleId: string | undefined): boolean {
-  if (!roleId || !member) return false;
-  // Interactions can carry raw member data, where roles are a plain ID list.
-  return Array.isArray(member.roles) ? member.roles.includes(roleId) : member.roles.cache.has(roleId);
 }

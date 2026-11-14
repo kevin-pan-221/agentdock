@@ -15,25 +15,23 @@ import {
   type MessageActionRowComponentBuilder,
 } from "discord.js";
 import type { Access } from "./access.js";
-import { CEILING_NAMES, clip, PROVIDER_NAMES } from "./agents/types.js";
+import { CEILING_NAMES, clip } from "./agents/types.js";
 import type { Prompts } from "./discord/prompts.js";
 import { ChatReply } from "./discord/render.js";
 import type { StatusTag, TasksChannel } from "./discord/setup.js";
-import type { Voices } from "./discord/voices.js";
+import { threadSink } from "./discord/voices.js";
 import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
 import type { Agent, PermissionLevel, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
 import { toDiscord } from "./discord/format.js";
-import { MemberNames, plainMentions } from "./discord/names.js";
+import { MemberNames } from "./discord/names.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
 const UNTITLED = "New task";
 /** How much of the thread an agent is shown when it's pinged. */
 const CONTEXT_MESSAGES = 50;
 const CONTEXT_CHARS = 12_000;
-/** Agents may hand work to each other this many times in a row before a person has to step in. */
-const MAX_HANDOFFS = 3;
 /** Past this, whoever asked gets pinged when the agent finishes, so they can walk away. */
 const DONE_PING_AFTER_MS = 2 * 60_000;
 
@@ -74,53 +72,53 @@ export class Router {
   private readonly active = new Map<string, ActiveTurn>();
   private readonly waiting = new Map<string, WaitingForProject>();
   private readonly modelCache = new Map<string, { at: number; models: ModelOption[] }>();
-  /** Agent-to-agent hand-offs in a row, per thread; a person's message resets it. */
-  private readonly handoffs = new Map<string, number>();
   /** The tag each post should show next, while a tag change is on its way to Discord. */
   private readonly tagWanted = new Map<string, SessionStatus>();
 
   constructor(
     private readonly store: Store,
-    private readonly host: (deviceId: string) => AgentHost | undefined,
+    /** This machine, where the bot's agents run. */
+    private readonly host: AgentHost,
     private readonly prompts: Prompts,
     private readonly access: Access,
-    private readonly voices: Voices,
+    /** The bot's own mention, for telling people how to reach it. */
+    private readonly me: () => string,
   ) {}
 
   /**
-   * A message that pings one or more agents. Agents only work in #tasks: a ping anywhere else
-   * opens a #tasks post with the request, and the original channel gets a link to it.
-   * Returns false when it pings none.
+   * A request for an agent. In a thread it runs there. Elsewhere it gets a thread of its own: a
+   * post in the server's #tasks channel when there is one, otherwise a thread on the message.
    */
-  async handle(message: Message, agents: Agent[], text: string, tasks: TasksChannel): Promise<boolean> {
-    if (!agents.length) return false;
+  async handle(
+    message: Message,
+    agent: Agent,
+    text: string,
+    tasks: TasksChannel | undefined,
+    /** Told the new thread's ID when one is opened for the request. */
+    opened: (threadId: string) => void = () => {},
+  ): Promise<void> {
     const channel = message.channel;
-    if (channel.isThread()) this.handoffs.delete(channel.id);
+    const inThread = channel.isThread() ? channel : undefined;
     const intent = parseIntent(text);
-    if (intent) {
-      const inTask = channel.isThread() && channel.parentId === tasks.id ? channel : undefined;
-      const unhandled: Agent[] = [];
-      for (const agent of agents) if (!(await this.control(message, agent, intent, inTask))) unhandled.push(agent);
-      if (!unhandled.length) return true;
-      agents = unhandled;
+    if (intent && (await this.control(message, agent, intent, inThread))) return;
+    if (inThread) {
+      this.store.createThread({ threadId: inThread.id, ownerId: message.author.id });
+      await this.ping(inThread, agent, message, text);
+      return;
     }
-    if (channel.isThread() && channel.parentId === tasks.id) {
-      this.store.createThread({ threadId: channel.id, ownerId: message.author.id });
-      for (const agent of agents) await this.ping(channel, agent, message, text);
-      return true;
+    // Say no here, before opening a thread that nothing would run in.
+    const refusal = this.refusal(agent, message);
+    if (refusal) return void (await message.reply({ content: refusal, allowedMentions: NO_MENTIONS }).catch(() => {}));
+    let thread: AnyThreadChannel;
+    if (tasks) {
+      thread = await this.openFrom(tasks, message, text);
+      await message.reply({ content: `Started in ${thread}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
+    } else {
+      thread = await message.startThread({ name: clip(text.split("\n")[0] || UNTITLED, 90) });
+      this.store.createThread({ threadId: thread.id, ownerId: message.author.id });
     }
-    // Say no here, before opening a post that nothing would run in.
-    const ready: Agent[] = [];
-    for (const agent of agents) {
-      const refusal = this.refusal(agent, message);
-      if (refusal) await message.reply({ content: refusal, allowedMentions: NO_MENTIONS }).catch(() => {});
-      else ready.push(agent);
-    }
-    if (!ready.length) return true;
-    const thread = await this.openFrom(tasks, message, text);
-    await message.reply({ content: `Started in ${thread}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
-    for (const agent of ready) await this.ping(thread, agent, message, text);
-    return true;
+    opened(thread.id);
+    await this.ping(thread, agent, message, text);
   }
 
   /** Handles the directory picker and its "new directory" form; false when the interaction isn't one. */
@@ -151,7 +149,7 @@ export class Router {
       await interaction.deferUpdate();
       const name = interaction.fields.getTextInputValue("name").trim();
       try {
-        const host = this.host(agent.deviceId);
+        const host = this.host;
         if (!host?.online) throw new Error(`**${agent.name}**'s machine is offline.`);
         project = await host.createProject(name);
       } catch (error) {
@@ -162,7 +160,7 @@ export class Router {
     if (!project) return true;
     this.waiting.delete(key);
     await this.setDirectory(threadId, agent, project, interaction.user.id, interaction.channel?.isThread() ? interaction.channel : undefined);
-    const next = waiting ? "" : ` Ping <@&${agent.roleId}> with your request to start.`;
+    const next = waiting ? "" : ` Mention ${this.me()} with your request to start.`;
     const made = fromForm ? "a new directory, " : "";
     const done = { content: `**${agent.name}** will work in ${made}\`${project}\`.${next}`, components: [], allowedMentions: NO_MENTIONS };
     if (interaction.isStringSelectMenu()) await interaction.update(done);
@@ -193,11 +191,11 @@ export class Router {
         const doing = waiting ? "waiting for an answer" : turn.lastStep ?? "thinking";
         return `**${agent.name}** is working in <#${threadId}> · ${formatDuration(Date.now() - turn.started)} · ${turn.steps} step${turn.steps === 1 ? "" : "s"} · ${doing}`;
       });
-      await reply(`${lines.join("\n")}\n-# I'll pass your message on when it's done. Say "@${agent.name} stop" to interrupt.`);
+      await reply(`${lines.join("\n")}\n-# I'll pass your message on when it's done. Say "${this.me()} stop" to interrupt.`);
       return true;
     }
     if (!thread) {
-      await reply(`Say that in the #tasks post where **${agent.name}** should work.`);
+      await reply(`Say that in the thread where **${agent.name}** should work.`);
       return true;
     }
     const owner = this.store.thread(thread.id)?.ownerId;
@@ -206,10 +204,10 @@ export class Router {
       return true;
     }
     if (this.active.has(`${thread.id}:${agent.id}`)) {
-      await reply(`**${agent.name}** is working; say "@${agent.name} stop" first.`);
+      await reply(`**${agent.name}** is working; say "${this.me()} stop" first.`);
       return true;
     }
-    const host = this.host(agent.deviceId);
+    const host = this.host;
     if (!host?.online) {
       await reply(`**${agent.name}**'s machine is offline.`);
       return true;
@@ -232,7 +230,7 @@ export class Router {
       const wanted = intent.directory!.toLowerCase();
       const match = projects.find((project) => project.toLowerCase() === wanted);
       if (!match) {
-        await reply(`There's no \`${intent.directory}\` on ${agent.name}'s machine. Say "@${agent.name} new directory ${intent.directory}" to make one.`);
+        await reply(`There's no \`${intent.directory}\` on ${agent.name}'s machine. Say "${this.me()} new directory ${intent.directory}" to make one.`);
         return true;
       }
       directory = match;
@@ -290,7 +288,7 @@ export class Router {
       if (!agent) return [];
       const running = this.active.has(`${threadId}:${agent.id}`);
       const status = (session.status === "working" || session.status === "waiting") && !running ? "stopped" : session.status;
-      const offline = this.host(agent.deviceId)?.online ? "" : " · its machine is offline";
+      const offline = this.host.online ? "" : " · its machine is offline";
       return [`**${agent.name}**${session.project ? ` in \`${session.project}\`` : ""} · ${status}${offline}`];
     });
   }
@@ -299,7 +297,7 @@ export class Router {
   async models(agent: Agent): Promise<ModelOption[]> {
     const cached = this.modelCache.get(agent.id);
     if (cached && cached.at > Date.now() - 10 * 60_000) return cached.models;
-    const host = this.host(agent.deviceId);
+    const host = this.host;
     if (!host?.online) throw new Error(`**${agent.name}**'s machine is offline.`);
     const models = await host.models(agent.provider);
     this.modelCache.set(agent.id, { at: Date.now(), models });
@@ -307,17 +305,15 @@ export class Router {
   }
 
   async usage(agent: Agent): Promise<Usage | undefined> {
-    const host = this.host(agent.deviceId);
+    const host = this.host;
     if (!host?.online) throw new Error("its machine is offline");
     return host.usage(agent.provider);
   }
 
   /** One agent at a glance: where it runs, its settings, and what it's doing. */
-  agentStatus(agent: Agent, machine: string): string {
-    const online = this.host(agent.deviceId)?.online ?? false;
-    const allows = this.host(agent.deviceId)?.allows;
+  agentStatus(agent: Agent): string {
+    const allows = this.host.allows;
     const level = { ask: "asks before commands and edits", edits: "edits without asking", full: "never asks" }[agent.permission];
-    const sharing = agent.shared ? "shared with everyone" : agent.usersRoleId ? `shared with <@&${agent.usersRoleId}>` : "owner only";
     const sessions = this.store.sessionsForAgent(agent.id);
     const busy = sessions.filter((session) => this.active.has(`${session.threadId}:${agent.id}`));
     const now = busy.map((session) => {
@@ -329,9 +325,7 @@ export class Router {
       .slice(0, 5)
       .map((session) => `- <#${session.threadId}>${session.project ? ` · \`${session.project}\`` : ""} · ${session.status === "working" || session.status === "waiting" ? "stopped" : session.status}`);
     return [
-      `**${agent.name}** · ${PROVIDER_NAMES[agent.provider]} · <@${agent.ownerId}>'s`,
-      `${online ? "🟢 Online" : "⚫ Offline"} on ${machine}${allows && allows !== "full" ? ` · that machine allows ${CEILING_NAMES[allows]}` : ""}`,
-      `Model: ${agent.model ? `\`${agent.model}\`` : "its default"} · ${level} · ${sharing}`,
+      `**${agent.name}** · model: ${agent.model ? `\`${agent.model}\`` : "its default"} · ${level}${allows !== "full" ? ` · this machine allows ${CEILING_NAMES[allows]}` : ""}`,
       busy.length ? `**Working now**\n${now.join("\n")}` : "Not working on anything right now.",
       ...(recent.length ? [`**Recent threads**\n${recent.join("\n")}`] : []),
     ].join("\n");
@@ -352,10 +346,9 @@ export class Router {
 
   /** Why this person can't use this agent right now, if they can't. */
   private refusal(agent: Agent, message: Message): string | undefined {
-    if (!this.access.canPing(message.author.id, message.member, agent))
-      return `**${agent.name}** runs on <@${agent.ownerId}>'s machine and isn't shared. They can share it with \`/agents share\`.`;
-    if (!this.host(agent.deviceId)?.online)
-      return `**${agent.name}** is offline: its machine isn't connected right now. <@${agent.ownerId}> can start it with \`agentdock start\`.`;
+    if (!this.access.canUse(message.author.id, message.member))
+      return `These are <@${agent.ownerId}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents.`;
+    if (!this.host.online) return `**${agent.name}** isn't available on <@${agent.ownerId}>'s machine right now.`;
     return undefined;
   }
 
@@ -389,7 +382,7 @@ export class Router {
     reply: (content: string) => Promise<unknown>,
     queued: () => Promise<unknown>,
   ) {
-    const host = this.host(agent.deviceId)!;
+    const host = this.host;
     const key = `${thread.id}:${agent.id}`;
     const turn = this.active.get(key);
     if (turn) {
@@ -417,13 +410,9 @@ export class Router {
   }
 
   private briefing(agent: Agent): string {
-    const allows = this.host(agent.deviceId)?.allows;
-    const others = this.store
-      .agents()
-      .filter((other) => other.id !== agent.id)
-      .map((other) => `@${other.name}`);
+    const allows = this.host.allows;
     return [
-      `[AgentDock: you are "${agent.name}", and your replies are posted in a Discord thread.`,
+      `[AgentDock: you are ${agent.name}, working for people in a Discord thread, where your replies are posted.`,
       "Discord can't show Markdown tables or links to local files: use short lists, and paths relative to the repository.",
       "To notify someone in the server, write @ and their name in plain text, like @amy (not <@...>).",
       ...(allows === "read"
@@ -431,15 +420,12 @@ export class Router {
         : allows === "edits"
           ? ["This machine allows changing files but not running commands: say so rather than trying to run one."]
           : []),
-      others.length
-        ? `To hand something to another agent here, mention it by name (${others.join(", ")}); it gets your whole reply.]`
-        : "]",
+      "Other people's agents are bots in the server too: mention one the same way to hand it something.]",
     ].join(" ");
   }
 
-  /** Names known before an agent writes anything: every agent, and the people in this conversation. */
+  /** Names known before an agent writes anything: the people in this conversation. */
   private async mentionables(thread: AnyThreadChannel, agent: Agent, pingerId: string) {
-    const agents = this.store.agents().map((other) => ({ name: other.name, mention: `<@&${other.roleId}>` }));
     const people = new Set([pingerId, agent.ownerId, this.store.thread(thread.id)?.ownerId].filter((id): id is string => Boolean(id)));
     const named = await Promise.all(
       [...people].map(async (id) => {
@@ -447,40 +433,7 @@ export class Router {
         return member ? [member.displayName, member.user.username].map((name) => ({ name, mention: `<@${id}>` })) : [];
       }),
     );
-    return [...agents, ...named.flat()];
-  }
-
-  private mentionedAgents(text: string, from: Agent): Agent[] {
-    const lower = plainMentions(text).toLowerCase();
-    return this.store
-      .agents()
-      .filter((other) => other.id !== from.id)
-      .filter((other) => lower.includes(`@${other.name.toLowerCase()}`) || text.includes(`<@&${other.roleId}>`));
-  }
-
-  /** Passes one agent's reply to another it mentioned, within the hand-off limit and the target's sharing. */
-  /**
-   * `startedBy` is the person whose request began this chain. The hand-off counts as theirs, not
-   * as the first agent's owner's: otherwise someone an agent is shared with could have it mention
-   * its owner's other agents and borrow the owner's access and automatic approvals.
-   */
-  private async forward(thread: AnyThreadChannel, from: Agent, to: Agent, said: string, startedBy: string) {
-    const note = (content: string) => thread.send({ content: `-# ${content}`, allowedMentions: NO_MENTIONS }).catch(() => {});
-    const count = (this.handoffs.get(thread.id) ?? 0) + 1;
-    if (count > MAX_HANDOFFS)
-      return note(`Not passing this to **${to.name}**: the agents have handed off ${MAX_HANDOFFS} times in a row. Ping it yourself to go on.`);
-    this.handoffs.set(thread.id, count);
-    const starter = await thread.guild.members.fetch(startedBy).catch(() => null);
-    if (!this.access.canPing(startedBy, starter, to))
-      return note(`**${from.name}** mentioned **${to.name}**, but it isn't shared with <@${startedBy}>, who asked.`);
-    if (!this.host(to.deviceId)?.online) return note(`**${from.name}** mentioned **${to.name}**, but its machine is offline.`);
-    const ping: WaitingForProject = {
-      text: `${from.name} (another agent in this thread) wrote this and mentioned you:\n${said.length > 6_000 ? `${said.slice(0, 6_000)}…` : said}`,
-      userId: startedBy,
-      messageId: thread.lastMessageId ?? "0",
-    };
-    await note(`Passed to **${to.name}**.`);
-    await this.begin(thread, to, ping, note, () => note(`**${to.name}** will see it when it's done.`));
+    return named.flat();
   }
 
   /** For /directory: a dropdown that moves an agent to another directory in this thread, or why it can't. */
@@ -490,7 +443,7 @@ export class Router {
     if (userId !== thread.ownerId && userId !== agent.ownerId && !this.access.isOwner(userId))
       return { content: `Only <@${thread.ownerId}>, who opened this post, or <@${agent.ownerId}> can change **${agent.name}**'s directory here.` };
     if (this.active.has(`${threadId}:${agent.id}`)) return { content: `**${agent.name}** is working; \`/stop\` it first.` };
-    const host = this.host(agent.deviceId);
+    const host = this.host;
     if (!host?.online) return { content: `**${agent.name}**'s machine is offline, so its directories can't be listed.` };
     const projects = await host.projects();
     return pickerMessage(agent, projects, this.store.session(threadId, agent.id)?.project ?? null);
@@ -511,13 +464,16 @@ export class Router {
 
   private async run(thread: AnyThreadChannel, agent: Agent, ping: WaitingForProject): Promise<void> {
     const key = `${thread.id}:${agent.id}`;
-    const host = this.host(agent.deviceId);
+    const host = this.host;
     const session = this.session(thread.id, agent);
     if (!host || !session.project) return;
     const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], started: Date.now(), steps: 0 };
     this.active.set(key, turn);
+    // What the agent has seen of the thread: the request at first, then its own reply too, so the
+    // next turn's context is only what others said since.
+    let seen = ping.messageId;
     const save = (status: SessionStatus, sessionId = session.sessionId) => {
-      this.store.saveSession({ ...session, sessionId, status, seenMessageId: ping.messageId });
+      this.store.saveSession({ ...session, sessionId, status, seenMessageId: seen });
       this.setTag(thread, status);
     };
     // Only the thread's context has to be ready before the agent starts; renaming the post,
@@ -529,7 +485,7 @@ export class Router {
     const [asked, known, sink] = await Promise.all([
       this.withContext(thread, agent, session, ping),
       this.mentionables(thread, agent, ping.userId),
-      this.voices.sink(thread, agent, (userId) => people.list.some((entry) => entry.mention === `<@${userId}>`)),
+      threadSink(thread, (userId) => people.list.some((entry) => entry.mention === `<@${userId}>`)),
     ]);
     people.list.push(...known);
     // A new session learns once where its replies go, so it writes for Discord from the start.
@@ -552,7 +508,7 @@ export class Router {
     const typingTimer = setInterval(typing, 8_000);
     typingTimer.unref();
     if (ping.carriedOver)
-      reply.note(`In \`${session.project}\`, where ${agent.name} worked last. Say "@${agent.name} work in …" to switch.`);
+      reply.note(`In \`${session.project}\`, where ${agent.name} worked last. Say "${this.me()} work in …" to switch.`);
     const audience = (userIds: string[]) => ({ agentName: agent.name, userIds: [...new Set(userIds)] });
     const waitForPerson = async <T>(ask: () => Promise<T>): Promise<T> => {
       await reply.flush();
@@ -604,8 +560,9 @@ export class Router {
     // After a long task, whoever asked is mentioned in the last message, so they hear it's done.
     const long = Date.now() - started >= DONE_PING_AFTER_MS;
     const asker = long ? `<@${ping.userId}> · ` : "";
-    if (result.status === "completed") await reply.finish(`${asker}${where} · ${took} · ping @${agent.name} to continue`);
-    else if (result.status === "interrupted") await reply.finish(`${where} · stopped after ${took}`);
+    const who = `${agent.name} ${where}`;
+    if (result.status === "completed") await reply.finish(`${asker}${who} · ${took} · mention me to continue`);
+    else if (result.status === "interrupted") await reply.finish(`${who} · stopped after ${took}`);
     else {
       await reply.flush();
       await thread.send({
@@ -615,10 +572,8 @@ export class Router {
     }
     this.active.delete(key);
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
-    await save(status, result.sessionId ?? session.sessionId);
-    // An agent that mentions another agent hands it the reply, as if its owner had pinged it.
-    if (result.status === "completed")
-      for (const other of this.mentionedAgents(reply.text, agent)) await this.forward(thread, agent, other, reply.text, ping.userId);
+    seen = thread.lastMessageId ?? seen;
+    save(status, result.sessionId ?? session.sessionId);
     // Pings that came in while the agent worked go to it together, in order.
     const last = turn.queue.at(-1);
     if (last) void this.run(thread, agent, { ...last, text: turn.queue.map((queued) => queued.text).join("\n\n") });
@@ -636,7 +591,7 @@ export class Router {
     const seen = session.seenMessageId ? BigInt(session.seenMessageId) : 0n;
     const lines = [...(fetched?.values() ?? [])]
       .filter((message) => BigInt(message.id) > seen)
-      .filter((message) => message.content.trim() && !(message.webhookId && message.author.username === agent.name))
+      .filter((message) => message.content.trim())
       .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
       .map((message) => `${message.member?.displayName ?? message.author.displayName}: ${message.cleanContent}`);
     const author = (await thread.guild.members.fetch(ping.userId).catch(() => null))?.displayName ?? "Someone";

@@ -59,7 +59,8 @@ export class MemberNames {
       const member =
         found.find((candidate) => [candidate.user.username, candidate.user.globalName, candidate.displayName].some((label) => label && plain(label) === wanted)) ??
         (found.length === 1 ? found[0] : undefined);
-      if (member && !member.user.bot) this.list.push({ name, mention: `<@${member.id}>` });
+      // Bots count too: mentioning someone else's agent bot is how work is handed to it.
+      if (member) this.list.push({ name, mention: `<@${member.id}>` });
     } catch {
       // Not found, or Discord said no: the name stays plain text.
     }
