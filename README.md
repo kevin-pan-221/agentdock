@@ -21,7 +21,7 @@ The first run downloads about 300 MB (most of it is Claude Code, which Anthropic
 1. Open <https://discord.com/developers/applications> and click **New Application**. Its name is what people will @mention.
 2. Go to **Bot**, click **Reset Token**, and copy the token.
 3. Run `agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents (and tells you if Claude Code still needs `/login`), asks which folder holds your repos (agents work only in the folders inside it), who may use your bot and what its agents may do, and prints an invite link.
-4. Open the invite link to add your bot to a server. That needs the Manage Server permission there; otherwise send the link to someone who has it. The bot asks only to read and send messages and to create threads.
+4. Open the invite link to add your bot to a server. That needs the Manage Server permission there; otherwise send the link to someone who has it. The bot asks to read and send messages, create threads, and manage roles (only to give each of its agents an @name role, below).
 5. Run `agentdock start`. Your bot is online while that's running.
 
 Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; everything after is automatic. Every AgentDock bot's `/help` shows these steps, so anyone in the server can follow them.
@@ -50,7 +50,9 @@ A few short phrases are handled by the bot itself rather than passed to the agen
 
 When an agent wants to run a command or change files, you and whoever asked get an "Approval needed" card and answer in the thread: **yes**, **no**, or **always**. Questions from the agent work the same way: reply with an option's number or your own words.
 
-A bot's own agents work together too: each knows the others on its bot, and when one mentions another (`@Codex`, `@Antigravity`) in a finished reply, the bot hands it the reply in the same thread. With more than one of a bot's agents in a thread, each message starts with the agent's name.
+Each agent also gets its own @name in the server, from the bot's name without "agents": `kpan-agents` brings `@kpan-claude`, `@kpan-codex` and `@kpan-antigravity`, one for each agent picked at setup. Mention one to go straight to that agent; mention two (`@kpan-codex @kpan-antigravity review this`) and both work in one thread. These are roles nobody holds, so mentioning one notifies no one. A bot added before this needs the Manage Roles permission granted once (Server Settings → Roles → its role), then a restart.
+
+A bot's own agents work together too: each knows the others on its bot by their @names, and when one mentions another in a finished reply, the bot hands it the reply in the same thread. With more than one of a bot's agents in a thread, each message starts with the agent's name.
 
 Several people's bots can work in one thread: mention each, or have one agent mention another's bot to hand it something. A bot brought in by another bot works for the person driving that thread, so it answers only if that person is on its owner's list; bots hand off at most three times in a row before a person has to step in.
 

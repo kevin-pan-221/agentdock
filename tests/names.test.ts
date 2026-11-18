@@ -3,8 +3,13 @@ import { test } from "node:test";
 import type { Guild } from "discord.js";
 import { MemberNames } from "../src/discord/names.js";
 
-const guild = (members: { id: string; username: string; displayName: string; bot?: boolean }[], searches: string[]) =>
+const guild = (
+  members: { id: string; username: string; displayName: string; bot?: boolean }[],
+  searches: string[],
+  roles: { id: string; name: string; mentionable: boolean; managed: boolean }[] = [],
+) =>
   ({
+    roles: { cache: { find: (match: (role: (typeof roles)[number]) => boolean) => roles.find(match) } },
     members: {
       search: async ({ query }: { query: string }) => {
         searches.push(query);
@@ -15,7 +20,7 @@ const guild = (members: { id: string; username: string; displayName: string; bot
         );
       },
     },
-  }) as unknown as Pick<Guild, "members">;
+  }) as unknown as Pick<Guild, "members" | "roles">;
 
 test("@names are looked up once each, by exact username or display name", async () => {
   const searches: string[] = [];
@@ -43,4 +48,19 @@ test("punctuation in usernames doesn't stop a match, and a single search result 
   names.scan("@bubby, the keys are exposed");
   await names.settle();
   assert.deepEqual(names.list, [{ name: "bubby", mention: "<@7>" }]);
+});
+
+test("someone's agent by its @name is its role, without searching members", async () => {
+  const searches: string[] = [];
+  const names = new MemberNames(
+    guild([{ id: "1", username: "bub", displayName: "Bub" }], searches, [
+      { id: "50", name: "bub-codex", mentionable: true, managed: false },
+      { id: "51", name: "bub-agents", mentionable: false, managed: true },
+    ]),
+    [],
+  );
+  names.scan("@bub-codex can you review this? thanks @bub.");
+  await names.settle();
+  assert.deepEqual(searches, ["bub"]);
+  assert.deepEqual(names.list.map((entry) => `${entry.name}=${entry.mention}`), ["bub-codex=<@&50>", "bub=<@1>"]);
 });

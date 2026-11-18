@@ -9,11 +9,12 @@ import {
   type ChatInputCommandInteraction,
   type Interaction,
   type MessageActionRowComponentBuilder,
+  type MessageComponentInteraction,
 } from "discord.js";
 import type { Audience } from "../access.js";
 import { LEVEL_NAMES, LEVELS, type Level, type Usage } from "../agents/types.js";
 import type { Agent } from "../store.js";
-import type { CommandContext } from "./commands.js";
+import { agentNames, type CommandContext } from "./commands.js";
 
 type Row = ActionRowBuilder<MessageActionRowComponentBuilder>;
 interface View {
@@ -49,13 +50,17 @@ export class AgentsPanel {
 
   async open(interaction: ChatInputCommandInteraction) {
     const owner = this.context.access.isOwner(interaction.user.id);
-    const view = owner ? this.home() : { content: this.summary(interaction), components: [] };
+    const view = owner ? this.home(interaction.guildId) : { content: this.summary(interaction), components: [] };
     await interaction.reply({ ...view, flags: MessageFlags.Ephemeral, allowedMentions: NONE });
   }
 
   /** Handles the panel's menus and buttons; false when the interaction isn't one of them. */
   async handle(interaction: Interaction): Promise<boolean> {
     if (!interaction.isMessageComponent() || !interaction.customId.startsWith("panel:")) return false;
+    return this.handleComponent(interaction);
+  }
+
+  private async handleComponent(interaction: MessageComponentInteraction): Promise<boolean> {
     const { store, access, router } = this.context;
     if (!access.isOwner(interaction.user.id)) {
       await interaction.reply({ content: "Only the bot's owner can change its settings.", flags: MessageFlags.Ephemeral });
@@ -108,7 +113,7 @@ export class AgentsPanel {
       await interaction.editReply({ ...(await this.agentView(store.agent(agent.id)!, note)), allowedMentions: NONE });
       return true;
     }
-    await interaction.update({ ...this.home(), allowedMentions: NONE });
+    await interaction.update({ ...this.home(interaction.guildId), allowedMentions: NONE });
     return true;
   }
 
@@ -116,16 +121,18 @@ export class AgentsPanel {
   private summary(interaction: ChatInputCommandInteraction): string {
     const { store, access } = this.context;
     const allowed = access.canUse(interaction.user.id, interaction.member);
+    const names = agentNames(this.context, interaction.guildId);
     return [
       `These are <@${this.context.ownerId()}>'s agents: ${store.agents().map((agent) => agent.name).join(", ") || "none set up"}.`,
       allowed
-        ? `You can use them (${LEVEL_NAMES[access.level].label.toLowerCase()}): mention ${this.context.me()} with what you'd like done. /help shows what else you can say.`
+        ? `You can use them (${LEVEL_NAMES[access.level].label.toLowerCase()}): mention ${this.context.me()}${names.length ? `, or one of them by name (${names.join(", ")}),` : ""} with what you'd like done. /help shows what else you can say.`
         : "You're not on the list to use them. Their owner can add you, or one of your roles, here.",
     ].join("\n");
   }
 
-  private home(): View {
+  private home(guildId: string | null): View {
     const { store, access, router } = this.context;
+    const names = agentNames(this.context, guildId);
     const agents = store.agents();
     const chosen = defaultAgent(store.setting("defaultAgent"), agents);
     const busy = agents.reduce((count, agent) => count + router.busyIn(agent).length, 0);
@@ -133,6 +140,9 @@ export class AgentsPanel {
     const capped = access.chosenLevel !== level;
     const content = [
       `${this.context.me()} · ${agents.map((agent) => `${agent.name}${agent.id === chosen?.id ? " (default)" : ""}`).join(", ") || "no agents found on this machine"} · ${busy ? `🟡 working in ${busy} thread${busy === 1 ? "" : "s"}` : "🟢 ready"}`,
+      names.length
+        ? `-# People can also mention each agent by name: ${names.join(", ")}`
+        : `-# Give me the Manage Roles permission and restart me to add an @name for each agent, like @…-codex.`,
       "",
       `**Who can use it:** ${AUDIENCES[access.audience].label}`,
       `**What agents may do:** ${LEVEL_NAMES[level].label}${capped ? ` (capped on your machine; ${LEVEL_NAMES[access.chosenLevel].label} is set here)` : ""}`,

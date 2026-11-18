@@ -1,12 +1,13 @@
 import type { Guild } from "discord.js";
+import { isAliasName } from "./aliases.js";
 
 export interface Mentionable {
   name: string;
   mention: string;
 }
 
-/** Discord usernames: lowercase letters, digits, "_" and "."; display names that are one word. */
-const NAME = /(?:^|[^\w<@])@([A-Za-z0-9_.]{2,32})/g;
+/** Discord usernames: lowercase letters, digits, "_" and "."; display names that are one word; agents' @names like "amy-codex". */
+const NAME = /(?:^|[^\w<@])@([A-Za-z0-9_.-]{2,100})/g;
 const NEVER = new Set(["everyone", "here"]);
 
 /**
@@ -28,7 +29,7 @@ export class MemberNames {
   private readonly pending: Promise<void>[] = [];
 
   constructor(
-    private readonly guild: Pick<Guild, "members">,
+    private readonly guild: Pick<Guild, "members" | "roles">,
     known: Mentionable[],
   ) {
     this.list = [...known];
@@ -37,7 +38,7 @@ export class MemberNames {
   /** Starts looking up any new @names in the text; cheap to call on every update. */
   scan(text: string) {
     for (const match of plainMentions(text).matchAll(NAME)) {
-      const name = match[1]!.replace(/\.+$/, "");
+      const name = match[1]!.replace(/[.-]+$/, "");
       const key = name.toLowerCase();
       if (NEVER.has(key) || this.tried.has(key) || this.list.some((known) => known.name.toLowerCase() === key)) continue;
       this.tried.add(key);
@@ -51,6 +52,11 @@ export class MemberNames {
   }
 
   private async lookUp(name: string) {
+    // Someone's agent by its @name ("@amy-codex"): a role nobody holds, standing for that agent.
+    if (isAliasName(name)) {
+      const role = this.guild.roles.cache.find((candidate) => candidate.mentionable && !candidate.managed && candidate.name.toLowerCase() === name.toLowerCase());
+      if (role) return void this.list.push({ name, mention: `<@&${role.id}>` });
+    }
     try {
       const found = [...(await this.guild.members.search({ query: name, limit: 10 })).values()];
       // Usernames often carry punctuation ("_bubby."), so compare letters and digits only; when
