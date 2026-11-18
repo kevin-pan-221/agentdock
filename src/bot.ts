@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import {
-  ChannelType,
   Client,
   Events,
   GatewayIntentBits,
@@ -20,6 +19,7 @@ import { CodexAppServer, CodexRunner } from "./agents/codex.js";
 import { clip, PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./agents/types.js";
 import { Alerts, RepoWatcher } from "./alerts.js";
 import { aliasBot, Aliases } from "./discord/aliases.js";
+import { ensureSharedChannels, sharedChannel } from "./discord/channels.js";
 import { leadingMentions, readableRequest } from "./discord/mentions.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
@@ -120,7 +120,9 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     const channel = await client.channels.fetch(channelId).catch(() => null);
     if (channel && "send" in channel && typeof channel.send === "function") await channel.send({ embeds, allowedMentions: { parse: [] } });
   });
-  const context: CommandContext = { store, router, access, alerts, aliases, ownerId: () => ownerId, me };
+  /** Per server, what's missing of #tasks and #alerts, for /agents settings. */
+  const channelNotes = new Map<string, string[]>();
+  const context: CommandContext = { store, router, access, alerts, aliases, ownerId: () => ownerId, me, channelNotes: (guildId) => channelNotes.get(guildId) ?? [] };
   const panel = new AgentsPanel(context);
   const handoffs = new Map<string, number>();
 
@@ -163,6 +165,13 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     await guild.commands.set(COMMANDS).catch((error: unknown) => console.error(`Couldn't add my commands in ${guild.name}: ${error instanceof Error ? error.message : error}`));
     const problem = await aliases.sync(guild, store.agents()).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
     if (problem) console.warn(problem);
+    // In the background: making a channel waits a moment in case another bot is making it too.
+    void ensureSharedChannels(guild)
+      .catch((error: unknown) => [`Couldn't check for #tasks and #alerts: ${error instanceof Error ? error.message : String(error)}`])
+      .then((problems) => {
+        channelNotes.set(guild.id, problems);
+        for (const note of problems) console.warn(`${guild.name}: ${note}`);
+      });
   }
 
   client.on(Events.InteractionCreate, async (interaction) => {
@@ -352,7 +361,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   /** The server's #tasks text channel, when this bot can open threads in it. */
   function tasksChannel(message: Message): TextChannel | undefined {
     const me = message.guild?.members.me;
-    const channel = message.guild?.channels.cache.find((candidate): candidate is TextChannel => candidate.type === ChannelType.GuildText && candidate.name === "tasks");
+    const channel = message.guild ? sharedChannel(message.guild, "tasks") : undefined;
     if (!channel || !me) return undefined;
     const needed = [
       PermissionFlagsBits.ViewChannel,

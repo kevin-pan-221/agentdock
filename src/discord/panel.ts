@@ -133,6 +133,7 @@ export class AgentsPanel {
   private home(guildId: string | null): View {
     const { store, access, router } = this.context;
     const names = agentNames(this.context, guildId);
+    const channelNotes = guildId ? this.context.channelNotes(guildId) : [];
     const agents = store.agents();
     const chosen = defaultAgent(store.setting("defaultAgent"), agents);
     const busy = agents.reduce((count, agent) => count + router.busyIn(agent).length, 0);
@@ -147,6 +148,7 @@ export class AgentsPanel {
       `**Who can use it:** ${AUDIENCES[access.audience].label}`,
       `**What agents may do:** ${LEVEL_NAMES[level].label}${capped ? ` (capped on your machine; ${LEVEL_NAMES[access.chosenLevel].label} is set here)` : ""}`,
       "-# The same for everyone who can use it, you included. When something needs approval, you or whoever asked can answer.",
+      ...channelNotes.map((note) => `-# ⚠️ ${note}`),
     ].join("\n");
     const rows: Row[] = [
       row(

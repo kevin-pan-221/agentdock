@@ -36,7 +36,8 @@ Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; e
 
 Mention your bot anywhere with what you want, e.g. `@amy-agents fix the flaky login test`. It answers in a thread, and every task gets its own:
 
-- If the server has a `#tasks` text channel, tasks are threads there. Ask in `#tasks` and the thread starts on your message; ask anywhere else and the thread opens in `#tasks` with a link back.
+- Every AgentDock bot in a server shares one `#tasks` and one `#alerts` channel, found by name. When a bot starts or joins a server and one is missing, it creates it if it has the Manage Channels permission (the invite doesn't ask for it); otherwise its owner sees what's missing in the bot's log and in `/agents settings`. When several channels share the name, every bot uses the oldest.
+- With a `#tasks` channel, tasks are threads there. Ask in `#tasks` and the thread starts on your message; ask anywhere else and the thread opens in `#tasks` with a link back. Without one, the thread starts on your message.
 - Without one, the thread starts on your message.
 
 Mention it again in the thread to follow up. Mention two bots in one message and both work in that same thread. A bot's agents work in as many threads at once as you like: Claude in two, or Antigravity in one and Claude in another. Picking the bot's role from autocomplete (it has the same name) works too.
@@ -87,14 +88,14 @@ While an agent works, the bot shows a small card: the agent, its model, the dire
 
 ## GitHub alerts
 
-`/alerts connect repo:<GitHub link>` posts a repository's pull request activity (opened, merged, closed, reviews, review comments) in the channel or thread where you run it. It uses your `gh` login on your machine, so only you, the bot's owner, can set it up.
+`/alerts connect repo:<GitHub link> channel:#alerts` posts a repository's pull request activity (opened, merged, closed, reviews, review comments) in the channel or thread you pick, usually the shared `#alerts`. A repo posts in one place: to move it, `/alerts disconnect` it and connect it again with the new channel. It uses your `gh` login on your machine, so only you, the bot's owner, can set it up.
 
 Instant alerts need two separate things, one on each side:
 
 - **Discord:** your bot needs the **Manage Webhooks** permission in that channel (for a thread, in the channel it's in). The invite doesn't ask for it, since it lets a bot post under any name; a server admin can grant it to your bot's role in Server Settings → Roles, or for one channel in its Edit Channel → Permissions. Being an admin of the repo on GitHub doesn't grant it.
 - **GitHub:** your `gh` login must be an admin of the repo, with the webhook scope (`gh auth refresh -s admin:repo_hook`).
 
-With both, GitHub posts straight to Discord: alerts arrive instantly, even while your bot is offline. Otherwise, including other people's public repos, your bot checks the repo every couple of minutes while it runs and catches up on what it missed after a restart, and `/alerts connect` says which side is missing what. Run it again once that's fixed to switch to instant alerts; nothing is posted twice.
+With both, GitHub posts straight to Discord: alerts arrive instantly, even while your bot is offline. Otherwise, including other people's public repos, your bot checks the repo every couple of minutes while it runs and catches up on what it missed after a restart, and `/alerts connect` says which side is missing what. Run it again with the same channel once that's fixed to switch to instant alerts; nothing is posted twice.
 
 `/alerts list` shows which is which; `/alerts disconnect` stops either.
 

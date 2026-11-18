@@ -234,6 +234,6 @@ test("not-instant explanations say which side is missing something, and how to r
   assert.equal(result.outcome === "watching" && result.blocker.side, "github");
   const github = notInstant(result.outcome === "watching" ? result.blocker : { side: "github", reason: "" });
   assert.match(github, /^On GitHub's side: the GitHub login on AgentDock's machine isn't an admin/);
-  assert.match(github, /run `\/alerts connect` here again to switch to instant alerts; nothing is posted twice/);
+  assert.match(github, /run `\/alerts connect` again with the same channel to switch to instant alerts; nothing is posted twice/);
   assert.match(notInstant({ side: "discord", reason: "I don't have Discord's **Manage Webhooks** permission in #general." }), /^On Discord's side: I don't have Discord's \*\*Manage Webhooks\*\*/);
 });

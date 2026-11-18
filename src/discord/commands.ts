@@ -1,4 +1,5 @@
 import {
+  ChannelType,
   ForumChannel,
   MessageFlags,
   NewsChannel,
@@ -10,7 +11,7 @@ import {
 } from "discord.js";
 import type { Access } from "../access.js";
 import { NPX_AGENTDOCK } from "../command.js";
-import { AlertError, type AlertChannel, type Alerts, type Blocker } from "../alerts.js";
+import { AlertError, parseRepo, type AlertChannel, type Alerts, type Blocker } from "../alerts.js";
 import { aliasBot } from "./aliases.js";
 import type { Router } from "../router.js";
 import type { Agent, Store } from "../store.js";
@@ -39,12 +40,19 @@ export const COMMANDS = [
   new SlashCommandBuilder().setName("help").setDescription("How to talk to this bot's agents, and how to get your own"),
   new SlashCommandBuilder()
     .setName("alerts")
-    .setDescription("GitHub pull request alerts in this channel (bot owner only)")
+    .setDescription("GitHub pull request alerts, in a channel you pick (bot owner only)")
     .addSubcommand((sub) =>
       sub
         .setName("connect")
-        .setDescription("Post a repository's pull request activity in this channel")
-        .addStringOption((option) => option.setName("repo").setDescription("GitHub link or owner/name").setRequired(true)),
+        .setDescription("Post a repository's pull request activity in a channel you pick")
+        .addStringOption((option) => option.setName("repo").setDescription("GitHub link or owner/name").setRequired(true))
+        .addChannelOption((option) =>
+          option
+            .setName("channel")
+            .setDescription("Where its alerts go, like #alerts")
+            .setRequired(true)
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.PublicThread, ChannelType.PrivateThread, ChannelType.AnnouncementThread),
+        ),
     )
     .addSubcommand((sub) =>
       sub
@@ -66,6 +74,8 @@ export interface CommandContext {
   alerts: Alerts;
   /** Each agent's @name role per server. */
   aliases: Aliases;
+  /** What's missing of the shared #tasks and #alerts channels in a server, and why. */
+  channelNotes(guildId: string): string[];
   ownerId(): string;
   /** The bot's own mention. */
   me(): string;
@@ -198,16 +208,23 @@ export async function handleAutocomplete(interaction: AutocompleteInteraction, c
  * Where alerts go: this channel or thread. Webhooks (instant alerts) belong to a channel, so a
  * thread uses its parent's; when the bot may not make them, `noWebhooks` says what's missing.
  */
-function alertChannel(interaction: ChatInputCommandInteraction): AlertChannel | undefined {
-  const channel = interaction.channel;
-  if (!channel || !("send" in channel)) return undefined;
+async function alertChannel(interaction: ChatInputCommandInteraction): Promise<AlertChannel | string> {
+  const picked = interaction.options.getChannel("channel", true);
+  const channel = await interaction.guild?.channels.fetch(picked.id).catch(() => null);
   const me = interaction.guild?.members.me;
+  if (!channel || !me || !("send" in channel)) return `I can't find ${picked}, or can't post there.`;
+  const canPost = channel.permissionsFor(me).has([
+    PermissionFlagsBits.ViewChannel,
+    channel.isThread() ? PermissionFlagsBits.SendMessagesInThreads : PermissionFlagsBits.SendMessages,
+    PermissionFlagsBits.EmbedLinks,
+  ]);
+  if (!canPost) return `I can't post in ${channel}: I need View Channel, ${channel.isThread() ? "Send Messages in Threads" : "Send Messages"} and Embed Links there.`;
   const thread = channel.isThread() ? channel : undefined;
   const owner = thread ? thread.parent : channel;
   if (!(owner instanceof TextChannel || owner instanceof NewsChannel || owner instanceof ForumChannel) || !me)
     return {
       id: channel.id,
-      noWebhooks: "this kind of channel can't take webhooks. Connect from a text channel, or a thread in one, for instant alerts.",
+      noWebhooks: "this kind of channel can't take webhooks. Pick a text channel, or a thread in one, for instant alerts.",
     };
   if (!owner.permissionsFor(me).has(PermissionFlagsBits.ManageWebhooks)) {
     const role = me.roles.botRole;
@@ -234,7 +251,7 @@ function alertChannel(interaction: ChatInputCommandInteraction): AlertChannel | 
 /** Why alerts aren't instant, and how to make them so. */
 export function notInstant(blocker: Blocker): string {
   const what = blocker.side === "discord" ? "On Discord's side" : "On GitHub's side";
-  return `${what}: ${blocker.reason.replace(/^GitHub said no: /, "")}\nOnce that's sorted, run \`/alerts connect\` here again to switch to instant alerts; nothing is posted twice.`;
+  return `${what}: ${blocker.reason.replace(/^GitHub said no: /, "")}\nOnce that's sorted, run \`/alerts connect\` again with the same channel to switch to instant alerts; nothing is posted twice.`;
 }
 
 async function alertsCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {
@@ -253,19 +270,23 @@ async function alertsCommand(interaction: ChatInputCommandInteraction, context: 
       const removed = await context.alerts.disconnect(repo);
       return await reply(removed ? `Disconnected \`${repo}\`.` : `\`${repo}\` wasn't connected.`);
     }
-    const channel = alertChannel(interaction);
-    if (!channel) return await reply("I can't post in this channel.");
+    const channel = await alertChannel(interaction);
+    if (typeof channel === "string") return await reply(channel);
+    // A repo posts to one place; moving it is disconnect then connect, so nothing goes to both.
+    const existing = context.alerts.repos().find((connected) => connected.repo.toLowerCase() === parseRepo(repo)?.toLowerCase());
+    if (existing?.channelId && existing.channelId !== channel.id)
+      return await reply(`\`${existing.repo}\` already posts in <#${existing.channelId}>. To move it, \`/alerts disconnect\` it, then connect it again with <#${channel.id}>.`);
     const result = await context.alerts.connect(repo, channel);
+    const where = `<#${channel.id}>`;
     if (result.outcome === "already")
       return await reply(
         result.how === "webhook"
-          ? `\`${result.repo}\` is already connected, with instant alerts.`
-          : `\`${result.repo}\` is already connected, checked every ~2 minutes while I'm running.${result.blocker ? `\n${notInstant(result.blocker)}` : ""}`,
+          ? `\`${result.repo}\` already posts in ${where}, with instant alerts.`
+          : `\`${result.repo}\` already posts in ${where}, checked every ~2 minutes while I'm running.${result.blocker ? `\n${notInstant(result.blocker)}` : ""}`,
       );
-    if (result.outcome === "connected")
-      return await reply(`Pull request activity from \`${result.repo}\` will appear in this ${result.inThread ? "thread" : "channel"} right away, even while I'm offline.`);
+    if (result.outcome === "connected") return await reply(`Pull request activity from \`${result.repo}\` will appear in ${where} right away, even while I'm offline.`);
     const lines = [
-      `Watching \`${result.repo}\`: new pull requests, merges, reviews and review comments show up here within a few minutes while I'm running, and I catch up on what I missed after a restart.`,
+      `Watching \`${result.repo}\`: new pull requests, merges, reviews and review comments show up in ${where} within a few minutes while I'm running, and I catch up on what I missed after a restart.`,
       "",
       notInstant(result.blocker),
     ];
@@ -273,7 +294,7 @@ async function alertsCommand(interaction: ChatInputCommandInteraction, context: 
     if (result.manual)
       lines.push(
         "",
-        `For instant alerts, an admin of \`${result.repo}\` can add a webhook at ${result.manual.settingsUrl}: payload URL below, content type \`application/json\`, events **Pull requests**, **Pull request reviews**, **Pull request review comments**. Then disconnect and connect again here, so nothing is posted twice.`,
+        `For instant alerts, an admin of \`${result.repo}\` can add a webhook at ${result.manual.settingsUrl}: payload URL below, content type \`application/json\`, events **Pull requests**, **Pull request reviews**, **Pull request review comments**. Then disconnect and connect again with the same channel, so nothing is posted twice.`,
         "```",
         result.manual.payloadUrl,
         "```",
