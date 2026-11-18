@@ -1,4 +1,5 @@
 import {
+  ForumChannel,
   MessageFlags,
   NewsChannel,
   PermissionFlagsBits,
@@ -9,7 +10,7 @@ import {
 } from "discord.js";
 import type { Access } from "../access.js";
 import { NPX_AGENTDOCK } from "../command.js";
-import { AlertError, type AlertChannel, type Alerts } from "../alerts.js";
+import { AlertError, type AlertChannel, type Alerts, type Blocker } from "../alerts.js";
 import type { Router } from "../router.js";
 import type { Store } from "../store.js";
 import type { Aliases } from "./aliases.js";
@@ -131,20 +132,47 @@ export async function handleAutocomplete(interaction: AutocompleteInteraction, c
   );
 }
 
-/** Where alerts go: this channel, with webhooks for instant alerts when the bot may make them here. */
+/**
+ * Where alerts go: this channel or thread. Webhooks (instant alerts) belong to a channel, so a
+ * thread uses its parent's; when the bot may not make them, `noWebhooks` says what's missing.
+ */
 function alertChannel(interaction: ChatInputCommandInteraction): AlertChannel | undefined {
   const channel = interaction.channel;
   if (!channel || !("send" in channel)) return undefined;
   const me = interaction.guild?.members.me;
-  if ((channel instanceof TextChannel || channel instanceof NewsChannel) && me && channel.permissionsFor(me).has(PermissionFlagsBits.ManageWebhooks))
+  const thread = channel.isThread() ? channel : undefined;
+  const owner = thread ? thread.parent : channel;
+  if (!(owner instanceof TextChannel || owner instanceof NewsChannel || owner instanceof ForumChannel) || !me)
     return {
       id: channel.id,
-      webhooks: {
-        fetch: async () => new Map((await channel.fetchWebhooks()).entries()),
-        create: () => channel.createWebhook({ name: "GitHub", reason: "Pull request alerts" }),
-      },
+      noWebhooks: "this kind of channel can't take webhooks. Connect from a text channel, or a thread in one, for instant alerts.",
     };
-  return { id: channel.id };
+  if (!owner.permissionsFor(me).has(PermissionFlagsBits.ManageWebhooks)) {
+    const role = me.roles.botRole;
+    return {
+      id: channel.id,
+      noWebhooks: [
+        `I don't have Discord's **Manage Webhooks** permission in ${owner}${thread ? " (a thread's alerts come through its channel)" : ""}.`,
+        `This is a Discord permission: being an admin of the repo on GitHub doesn't grant it.`,
+        `A server admin can give it to ${role ? `${role}` : "my role"} in Server Settings → Roles, or just for ${owner} in its Edit Channel → Permissions.`,
+      ].join(" "),
+    };
+  }
+  return {
+    id: channel.id,
+    ...(thread ? { threadId: thread.id } : {}),
+    webhooks: {
+      channelId: owner.id,
+      fetch: async () => new Map((await owner.fetchWebhooks()).entries()),
+      create: () => owner.createWebhook({ name: "GitHub", reason: "Pull request alerts" }),
+    },
+  };
+}
+
+/** Why alerts aren't instant, and how to make them so. */
+export function notInstant(blocker: Blocker): string {
+  const what = blocker.side === "discord" ? "On Discord's side" : "On GitHub's side";
+  return `${what}: ${blocker.reason.replace(/^GitHub said no: /, "")}\nOnce that's sorted, run \`/alerts connect\` here again to switch to instant alerts; nothing is posted twice.`;
 }
 
 async function alertsCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {
@@ -166,11 +194,18 @@ async function alertsCommand(interaction: ChatInputCommandInteraction, context: 
     const channel = alertChannel(interaction);
     if (!channel) return await reply("I can't post in this channel.");
     const result = await context.alerts.connect(repo, channel);
-    if (result.outcome === "already") return await reply(`\`${result.repo}\` is already connected${result.how === "watching" ? " (watched)" : ""}.`);
-    if (result.outcome === "connected") return await reply(`Pull request activity from \`${result.repo}\` will appear here right away, even while I'm offline.`);
+    if (result.outcome === "already")
+      return await reply(
+        result.how === "webhook"
+          ? `\`${result.repo}\` is already connected, with instant alerts.`
+          : `\`${result.repo}\` is already connected, checked every ~2 minutes while I'm running.${result.blocker ? `\n${notInstant(result.blocker)}` : ""}`,
+      );
+    if (result.outcome === "connected")
+      return await reply(`Pull request activity from \`${result.repo}\` will appear in this ${result.inThread ? "thread" : "channel"} right away, even while I'm offline.`);
     const lines = [
       `Watching \`${result.repo}\`: new pull requests, merges, reviews and review comments show up here within a few minutes while I'm running, and I catch up on what I missed after a restart.`,
-      `-# Not instant because ${result.reason.replace(/^GitHub said no: /, "").replace(/\.$/, "")}.`,
+      "",
+      notInstant(result.blocker),
     ];
     // The payload URL can post into this channel, so it only ever goes to the owner, privately.
     if (result.manual)

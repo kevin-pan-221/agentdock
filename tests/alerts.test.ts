@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AlertError, Alerts, eventEmbed, parseRepo, RepoWatcher } from "../src/alerts.js";
+import { notInstant } from "../src/discord/commands.js";
 import { Store } from "../src/store.js";
 
 /** A channel where the bot may create webhooks. */
 const channel = {
   id: "c1",
   webhooks: {
+    channelId: "c1",
     fetch: async () => new Map(),
     create: async () => ({ id: "w1", url: "https://discord.com/api/webhooks/w1/secret" }) as never,
   },
@@ -180,4 +182,58 @@ test("in a channel where the bot can't make webhooks, it watches without asking 
   assert.equal(result.outcome === "watching" && result.manual, undefined);
   assert.equal(calls.some((args) => args.includes("POST")), false);
   assert.deepEqual(store.watchedRepos(), [{ repo: "octo/repo", lastEventId: null, channelId: "c2" }]);
+});
+
+/** A thread in #c1: alerts go to the thread through #c1's webhook. */
+function threadIn(created: string[]) {
+  return {
+    id: "t1",
+    threadId: "t1",
+    webhooks: {
+      channelId: "c1",
+      fetch: async () => new Map(created.map((id) => [id, { id, token: "secret", url: `https://discord.com/api/webhooks/${id}/secret` }])) as never,
+      create: async () => (created.push("w1"), { id: "w1", token: "secret", url: "https://discord.com/api/webhooks/w1/secret" }) as never,
+    },
+  };
+}
+
+test("connecting in a thread posts there through the parent channel's webhook", async () => {
+  const store = new Store(":memory:");
+  const calls: string[][] = [];
+  const alerts = new Alerts(store, async (args) => (calls.push(args), args.includes("POST") ? JSON.stringify({ id: calls.length }) : ""));
+  const created: string[] = [];
+  const result = await alerts.connect("octo/repo", threadIn(created));
+  assert.deepEqual(result, { outcome: "connected", repo: "octo/repo", inThread: true });
+  assert.ok(calls[0]?.includes("config[url]=https://discord.com/api/webhooks/w1/secret/github?thread_id=t1"), "Discord's thread_id delivers into the thread");
+  assert.deepEqual(alerts.repos(), [{ repo: "octo/repo", channelId: "t1", how: "webhook" }]);
+  await alerts.connect("octo/other", threadIn(created));
+  assert.deepEqual(created, ["w1"], "the parent channel's webhook is made once and reused");
+});
+
+test("a repo watched in a thread upgrades to instant once webhooks are possible, without posting twice", async () => {
+  const store = new Store(":memory:");
+  const alerts = new Alerts(store, async (args) =>
+    args.includes("POST") ? JSON.stringify({ id: 9 }) : args[1]?.endsWith("events?per_page=1") ? "[]" : "octo/repo",
+  );
+  const noPermission = { id: "t1", noWebhooks: "I don't have Discord's **Manage Webhooks** permission in #general." };
+  const first = await alerts.connect("octo/repo", noPermission);
+  assert.equal(first.outcome === "watching" && first.blocker.side, "discord");
+  const again = await alerts.connect("octo/repo", noPermission);
+  assert.deepEqual(again, { outcome: "already", repo: "octo/repo", how: "watching", blocker: { side: "discord", reason: noPermission.noWebhooks } }, "connecting again says why it's still not instant");
+  assert.equal((await alerts.connect("octo/repo", threadIn([]))).outcome, "connected");
+  assert.deepEqual(store.watchedRepos(), [], "the watcher stops, so nothing is posted twice");
+  assert.deepEqual(alerts.repos(), [{ repo: "octo/repo", channelId: "t1", how: "webhook" }]);
+});
+
+test("not-instant explanations say which side is missing something, and how to retry", async () => {
+  const alerts = new Alerts(new Store(":memory:"), async (args) => {
+    if (args.includes("POST")) throw new AlertError("GitHub said no: the GitHub login on AgentDock's machine isn't an admin of that repository.", "refused");
+    return args[1]?.endsWith("events?per_page=1") ? "[]" : "octo/repo";
+  });
+  const result = await alerts.connect("octo/repo", channel);
+  assert.equal(result.outcome === "watching" && result.blocker.side, "github");
+  const github = notInstant(result.outcome === "watching" ? result.blocker : { side: "github", reason: "" });
+  assert.match(github, /^On GitHub's side: the GitHub login on AgentDock's machine isn't an admin/);
+  assert.match(github, /run `\/alerts connect` here again to switch to instant alerts; nothing is posted twice/);
+  assert.match(notInstant({ side: "discord", reason: "I don't have Discord's **Manage Webhooks** permission in #general." }), /^On Discord's side: I don't have Discord's \*\*Manage Webhooks\*\*/);
 });
