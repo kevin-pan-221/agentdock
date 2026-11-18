@@ -81,6 +81,8 @@ As a safety net in case your Discord account is ever taken over, `npx github:kev
 
 Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 
+The bot's status shows each connected agent's five-hour and weekly percentage used, refreshed every five minutes. `n/a` means the agent doesn't report that limit (including Antigravity); `/agents` → Usage shows the detailed limits and reset times. These subscription percentages are visible to people who can see the bot in Discord.
+
 While an agent works, the bot shows a small card: the agent, its model, the directory, and what it's doing in plain words ("running tests"), never the command itself. It ends as Done, Stopped or Couldn't finish, with the time taken.
 
 ## GitHub alerts
@@ -97,6 +99,7 @@ While an agent works, the bot shows a small card: the agent, its model, the dire
 - Agents run as you, on your machine. Only add people you'd let work in your repositories.
 - If your bot restarts mid-task, that turn is marked stopped; mention the bot to continue its session.
 - `~/.agentdock/` holds your bot token, settings, state and Antigravity sign-in. Set `AGENTDOCK_HOME` to run a second bot with its own.
+- The terminal prints timestamped JSON routing logs with message IDs: receipt, mention matching, ignored reasons, chosen agents, threads, queues, directory prompts and turn starts/finishes. Gateway reconnects and request errors are logged too. Message bodies aren't included. To keep logs across restarts, start with `npm start 2>&1 | tee -a agentdock.log` from this checkout. Search for a Discord message ID to trace its route; `request.dispatched` means routing returned, while `turn.started` means an agent turn began.
 
 ## Development
 

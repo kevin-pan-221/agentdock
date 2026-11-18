@@ -1,3 +1,4 @@
+import { routingLog } from "./discord/routingLog.js";
 import {
   ForumChannel,
   MessageFlags,
@@ -115,10 +116,16 @@ export class Router {
     // "@me web" while this agent is asking where to work answers the question.
     if (inThread && this.asking.has(`${inThread.id}:${agent.id}`) && (await this.answerDirectory(message, text, { agent }))) return;
     const intent = parseIntent(text);
-    if (intent && (await this.control(message, agent, intent, inThread, requester))) return;
+    if (intent && (await this.control(message, agent, intent, inThread, requester))) {
+      routingLog("request.control", { messageId: message.id, agentId: agent.id, intent: intent.kind });
+      return;
+    }
     // Say no here, before opening a thread that nothing would run in.
     const refusal = this.refusal(agent, requester);
-    if (refusal) return void (await message.reply({ content: refusal, allowedMentions: NO_MENTIONS }).catch(() => {}));
+    if (refusal) {
+      routingLog("request.refused", { messageId: message.id, agentId: agent.id, reason: refusal });
+      return void (await message.reply({ content: refusal, allowedMentions: NO_MENTIONS }).catch(() => {}));
+    }
     const target = inThread ?? (await thread());
     this.store.createThread({ threadId: target.id, ownerId: requester.id });
     await this.ping(target, agent, message, text, requester);
@@ -411,6 +418,7 @@ export class Router {
     const turn = this.active.get(key);
     if (turn) {
       turn.queue.push(ping);
+      routingLog("request.queued", { messageId: ping.messageId, threadId: thread.id, agentId: agent.id, queueLength: turn.queue.length });
       await queued();
       return;
     }
@@ -433,6 +441,7 @@ export class Router {
     }
     // Otherwise ask, once per thread: one answer serves every agent waiting there. Anything said
     // while it waits joins the request, and gets a reply saying what's still needed.
+    routingLog("request.waiting_directory", { messageId: ping.messageId, threadId: thread.id, agentId: agent.id });
     const waiting = this.asking.get(key);
     const askedAlready = [...this.asking.keys()].some((other) => other.startsWith(`${thread.id}:`));
     const still = "Reply with a directory's name, `none` if this doesn't need one, or `new my-app`.";
@@ -546,6 +555,7 @@ export class Router {
     const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], started: Date.now(), steps: 0 };
     void acknowledge(ping.messages);
     this.active.set(key, turn);
+    routingLog("turn.started", { messageId: ping.messageId, threadId: thread.id, agentId: agent.id });
     // What the agent has seen of the thread: the request at first, then its own reply too, so the
     // next turn's context is only what others said since.
     let seen = ping.messageId;
@@ -662,6 +672,7 @@ export class Router {
     if (result.status === "completed")
       for (const other of this.mentionedSiblings(reply.text, agent, thread.guildId)) await this.handOver(thread, agent, other, reply.text, ping.userId);
     // Pings that came in while the agent worked go to it together, in order.
+    routingLog("turn.finished", { messageId: ping.messageId, threadId: thread.id, agentId: agent.id, status: result.status });
     const last = turn.queue.at(-1);
     if (last)
       void this.run(thread, agent, {
