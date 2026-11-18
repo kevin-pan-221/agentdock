@@ -5,7 +5,7 @@ import { Access } from "../src/access.js";
 import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
 import type { AgentHost, HostTurn } from "../src/hosts/types.js";
-import { autoApproves, describeStep, Router, timingLine } from "../src/router.js";
+import { autoApproves, describeStep, Router, timingLine, untilStopped } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
 const amysCodex: Agent = { id: "codex", ownerId: "amy", provider: "codex", name: "amy's Codex", model: null };
@@ -565,4 +565,26 @@ test("an agent its owner turned off says so, while stop still works and hand-off
   await h.ping("amy", "and add a test");
   assert.match(h.replies.at(-1) ?? "", /^\*\*amy's Codex\*\* is turned off on this bot right now\. <@amy> can turn it back on with `\/agents enable`\.$/);
   assert.equal(h.turns.length, 1, "no new turn");
+});
+
+test("the first follow-up during a turn hears that the agent is still busy; later ones just queue", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "build the thing");
+  await h.settle();
+  h.turns[0]!.handlers.onActivity("Searching the web for flaky test fixes");
+  await h.ping("amy", "any luck?");
+  assert.match(h.replies.at(-1) ?? "", /amy's Codex\*\* is still on the last request \(\d+s, looking something up online\)\. .*"<@999> stop" to interrupt/);
+  const before = h.replies.length;
+  await h.ping("amy", "also check the docs");
+  assert.equal(h.replies.length, before, "no second note");
+  assert.deepEqual(h.reactions.filter((reaction) => reaction.endsWith("⏳")), ["any luck?:⏳", "also check the docs:⏳"]);
+});
+
+test("a stopped turn frees its thread even when the agent's CLI never winds down", async () => {
+  const never = new Promise<string>(() => {});
+  const stop = new AbortController();
+  const result = untilStopped(never, stop.signal, 20, "stopped");
+  stop.abort();
+  assert.equal(await result, "stopped");
+  assert.equal(await untilStopped(Promise.resolve("done"), new AbortController().signal, 20, "stopped"), "done");
 });

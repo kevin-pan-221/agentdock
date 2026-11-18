@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { AntigravityRunner, antigravitySignedIn, type AntigravityRuntime } from "../src/agents/antigravity.js";
+import { AntigravityRunner, antigravitySignedIn, bounded, type AntigravityRuntime } from "../src/agents/antigravity.js";
 import type { ApprovalRequest, TurnHandlers } from "../src/agents/types.js";
 
 /** The runner launches a binary, so wrap the fake in an executable script. */
@@ -93,4 +93,29 @@ test("AntigravityRunner reads models from runtimes that list them the older way"
   } finally {
     await runner.close();
   }
+});
+
+test("a stop while Antigravity is still opening a session ends the turn right away", async () => {
+  const { runtime, home } = fakeRuntime("FAKE_STALL=1");
+  const runner = new AntigravityRunner(runtime, home);
+  const { handlers } = recorder("deny");
+  const stop = new AbortController();
+  try {
+    const turn = runner.runTurn({ sessionId: null, cwd: tmpdir(), prompt: "go", handlers, signal: stop.signal });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    stop.abort();
+    assert.deepEqual(await turn, { status: "interrupted", sessionId: null });
+  } finally {
+    await runner.close();
+  }
+});
+
+test("bounded gives up on a stuck request after its time, or as soon as it's stopped", async () => {
+  const never = new Promise<never>(() => {});
+  await assert.rejects(bounded(never, 20, "open a session"), /didn't open a session within 0s/);
+  const stop = new AbortController();
+  const stopped = bounded(never, 60_000, "start", stop.signal);
+  stop.abort();
+  await assert.rejects(stopped, /Stopped/);
+  assert.equal(await bounded(Promise.resolve(7), 20, "start"), 7);
 });

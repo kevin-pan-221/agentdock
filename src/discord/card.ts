@@ -8,6 +8,21 @@ export interface CardChannel {
 const COLORS = { working: 0x5865f2, waiting: 0xf0b232, done: 0x23a55a, stopped: 0x80848e, failed: 0xda373c };
 /** Discord rate-limits edits; the step line only needs to be roughly current. */
 const EDIT_EVERY_MS = 3_000;
+/** A slow step (a long web search, a big build) still shows time passing, so it doesn't read as stuck. */
+const TICK_MS = 30_000;
+const STARTING = 'Follow-ups wait until this finishes · mention me with "stop" to interrupt';
+
+/** The card's footer while it works: the latest step, how many, and for how long. */
+export function progressLine(step: string, steps: number, elapsedMs: number): string {
+  const doing = step ? `${step[0]!.toUpperCase()}${step.slice(1)}` : "Thinking";
+  const count = steps ? ` · ${steps} step${steps === 1 ? "" : "s"}` : "";
+  return `${doing}${count} · ${formatElapsed(elapsedMs)}`;
+}
+
+function formatElapsed(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
 
 /**
  * The card that opens each turn: which agent, which model, where, and (in plain words) what it's
@@ -20,13 +35,15 @@ export class WorkingCard {
   private step = "";
   private lastEdit = 0;
   private pending: NodeJS.Timeout | undefined;
+  private ticker: NodeJS.Timeout | undefined;
+  private readonly startedAt = Date.now();
   private ended = false;
 
   constructor(
     private readonly channel: CardChannel,
     private readonly details: { agent: string; model: string; project: string; note?: string },
   ) {
-    this.embed = new EmbedBuilder().setColor(COLORS.working).setTitle("Working").setFooter({ text: "Mention me to send follow-ups while I work." });
+    this.embed = new EmbedBuilder().setColor(COLORS.working).setTitle("Working").setFooter({ text: STARTING });
     this.describe();
   }
 
@@ -46,6 +63,8 @@ export class WorkingCard {
   async start() {
     this.message = await this.channel.send({ embeds: [this.embed], allowedMentions: { parse: [] } }).catch(() => undefined);
     this.lastEdit = Date.now();
+    this.ticker = setInterval(() => this.schedule(), TICK_MS);
+    this.ticker.unref?.();
   }
 
   /** A step, already in plain words ("running tests"); never a command or a path. */
@@ -63,6 +82,7 @@ export class WorkingCard {
   async end(outcome: "done" | "stopped" | "failed", took: string) {
     this.ended = true;
     if (this.pending) clearTimeout(this.pending);
+    if (this.ticker) clearInterval(this.ticker);
     const title = { done: "Done", stopped: "Stopped", failed: "Couldn't finish" }[outcome];
     const steps = this.steps ? ` · ${this.steps} step${this.steps === 1 ? "" : "s"}` : "";
     this.embed.setColor(COLORS[outcome]).setTitle(title).setFooter({ text: `${took}${steps}${outcome === "done" ? " · mention me to continue" : ""}` });
@@ -76,7 +96,9 @@ export class WorkingCard {
       this.pending = undefined;
       if (this.ended) return;
       this.lastEdit = Date.now();
-      if (this.step) this.embed.setFooter({ text: `${this.step[0]!.toUpperCase()}${this.step.slice(1)} · ${this.steps} step${this.steps === 1 ? "" : "s"}` });
+      const elapsed = Date.now() - this.startedAt;
+      // The hint stays until there's progress to show in its place.
+      if (this.step || elapsed >= TICK_MS) this.embed.setFooter({ text: progressLine(this.step, this.steps, elapsed) });
       void this.message?.edit({ embeds: [this.embed] }).catch(() => {});
     }, wait);
     this.pending.unref?.();
