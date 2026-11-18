@@ -1,48 +1,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { directoryQuestion, namedDirectory, readDirectoryAnswer } from "../src/directories.js";
+import { directoryQuestion, readDirectoryAnswer } from "../src/directories.js";
 
 const projects = ["shieldy", "api", "web", "agent-dock", "docs"];
+const listed = projects.slice(0, 3);
 
-test("a request names its directory with 'in', a backtick, 'repo', or a distinctive bare name", () => {
-  assert.equal(namedDirectory("fix the login bug in shieldy", projects), "shieldy");
-  assert.equal(namedDirectory("add a test on the api", projects), "api");
-  assert.equal(namedDirectory("`web`: bump react", projects), "web");
-  assert.equal(namedDirectory("the web repo has a broken build", projects), "web");
-  assert.equal(namedDirectory("why is shieldy slow?", projects), "shieldy", "a long name counts bare");
-  assert.equal(namedDirectory("look at agent-dock's README", projects), "agent-dock");
-  assert.equal(namedDirectory("in Shieldy, rename the util", projects), "shieldy", "any case");
+test("an answer is a number from the list, an exact name, 'none' or 'new …'", () => {
+  assert.deepEqual(readDirectoryAnswer("2", listed, projects), { project: "api" }, "numbered as the question listed them");
+  assert.deepEqual(readDirectoryAnswer("web", listed, projects), { project: "web" });
+  assert.deepEqual(readDirectoryAnswer("`API`.", listed, projects), { project: "api" }, "any case, backticks and a full stop are fine");
+  assert.deepEqual(readDirectoryAnswer("docs", listed, projects), { project: "docs" }, "one past the list, by name");
+  assert.deepEqual(readDirectoryAnswer("work in shieldy", listed, projects), { project: "shieldy" });
+  assert.deepEqual(readDirectoryAnswer("new my-app", listed, projects), { create: "my-app" });
+  assert.deepEqual(readDirectoryAnswer("new directory called scratch", listed, projects), { create: "scratch" });
+  for (const none of ["none", "None.", "`none`"]) assert.deepEqual(readDirectoryAnswer(none, listed, projects), { project: ".none" }, none);
 });
 
-test("short or ambiguous names don't pick a directory by accident", () => {
-  assert.equal(namedDirectory("the api returns 500", projects), undefined, "short names need 'in api'");
-  assert.equal(namedDirectory("fix the web form", projects), undefined);
-  assert.equal(namedDirectory("compare shieldy and agent-dock", projects), undefined, "two named: ask");
-  assert.equal(namedDirectory("copy the auth from shieldy into web", projects), undefined, "two said explicitly: ask");
-  assert.equal(namedDirectory("copy shieldy's auth into web", projects), "web", "said explicitly beats a bare mention");
-  assert.equal(namedDirectory("update shieldy-v2", projects), undefined, "part of a longer name");
-  assert.equal(namedDirectory("open docs.md", projects), undefined, "a file, not the folder");
-  assert.equal(namedDirectory("write the docs", projects), "docs", "a whole word of four letters or more counts");
+test("anything else is no answer: no guessing at close names or sentences", () => {
+  for (const text of ["4", "0", "the web one", "fix the bug in web", "shield", "agent dock", "no repo", "doesn't matter"])
+    assert.equal(readDirectoryAnswer(text, listed, projects), undefined, text);
 });
 
-test("an answer is a name, a sentence naming one, or 'new …'", () => {
-  assert.deepEqual(readDirectoryAnswer("web", projects), { project: "web" });
-  assert.deepEqual(readDirectoryAnswer("`API`.", projects), { project: "api" });
-  assert.deepEqual(readDirectoryAnswer("work in shieldy", projects), { project: "shieldy" });
-  assert.deepEqual(readDirectoryAnswer("the web one", projects), { project: "web" });
-  assert.deepEqual(readDirectoryAnswer("new my-app", projects), { create: "my-app" });
-  assert.deepEqual(readDirectoryAnswer("new directory called scratch", projects), { create: "scratch" });
-  assert.equal(readDirectoryAnswer("the one with the css", projects), undefined);
-  for (const none of ["none", "None.", "no repo", "doesn't matter", "n/a"]) assert.deepEqual(readDirectoryAnswer(none, projects, false), { project: ".none" }, none);
-  assert.equal(readDirectoryAnswer("the web one", projects, false), undefined, "strictly, only a bare name counts");
-  assert.equal(readDirectoryAnswer("fix the bug in web", projects, false), undefined, "a mention naming a directory may be a new request");
-});
-
-test("the question lists the directories most recently changed first, and how to skip it next time", () => {
-  const many = Array.from({ length: 15 }, (_, index) => `repo${index}`);
-  const text = directoryQuestion(many, "@kpan");
-  assert.match(text, /^Which directory is this task in\? Every agent in this thread works there\. Reply with its name, `none` if this doesn't need one, or `new my-app` for a new one\./);
-  assert.match(text, /`repo0`, .*`repo11`, and 3 more\./);
-  assert.match(text, /"@kpan fix the login bug in repo0"/);
-  assert.match(directoryQuestion([], "@kpan"), /There are no directories yet\./);
+test("the question offers none and new first, then the directories by number, most recently changed first", () => {
+  assert.equal(
+    directoryQuestion(["shieldy", "api"], 17),
+    [
+      "Which directory is this task in? Every agent in this thread works there. Reply with one of these:",
+      "- `none`: no directory, for work that doesn't need one",
+      "- `new my-app`: a new directory, called whatever follows `new`",
+      "1. `shieldy`",
+      "2. `api`",
+      "-# Or any of the other 15 by name.",
+    ].join("\n"),
+  );
+  assert.doesNotMatch(directoryQuestion([]), /\d\./, "no directories yet: just none and new");
 });

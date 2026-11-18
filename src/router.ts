@@ -26,7 +26,7 @@ import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
 import type { Agent, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
-import { directoryLabel, directoryQuestion, meansNoDirectory, namedDirectory, NO_DIRECTORY, readDirectoryAnswer } from "./directories.js";
+import { directoryLabel, directoryQuestion, LISTED, meansNoDirectory, NO_DIRECTORY, readDirectoryAnswer } from "./directories.js";
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
@@ -76,6 +76,8 @@ interface WaitingForProject {
 interface Asking {
   userId: string;
   ping?: WaitingForProject;
+  /** The directories the question listed, in order, so "2" means what it showed. */
+  choices: string[];
 }
 
 /**
@@ -138,9 +140,10 @@ export class Router {
   }
 
   /**
-   * A message answering "which directory?" for agents waiting in its thread. `strict` (a message
-   * that mentions the bot, for `agent`) takes only a bare name or "new …"; a plain reply may be a
-   * sentence, and one that names nothing gets told what to say. True when it was handled.
+   * A message answering "which directory?" for agents waiting in its thread: a number from the
+   * list, a name, `none` or "new …", exactly. A plain reply that isn't one gets told what to say;
+   * `strict` (a message mentioning the bot, for `agent`) is passed on instead, as a request
+   * that joins the waiting one. True when it was handled.
    */
   async answerDirectory(message: Message, text = message.content, strict?: { agent: Agent }): Promise<boolean> {
     const thread = message.channel.isThread() ? message.channel : undefined;
@@ -155,11 +158,10 @@ export class Router {
     if (!waiting.length || !this.host.online) return false;
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
     const projects = await this.host.projects();
-    const answer = readDirectoryAnswer(text, projects, !strict);
+    const answer = readDirectoryAnswer(text, waiting[0]!.entry.choices, projects);
     if (!answer) {
       if (strict) return false;
-      const some = projects.slice(0, 8).map((project) => `\`${project}\``);
-      await reply(`I don't have a directory by that name. Reply with ${some.length ? `one of ${some.join(", ")}, or ` : ""}\`new my-app\` to make one.`);
+      await reply("That isn't one of the directories. Reply with a number from the list, a directory's exact name, `none`, or `new my-app` to make one.");
       return true;
     }
     let project: string;
@@ -231,8 +233,10 @@ export class Router {
     const key = `${thread.id}:${agent.id}`;
     if (intent.kind === "switch" && !intent.directory) {
       const current = this.threadDirectory(thread.id);
-      this.asking.set(key, { userId, ping: this.asking.get(key)?.ping });
-      await reply(`${current ? `This thread works in ${directoryLabel(current)}. ` : ""}${directoryQuestion(await host.projects(), this.me())}`);
+      const projects = await host.projects();
+      const choices = projects.slice(0, LISTED);
+      this.asking.set(key, { userId, ping: this.asking.get(key)?.ping, choices });
+      await reply(`${current ? `This thread works in ${directoryLabel(current)}. ` : ""}${directoryQuestion(choices, projects.length)}`);
       return true;
     }
     let directory: string;
@@ -434,8 +438,8 @@ export class Router {
       return void this.run(thread, agent, ping);
     }
     if (current) await reply(`The directory ${directoryLabel(current)} is gone from this machine.`);
-    // A new task's directory: the one its request names, else the only one there is, else ask.
-    const project = namedDirectory(ping.text, projects) ?? (projects.length === 1 ? projects[0] : undefined);
+    // A new task's directory: the only one there is, else ask. Never a guess from the request's wording.
+    const project = projects.length === 1 ? projects[0] : undefined;
     if (project) {
       await this.setThreadDirectory(thread, project, ping.userId);
       this.store.saveSession({ ...this.session(thread.id, agent), project });
@@ -444,14 +448,16 @@ export class Router {
     // Otherwise ask, once per thread: one answer serves every agent waiting there. Anything said
     // while it waits joins the request, and gets a reply saying what's still needed.
     const waiting = this.asking.get(key);
-    const askedAlready = [...this.asking.keys()].some((other) => other.startsWith(`${thread.id}:`));
-    const still = "Reply with a directory's name, `none` if this doesn't need one, or `new my-app`.";
+    const asked = [...this.asking.entries()].find(([other]) => other.startsWith(`${thread.id}:`))?.[1];
+    const still = "Reply with a number from the list or a directory's name, `none` if this doesn't need one, or `new my-app`.";
     if (waiting?.ping) {
       waiting.ping = { ...ping, text: `${waiting.ping.text}\n\n${ping.text}`, messages: [...(waiting.ping.messages ?? []), ...(ping.messages ?? [])] };
       return void (await reply(`I'll start once I know where **${agent.name}** should work. ${still}`));
     }
-    this.asking.set(key, { userId: waiting?.userId ?? ping.userId, ping });
-    if (!askedAlready) await thread.send({ content: directoryQuestion(projects, this.me()), allowedMentions: NO_MENTIONS });
+    // Agents joining a question already asked share its list, so its numbers mean one thing.
+    const choices = asked?.choices ?? projects.slice(0, LISTED);
+    this.asking.set(key, { userId: waiting?.userId ?? ping.userId, ping, choices });
+    if (!asked) await thread.send({ content: directoryQuestion(choices, projects.length), allowedMentions: NO_MENTIONS });
     else await reply(`**${agent.name}** will start too, once you say where. ${still}`);
   }
 
