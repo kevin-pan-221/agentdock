@@ -1,29 +1,15 @@
-import {
-  query as sdkQuery,
-  type CanUseTool,
-  type Options,
-  type PermissionMode,
-  type PermissionResult,
-  type PermissionUpdate,
-  type SDKMessage,
-} from "@anthropic-ai/claude-agent-sdk";
+import type { CanUseTool, Options, PermissionMode, PermissionResult, PermissionUpdate, Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { ClaudeSdk } from "./claudeSdk.js";
 import { clip, type AgentRunner, type ModelOption, type Question, type TurnOptions, type TurnResult, type Usage } from "./types.js";
 
 const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
 type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
 
-/** Starts Claude Code without sending it anything, to ask it about models and usage. */
-async function withIdleClaude<T>(ask: (query: ReturnType<typeof sdkQuery>) => Promise<T>): Promise<T> {
-  const idle = (async function* (): AsyncGenerator<never> {
-    await new Promise(() => {});
-  })();
-  const query = sdkQuery({ prompt: idle as AsyncIterable<never>, options: { permissionMode: "default" } });
-  try {
-    return await ask(query);
-  } finally {
-    query.close();
-  }
+/** The SDK, loaded when first needed, and the user's own `claude` for it to drive. */
+export interface ClaudeInstall {
+  load: () => Promise<Pick<ClaudeSdk, "query">>;
+  executable: string;
 }
 
 /**
@@ -36,25 +22,50 @@ export class ClaudeRunner implements AgentRunner {
 
   constructor(
     private readonly model: string | undefined,
-    private readonly query: QueryFn = sdkQuery,
+    /** Tests pass a stand-in for the SDK's `query`. */
+    private readonly source: ClaudeInstall | QueryFn,
   ) {}
+
+  private query(params: { prompt: string; options?: Options }): AsyncIterable<SDKMessage> {
+    const source = this.source;
+    if (typeof source === "function") return source(params);
+    return (async function* () {
+      const sdk = await source.load();
+      yield* sdk.query({ ...params, options: { ...params.options, pathToClaudeCodeExecutable: source.executable } });
+    })();
+  }
+
+  /** Starts Claude Code without sending it anything, to ask it about models and usage. */
+  private async withIdleClaude<T>(ask: (query: Query) => Promise<T>): Promise<T> {
+    if (typeof this.source === "function") throw new Error("Claude Code isn't available here.");
+    const sdk = await this.source.load();
+    const idle = (async function* (): AsyncGenerator<never> {
+      await new Promise(() => {});
+    })();
+    const query = sdk.query({ prompt: idle as AsyncIterable<never>, options: { permissionMode: "default", pathToClaudeCodeExecutable: this.source.executable } });
+    try {
+      return await ask(query);
+    } finally {
+      query.close();
+    }
+  }
 
   /** Whether Claude Code on this machine has a login to work with. */
   async signedIn(): Promise<boolean> {
-    const account = await withIdleClaude((query) => query.accountInfo());
+    const account = await this.withIdleClaude((query) => query.accountInfo());
     // Other providers (Bedrock, Vertex, gateways) authenticate outside Claude Code.
     if (account.apiProvider && account.apiProvider !== "firstParty") return true;
     return Boolean(account.email || account.apiKeySource || account.tokenSource || account.subscriptionType);
   }
 
   async models(): Promise<ModelOption[]> {
-    const models = await withIdleClaude((query) => query.supportedModels());
+    const models = await this.withIdleClaude((query) => query.supportedModels());
     return models.map((model) => ({ value: model.value, label: model.displayName, isDefault: model.value === "default" }));
   }
 
   async usage(): Promise<Usage | undefined> {
     // The SDK marks this call experimental; if it changes, usage just shows as unavailable.
-    const report = await withIdleClaude((query) => query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }));
+    const report = await this.withIdleClaude((query) => query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }));
     if (!report.rate_limits_available || !report.rate_limits) return undefined;
     const limits = report.rate_limits;
     const windows: Usage["windows"] = [];
