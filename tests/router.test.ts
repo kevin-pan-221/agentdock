@@ -91,9 +91,10 @@ function harness(
   const started: string[] = [];
   /** Reactions the bot put on each request, as "text:emoji" ("-" for removed). */
   const reactions: string[] = [];
-  const ping = async (userId: string, text: string, roles = ["role"], channel: unknown = thread) => {
+  const ping = async (userId: string, text: string, roles = ["role"], channel: unknown = thread, mentioned: string[] = []) => {
     const message = {
       id: String(nextId++),
+      mentions: { users: new Map(mentioned.map((id) => [id, { id }])) },
       url: "https://discord.com/channels/g/general/1",
       author: { id: userId },
       member: { roles },
@@ -522,4 +523,15 @@ test("a mention that isn't an answer while the agent asks gets a reply and joins
   assert.equal(await h.say("amy", "none"), true);
   await h.settle();
   assert.match(h.turns[0]!.prompt, /ask bubby some os questions\n\nabout scheduling$/);
+});
+
+test("people the request mentions can be pinged by name or by the ID an agent copies", async () => {
+  const h = harness(["api"]);
+  h.says.push("@298637267046760450 Question 1: what happens on a page fault?");
+  await h.ping("amy", "can you quiz @bubby on virtual memory", ["role"], h.thread, ["298637267046760450"]);
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 3; i++) await h.settle();
+  assert.match(h.voiced.join("\n"), /^<@298637267046760450> Question 1/);
+  assert.ok(h.pinged.includes("298637267046760450"));
 });
