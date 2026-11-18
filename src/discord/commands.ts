@@ -12,7 +12,7 @@ import {
 import type { Access } from "../access.js";
 import { NPX_AGENTDOCK } from "../command.js";
 import { AlertError, parseRepo, type AlertChannel, type Alerts, type Blocker } from "../alerts.js";
-import { aliasBot } from "./aliases.js";
+import { aliasBot, aliasPrefix, readRename } from "./aliases.js";
 import type { Router } from "../router.js";
 import type { Agent, Store } from "../store.js";
 import type { Aliases } from "./aliases.js";
@@ -34,6 +34,12 @@ export const COMMANDS = [
         .setName("enable")
         .setDescription("Turn an agent back on (bot owner only)")
         .addMentionableOption((option) => option.setName("agent").setDescription("The agent's @name, like @kpan-codex").setRequired(true)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("rename")
+        .setDescription("Change what the agents are called, like @orbit-codex (bot owner only)")
+        .addStringOption((option) => option.setName("name").setDescription("The new name, like orbit; the bot's own name puts it back").setRequired(true).setMaxLength(32)),
     ),
   new SlashCommandBuilder().setName("status").setDescription("What this bot's agents are doing, here or anywhere"),
   new SlashCommandBuilder().setName("stop").setDescription("Stop this bot's agents in this thread"),
@@ -98,7 +104,7 @@ export function help(me: string, agents: string[] = []): string {
     "- Answer my questions and approvals by replying in the thread: `yes`, `no`, `always`, an option's number, or your own words",
     "- Mention several bots in one message and we all work in the same thread; I can mention another bot too, to hand it something",
     "",
-    "**Commands**: `/agents settings` (who can use me, models), `/agents disable` and `/agents enable` with an agent's @name (my owner turns one agent off or back on), `/status`, `/stop`, `/alerts` (GitHub pull requests, for my owner)",
+    "**Commands**: `/agents settings` (who can use me, models), `/agents disable` and `/agents enable` with an agent's @name (my owner turns one agent off or back on), `/agents rename` (my owner changes what we're called), `/status`, `/stop`, `/alerts` (GitHub pull requests, for my owner)",
     "",
     "**Want your own agent bot?** It runs on your machine with the Claude Code, Codex or Antigravity you're signed in to there:",
     "1. At <https://discord.com/developers/applications>, click **New Application** (its name is what people will @mention), then on **Bot**, **Reset Token** and copy it. Keep it secret: never paste it in Discord.",
@@ -133,7 +139,7 @@ export function agentFromMention(
   const tags = (role && "tags" in role ? role.tags : undefined) as { botId?: string; bot_id?: string } | null | undefined;
   const botId = tags?.botId ?? tags?.bot_id;
   if (botId === interaction.client.user.id) return { problem: `That's my own role, for the whole bot.${pick}` };
-  const owner = role && interaction.guild ? aliasBot(interaction.guild, { name: role.name, tags: botId ? { botId } : null }) : undefined;
+  const owner = role && interaction.guild ? aliasBot(interaction.guild, { id: role.id, name: role.name, tags: botId ? { botId } : null }) : undefined;
   if (owner) return { problem: `${role} is one of <@${owner}>'s agents, not mine.${pick}` };
   return { problem: `${role ?? "That"} isn't one of my agents.${pick}` };
 }
@@ -165,6 +171,10 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
     if (interaction.commandName === "agents") {
       const sub = interaction.options.getSubcommand(false) ?? "settings";
       if (sub === "settings") return await panel.open(interaction);
+      if (sub === "rename") {
+        if (!context.access.isOwner(userId)) return await say("Only my owner can rename me.");
+        return await rename(interaction, context);
+      }
       if (!context.access.isOwner(userId)) return await say("Only my owner can turn agents on or off.");
       const found = agentFromMention(context, interaction);
       if ("problem" in found) return await say(found.problem);
@@ -190,6 +200,35 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
     console.error(`/${interaction.commandName} failed`, error);
     if (!interaction.replied && !interaction.deferred) await say("Something went wrong; the details are in the bot's log.").catch(() => {});
   }
+}
+
+/**
+ * `/agents rename`: the agents' @names and the bot's nickname, in every server it's in. The
+ * username is the Discord application's and only changes in the developer portal.
+ */
+async function rename(interaction: ChatInputCommandInteraction, context: CommandContext) {
+  const read = readRename(interaction.options.getString("name", true));
+  if ("problem" in read) return interaction.reply({ content: read.problem, flags: MessageFlags.Ephemeral });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const guilds = [...interaction.client.guilds.cache.values()];
+  // Nothing changes unless the name is free everywhere.
+  const clashes = guilds.map((guild) => context.aliases.clash(guild, read.prefix)).filter((clash): clash is string => Boolean(clash));
+  if (clashes.length) return interaction.editReply({ content: `Can't use **${read.prefix}**: ${clashes.join(" ")}`, allowedMentions: { parse: [] } });
+  context.aliases.setPrefix(read.prefix);
+  const problems = (await Promise.all(guilds.map((guild) => context.aliases.apply(guild, context.store.agents(), true)))).flat();
+  const prefix = context.aliases.prefix();
+  const names = context.store.agents().map((agent) => `@${prefix}-${agent.provider}`);
+  const username = interaction.client.user.username;
+  return interaction.editReply({
+    content: [
+      context.aliases.renamed()
+        ? `I'm **${prefix}-agents** in ${guilds.length === 1 ? "this server" : `all ${guilds.length} servers I'm in`}, and my agents are ${names.join(", ")}. Mentions, threads and sessions carry on as before.`
+        : `Back to my own name: I'm **${username}**, and my agents are ${names.join(", ")}.`,
+      `-# My Discord username stays **${username}**; that one only changes in the developer portal. \`/agents rename name:${aliasPrefix(username)}\` undoes this.`,
+      ...problems.map((problem) => `- ${problem}`),
+    ].join("\n"),
+    allowedMentions: { parse: [] },
+  });
 }
 
 export async function handleAutocomplete(interaction: AutocompleteInteraction, context: CommandContext) {

@@ -1,4 +1,4 @@
-import { aliasName } from "./discord/aliases.js";
+import { aliasPrefix } from "./discord/aliases.js";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -189,13 +189,15 @@ async function setup(values: {
   const state = new Store(join(HOME, "state.sqlite"));
   state.setSetting("audience", audience);
   state.setSetting("level", level);
+  // A name picked with /agents rename outlasts running setup again.
+  const prefix = state.setting("aliasPrefix") ?? aliasPrefix(name);
   state.close();
 
   console.log(
     [
       "",
       `Your bot "${name}" is set up with ${agents.map((agent) => PROVIDER_NAMES[agent]).join(", ")}. ${workingIn(projectsDir)}`,
-      `People mention it as @${name}, or each agent by name: ${agents.map((agent) => `@${aliasName(name, { provider: agent })}`).join(", ")}.`,
+      `People mention it as @${name}, or each agent by name: ${agents.map((agent) => `@${prefix}-${agent}`).join(", ")}.`,
       "",
       "Add it to a server (you need Manage Server there, or send this link to someone who has it):",
       inviteLink(applicationId),

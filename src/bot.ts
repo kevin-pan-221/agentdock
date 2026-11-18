@@ -18,7 +18,7 @@ import { resolveCommand } from "./agents/locate.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
 import { clip, PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./agents/types.js";
 import { Alerts, RepoWatcher } from "./alerts.js";
-import { aliasBot, Aliases } from "./discord/aliases.js";
+import { aliasBot, Aliases, isAliasName, loadBots } from "./discord/aliases.js";
 import { ensureSharedChannels, sharedChannel } from "./discord/channels.js";
 import { leadingMentions, readableRequest } from "./discord/mentions.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
@@ -158,13 +158,16 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     );
   });
 
-  client.on(Events.GuildCreate, (guild) => void joined(guild));
+  client.on(Events.GuildCreate, (guild) => void joined(guild, true));
 
-  /** Commands, and an @name for each agent, in a server the bot is in. */
-  async function joined(guild: Guild) {
+  /**
+   * Commands, and an @name for each agent, in a server the bot is in. A renamed bot takes its
+   * nickname in a server it's new to; elsewhere a nickname someone set since is left alone.
+   */
+  async function joined(guild: Guild, isNew = false) {
     await guild.commands.set(COMMANDS).catch((error: unknown) => console.error(`Couldn't add my commands in ${guild.name}: ${error instanceof Error ? error.message : error}`));
-    const problem = await aliases.sync(guild, store.agents()).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
-    if (problem) console.warn(problem);
+    for (const problem of await aliases.apply(guild, store.agents(), isNew)) console.warn(problem);
+    void loadBots(guild);
     // In the background: making a channel waits a moment in case another bot is making it too.
     void ensureSharedChannels(guild)
       .catch((error: unknown) => [`Couldn't check for #tasks and #alerts: ${error instanceof Error ? error.message : String(error)}`])
@@ -186,6 +189,9 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
 
   client.on(Events.MessageCreate, async (message) => {
     if (!message.guild || !client.user || message.author.id === client.user.id || message.webhookId) return;
+    // An agent @name no bot here holds yet, as far as this bot knows: its bot may be new here.
+    const unplaced = message.mentions.roles.some((role) => !role.tags?.botId && isAliasName(role.name) && !aliases.agentFor(role.guild.id, role.id) && !aliasBot(role.guild, role));
+    if (unplaced) await refreshBots(message.guild);
     const to = addressing(message);
     // "@kpan-codex": a role standing for one of this bot's agents, which goes straight to it.
     const named = to.tokens
@@ -316,6 +322,14 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       if (thread) return thread;
     }
     return undefined;
+  }
+
+  const botsLoaded = new Map<string, number>();
+  /** Reloads a server's bots, at most every few minutes, for an agent @name that's new here. */
+  async function refreshBots(guild: Guild) {
+    if ((botsLoaded.get(guild.id) ?? 0) > Date.now() - 5 * 60_000) return;
+    botsLoaded.set(guild.id, Date.now());
+    await loadBots(guild);
   }
 
   async function threadOf(note: Message): Promise<AnyThreadChannel | undefined> {
