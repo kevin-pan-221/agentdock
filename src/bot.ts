@@ -13,6 +13,7 @@ import {
 import { Access } from "./access.js";
 import { antigravitySignedIn, AntigravityRunner, findAntigravity } from "./agents/antigravity.js";
 import { ClaudeRunner } from "./agents/claude.js";
+import { findClaude, installClaudeSdk, loadClaudeSdk, type ClaudeSdk } from "./agents/claudeSdk.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
 import { clip, PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./agents/types.js";
 import { Alerts, RepoWatcher } from "./alerts.js";
@@ -35,12 +36,16 @@ export interface BotSettings {
   projectsDir: string;
   agents: Provider[];
   codexPath: string;
+  /** The `claude` command, when it isn't on PATH. */
+  claudePath?: string;
   antigravityPath?: string;
   /** A cap on the level, set on this machine; nothing in Discord can raise it. */
   max?: Level;
   /** From before levels: the old machine limit. "read" carries over as Read only. */
   allows?: "read" | "edits" | "full";
 }
+
+export const INSTALL_CLAUDE = "Install Claude Code (https://claude.com/product/claude-code, or `npm install -g @anthropic-ai/claude-code`), run `claude` once to sign in, then start AgentDock again.";
 
 /** Other bots may hand work over this many times in a row before a person has to step in. */
 const MAX_HANDOFFS = 3;
@@ -66,7 +71,17 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   if (settings.allows === "read" && !store.setting("level")) access.chosenLevel = "read";
 
   const runners: Partial<Record<Provider, AgentRunner>> = {};
-  if (settings.agents.includes("claude")) runners.claude = new ClaudeRunner(undefined);
+  if (settings.agents.includes("claude")) {
+    const executable = findClaude(settings.claudePath);
+    if (!executable) console.warn(`Claude Code isn't installed here${settings.claudePath ? ` (looked for ${settings.claudePath})` : ""}. ${INSTALL_CLAUDE}`);
+    // Installed before connecting, so the first request doesn't wait on npm.
+    await installClaudeSdk(home, (message) => console.log(message)).catch((error: unknown) => console.warn(error instanceof Error ? error.message : error));
+    let sdk: Promise<ClaudeSdk> | undefined;
+    runners.claude = new ClaudeRunner(undefined, {
+      load: () => (sdk ??= loadClaudeSdk(home)),
+      executable: executable ?? settings.claudePath ?? "claude",
+    });
+  }
   if (settings.agents.includes("codex")) runners.codex = new CodexRunner(new CodexAppServer(settings.codexPath), undefined);
   if (settings.agents.includes("antigravity")) {
     const runtime = findAntigravity(settings.antigravityPath);

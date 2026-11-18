@@ -16,7 +16,7 @@ There's nothing to install first: `npx` fetches AgentDock and runs it.
 npx github:kevin-pan-221/agentdock setup
 ```
 
-The first run downloads about 300 MB (most of it is Claude Code, which Anthropic's SDK bundles) and takes under a minute; after that it starts in a second. To get a plain `agentdock` command instead, install it once with `npm install -g github:kevin-pan-221/agentdock`. The steps below write `agentdock`; with `npx`, put `npx github:kevin-pan-221/agentdock` in its place.
+The first run downloads about 35 MB; after that it starts in a second. To get a plain `agentdock` command instead, install it once with `npm install -g github:kevin-pan-221/agentdock`. The steps below write `agentdock`; with `npx`, put `npx github:kevin-pan-221/agentdock` in its place.
 
 1. Open <https://discord.com/developers/applications> and click **New Application**. Its name is what people will @mention.
 2. Go to **Bot**, click **Reset Token**, and copy the token.
@@ -25,6 +25,8 @@ The first run downloads about 300 MB (most of it is Claude Code, which Anthropic
 5. Run `agentdock start`. Your bot is online while that's running.
 
 Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; everything after is automatic. Every AgentDock bot's `/help` shows these steps, so anyone in the server can follow them.
+
+**Claude Code** and **Codex** are used as you've installed them: AgentDock runs your own `claude` and `codex`, with their logins. Install them first if you want your bot to use them (`--claude-path` and `--codex-path` point to them if they aren't on your PATH). For Claude, AgentDock also adds Anthropic's Agent SDK to `~/.agentdock` the first time (about 60 MB, a few seconds), without the copy of Claude Code it would otherwise bundle.
 
 **Antigravity** needs Google's runtime and sign-in: `agentdock install antigravity` (about 110 MB; skipped if Agent Director already installed it) and `agentdock login antigravity`.
 

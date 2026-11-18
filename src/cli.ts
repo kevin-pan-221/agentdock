@@ -9,10 +9,11 @@ import { PermissionFlagsBits, REST, Routes } from "discord.js";
 import { antigravitySignedIn, findAntigravity, signInToAntigravity } from "./agents/antigravity.js";
 import { installAntigravity } from "./agents/antigravity-install.js";
 import { ClaudeRunner } from "./agents/claude.js";
+import { findClaude, installClaudeSdk, loadClaudeSdk } from "./agents/claudeSdk.js";
 import { LEVEL_NAMES, LEVELS, PROVIDER_NAMES, PROVIDERS, type Level, type Provider } from "./agents/types.js";
 import type { Audience } from "./access.js";
 import { Store } from "./store.js";
-import { runBot, type BotSettings } from "./bot.js";
+import { INSTALL_CLAUDE, runBot, type BotSettings } from "./bot.js";
 import { Projects } from "./projects.js";
 
 const USAGE = `AgentDock: your own Discord bot for the Claude Code, Codex and Antigravity on this machine.
@@ -34,6 +35,7 @@ Options for start:
   --max <level>             Cap the level on this machine, so nothing in Discord can raise it
                             (read, ask, edits; full removes the cap)
   --codex-path <path>       The Codex CLI, if it isn't on your PATH
+  --claude-path <path>      Claude Code's \`claude\`, if it isn't on your PATH
   --antigravity-path <dir>  Antigravity's runtime folder, if it isn't found on its own`;
 
 /** AGENTDOCK_HOME lets a second bot, or a test, keep its own settings and state. */
@@ -82,6 +84,7 @@ async function main() {
       level: { type: "string" },
       max: { type: "string" },
       "codex-path": { type: "string" },
+      "claude-path": { type: "string" },
       "antigravity-path": { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -118,7 +121,15 @@ async function main() {
   fail(`Unknown command "${command}".\n\n${USAGE}`);
 }
 
-async function setup(values: { projects?: string; agents?: string; who?: string; level?: string; "codex-path"?: string; "antigravity-path"?: string }) {
+async function setup(values: {
+  projects?: string;
+  agents?: string;
+  who?: string;
+  level?: string;
+  "codex-path"?: string;
+  "claude-path"?: string;
+  "antigravity-path"?: string;
+}) {
   const previous = load();
   console.log(
     [
@@ -153,16 +164,23 @@ async function setup(values: { projects?: string; agents?: string; who?: string;
   }
 
   const codexPath = values["codex-path"] ?? previous?.codexPath ?? "codex";
+  const claudePath = values["claude-path"] ?? previous?.claudePath;
   const antigravityPath = values["antigravity-path"] ?? previous?.antigravityPath;
-  const agents = await chooseAgents(values.agents, codexPath, antigravityPath);
+  const agents = await chooseAgents(values.agents, codexPath, claudePath, antigravityPath);
   if (!agents.length) return fail("No agents found. Install and sign in to Claude Code (`claude`), Codex (`codex`) or Antigravity (`agentdock install antigravity`) first.");
-  if (agents.includes("claude") && !(await new ClaudeRunner(undefined).signedIn().catch(() => true)))
-    console.log("\nClaude Code isn't signed in on this machine yet. Run `claude` in a terminal and type /login; your bot can use it right after.");
+  if (agents.includes("claude")) {
+    const executable = findClaude(claudePath);
+    if (!executable) return fail(`Claude Code isn't installed here${claudePath ? ` (looked for ${claudePath})` : ""}. ${INSTALL_CLAUDE.replace("start AgentDock", "run setup")}`);
+    await installClaudeSdk(HOME, (message) => console.log(`\n${message}`)).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
+    const runner = new ClaudeRunner(undefined, { load: () => loadClaudeSdk(HOME), executable });
+    if (!(await runner.signedIn().catch(() => true)))
+      console.log("\nClaude Code isn't signed in on this machine yet. Run `claude` in a terminal and type /login; your bot can use it right after.");
+  }
   if (agents.includes("antigravity") && !antigravitySignedIn()) await login(antigravityPath);
   const projectsDir = await chooseProjects(values.projects, previous?.projectsDir);
   const audience = await chooseAudience(values.who);
   const level = await chooseLevel(values.level);
-  save({ token, projectsDir, agents, codexPath, ...(previous?.max ? { max: previous.max } : {}), ...(antigravityPath ? { antigravityPath } : {}) });
+  save({ token, projectsDir, agents, codexPath, ...(claudePath ? { claudePath } : {}), ...(previous?.max ? { max: previous.max } : {}), ...(antigravityPath ? { antigravityPath } : {}) });
   // Who and what level are the same settings /agents changes, so they live in the bot's state.
   const state = new Store(join(HOME, "state.sqlite"));
   state.setSetting("audience", audience);
@@ -184,7 +202,7 @@ async function setup(values: { projects?: string; agents?: string; who?: string;
   );
 }
 
-async function chooseAgents(flag: string | undefined, codexPath: string, antigravityPath: string | undefined): Promise<Provider[]> {
+async function chooseAgents(flag: string | undefined, codexPath: string, claudePath: string | undefined, antigravityPath: string | undefined): Promise<Provider[]> {
   if (flag) {
     const picked = flag.split(",").map((name) => name.trim());
     const unknown = picked.filter((name) => !(PROVIDERS as readonly string[]).includes(name));
@@ -192,7 +210,8 @@ async function chooseAgents(flag: string | undefined, codexPath: string, antigra
     return picked as Provider[];
   }
   const found: Provider[] = [];
-  if (installed("claude") || existsSync(join(homedir(), ".claude"))) found.push("claude");
+  if (findClaude(claudePath)) found.push("claude");
+  else if (existsSync(join(homedir(), ".claude"))) console.log(`\nClaude Code isn't installed here, so your bot can't use it yet. ${INSTALL_CLAUDE.replace("start AgentDock", "run setup")}`);
   if (installed(codexPath)) found.push("codex");
   if (findAntigravity(antigravityPath)) found.push("antigravity");
   if (!process.stdin.isTTY || !found.length) return found;
@@ -206,10 +225,6 @@ async function chooseAgents(flag: string | undefined, codexPath: string, antigra
   return chosen;
 }
 
-/**
- * The folder whose subfolders agents may work in. Asked rather than assumed, since it's the
- * boundary of what people in Discord can point the agents at.
- */
 function workingIn(projectsDir: string): string {
   return new Projects(projectsDir).single ? `Agents work in ${projectsDir}.` : `Agents work in the folders inside ${projectsDir}.`;
 }
@@ -225,6 +240,10 @@ export function suggestedProjectsFolder(home: string, cwd: string): string {
   return cwd;
 }
 
+/**
+ * The folder whose subfolders agents may work in. Asked rather than assumed, since it's the
+ * boundary of what people in Discord can point the agents at.
+ */
 async function chooseProjects(flag: string | undefined, previous: string | undefined): Promise<string> {
   const suggested = resolve(flag ?? previous ?? suggestedProjectsFolder(homedir(), process.cwd()));
   let folder = suggested;
