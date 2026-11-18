@@ -61,5 +61,3 @@ Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 ```sh
 npm run check   # lint, typecheck and tests
 ```
-
-[ADR 0004](docs/adr/0004-a-bot-per-person.md) explains why each person runs their own bot.
