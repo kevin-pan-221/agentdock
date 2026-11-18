@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { EmbedBuilder, Message } from "discord.js";
-import { WorkingCard, type CardChannel } from "../src/discord/card.js";
+import { progressLine, WorkingCard, type CardChannel } from "../src/discord/card.js";
 
 test("the card names the agent, model and directory, follows steps in plain words, and ends with the outcome", async () => {
   const shown: { title?: string; description?: string; footer?: string }[] = [];
@@ -17,7 +17,7 @@ test("the card names the agent, model and directory, follows steps in plain word
   assert.deepEqual(shown[0], {
     title: "Working",
     description: "**Claude Code** · default model\nin `shieldy`",
-    footer: "Mention me to send follow-ups while I work.",
+    footer: 'Follow-ups wait until this finishes · mention me with "stop" to interrupt',
   });
   card.model("claude-opus-5-5");
   card.stepped("running tests");
@@ -25,4 +25,9 @@ test("the card names the agent, model and directory, follows steps in plain word
   assert.match(shown.at(-1)?.description ?? "", /^\*\*Claude Code\*\* · claude-opus-5-5/, "the model the CLI reports replaces the guess");
   await card.end("done", "2m 4s");
   assert.deepEqual(shown.at(-1), { title: "Done", description: "**Claude Code** · claude-opus-5-5\nin `shieldy`", footer: "2m 4s · 1 step · mention me to continue" });
+});
+
+test("while working, the card's footer shows the latest step, how many, and for how long", () => {
+  assert.equal(progressLine("", 0, 45_000), "Thinking · 45s");
+  assert.equal(progressLine("looking something up online", 2, 130_000), "Looking something up online · 2 steps · 2m 10s");
 });

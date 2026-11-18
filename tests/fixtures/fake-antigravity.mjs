@@ -1,4 +1,5 @@
-// A stand-in for Antigravity's ACP runtime. FAKE_SIGNED_OUT=1 makes it ask for a Google sign-in.
+// A stand-in for Antigravity's ACP runtime. FAKE_SIGNED_OUT=1 makes it ask for a Google sign-in;
+// FAKE_STALL=1 never opens a session.
 import { createInterface } from "node:readline";
 
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -12,6 +13,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (process.env.FAKE_SIGNED_OUT) process.stderr.write("Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/v2/auth?x=1\n");
     else send({ id: message.id, result: {} });
   } else if (message.method === "session/resume") send({ id: message.id, error: { code: -32002, message: "no such session" } });
+  // FAKE_STALL=1: opening a session never answers, as a stuck runtime would.
+  else if (message.method === "session/new" && process.env.FAKE_STALL) process.stderr.write("still loading the model\n");
   else if (message.method === "session/new" && process.env.FAKE_LEGACY_MODELS)
     send({ id: message.id, result: { sessionId: "s1", models: { currentModelId: "flash-high", availableModels: [
       { modelId: "flash-high", name: "Flash (High)" },

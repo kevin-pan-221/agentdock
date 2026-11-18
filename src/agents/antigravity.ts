@@ -10,6 +10,14 @@ type Json = Record<string, unknown>;
 
 /** What the runtime prints when it needs a Google sign-in. */
 const AUTH_PREFIX = "Open the following link to authenticate the ACP server: ";
+/**
+ * Starting the runtime and opening a session take seconds; past this it's stuck. Prompts aren't
+ * bounded: real work can take long, and a stop frees the thread either way.
+ */
+const SETUP_TIMEOUT_MS = 2 * 60_000;
+/** Setup slower than this is logged, to tell runtime start-up apart from the model's own time. */
+const SLOW_SETUP_MS = 5_000;
+const STDERR_LINES = 20;
 
 /** AgentDock's own Antigravity profile, kept apart from any other app's Antigravity login. */
 export const ANTIGRAVITY_HOME = join(homedir(), ".agentdock", "antigravity");
@@ -108,12 +116,32 @@ interface SessionListener {
 
 class RpcError extends Error {}
 
+/**
+ * `work`, unless it takes longer than `ms` or `signal` aborts first. Giving up doesn't cancel the
+ * request: the runtime is shared, so other sessions on it carry on.
+ */
+export function bounded<T>(work: Promise<T>, ms: number, what: string, signal?: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Antigravity didn't ${what} within ${Math.round(ms / 1000)}s.`)), ms);
+    timer.unref?.();
+    const stop = () => reject(new Error("Stopped."));
+    if (signal?.aborted) stop();
+    signal?.addEventListener("abort", stop, { once: true });
+    work.then(resolve, reject).finally(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+    });
+  });
+}
+
 /** JSON-RPC over the runtime's stdio, as the Agent Client Protocol (ACP) defines it. */
 class AcpConnection {
   private nextId = 0;
   private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
   private readonly sessions = new Map<string, SessionListener>();
   private exited = false;
+  /** The runtime's latest stderr lines, for the log when it stalls or stops. */
+  private readonly stderr: string[] = [];
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
@@ -121,9 +149,14 @@ class AcpConnection {
   ) {
     // The sign-in link arrives on stderr in current releases and on stdout in some older ones.
     createInterface({ input: child.stderr }).on("line", (line) => {
-      if (line.startsWith(AUTH_PREFIX)) this.onSignInUrl(line.slice(AUTH_PREFIX.length).trim());
+      if (line.startsWith(AUTH_PREFIX)) return this.onSignInUrl(line.slice(AUTH_PREFIX.length).trim());
+      this.stderr.push(line);
+      if (this.stderr.length > STDERR_LINES) this.stderr.shift();
     });
-    child.on("exit", () => this.fail(new Error("Antigravity stopped unexpectedly.")));
+    child.on("exit", (code, signal) => {
+      if (!this.exited && !this.closing) this.logStderr(`Antigravity's runtime exited (${signal ?? `code ${code}`})`);
+      this.fail(new Error("Antigravity stopped unexpectedly."));
+    });
     child.on("error", (error) => this.fail(new Error(`Could not start Antigravity: ${error.message}`)));
     createInterface({ input: child.stdout }).on("line", (line) => this.receive(line));
   }
@@ -152,8 +185,16 @@ class AcpConnection {
     };
   }
 
+  private closing = false;
+
   close() {
+    this.closing = true;
     this.child.kill();
+  }
+
+  /** Writes what the runtime said lately to the bot's log; it may be the only clue to a stall. */
+  logStderr(why: string) {
+    console.warn(this.stderr.length ? `${why}. Its last output:\n${this.stderr.join("\n")}` : `${why}.`);
   }
 
   private fail(error: Error) {
@@ -212,13 +253,16 @@ async function connect(runtime: AntigravityRuntime, home: string, browser: "open
     signInNeeded?.(url);
   });
   try {
-    await connection.request("initialize", CLIENT);
-    await new Promise<void>((resolve, reject) => {
+    await bounded(connection.request("initialize", CLIENT), SETUP_TIMEOUT_MS, "start");
+    const signedIn = new Promise<void>((resolve, reject) => {
       if (!onSignInUrl) signInNeeded = () => reject(new Error(`Antigravity isn't signed in on this machine. Run \`${agentdock("login antigravity")}\` there.`));
       connection.request("authenticate", { methodId: "oauth-personal" }).then(() => resolve(), reject);
     });
+    // Signing in waits on a person in the browser; otherwise it's as quick as starting.
+    await (onSignInUrl ? signedIn : bounded(signedIn, SETUP_TIMEOUT_MS, "sign in"));
     return connection;
   } catch (error) {
+    if (connection.alive) connection.logStderr(`Antigravity couldn't start: ${error instanceof Error ? error.message : String(error)}`);
     connection.close();
     throw error;
   }
@@ -309,23 +353,27 @@ export class AntigravityRunner implements AgentRunner {
   }
 
   async runTurn({ sessionId, cwd, prompt, handlers, signal, model }: TurnOptions): Promise<TurnResult> {
-    let connection: AcpConnection;
+    let connection: AcpConnection | undefined;
     let session = sessionId;
+    const setupStarted = Date.now();
+    // Each step of setup can be stopped, and gives up if the runtime goes quiet.
+    const step = <T>(work: Promise<T>, what: string) => bounded(work, SETUP_TIMEOUT_MS, what, signal);
     try {
-      connection = await this.start();
-      const open = this.open.get(connection) ?? new Set<string>();
-      this.open.set(connection, open);
+      const live = (connection = await step(this.start(), "start"));
+      const open = this.open.get(live) ?? new Set<string>();
+      this.open.set(live, open);
       // Resuming a session the runtime already has open only costs time.
       if (session && !open.has(session)) {
         try {
-          await connection.request("session/resume", { sessionId: session, cwd, mcpServers: [] });
-        } catch {
+          await step(live.request("session/resume", { sessionId: session, cwd, mcpServers: [] }), "reopen this thread's session");
+        } catch (error) {
+          if (signal.aborted) throw error;
           // The saved session is gone; carry on in a new one rather than failing the task.
           session = null;
         }
       }
       if (!session) {
-        const created = await connection.request<{ sessionId: string; models?: { currentModelId?: string } }>("session/new", { cwd, mcpServers: [] });
+        const created = await step(live.request<{ sessionId: string; models?: { currentModelId?: string } }>("session/new", { cwd, mcpServers: [] }), "open a session");
         session = created.sessionId;
         if (created.models?.currentModelId) this.sessionModels.set(session, created.models.currentModelId);
       }
@@ -333,14 +381,23 @@ export class AntigravityRunner implements AgentRunner {
       const using = model ?? this.sessionModels.get(session);
       if (model) this.sessionModels.set(session, model);
       if (using) handlers.onModel?.(using);
+      const opened = session;
       if (model)
-        await connection
-          .request("session/set_config_option", { sessionId: session, configId: "model", value: model })
-          .catch(() => connection.request("session/set_model", { sessionId: session, modelId: model }));
+        await step(
+          live
+            .request("session/set_config_option", { sessionId: opened, configId: "model", value: model })
+            .catch(() => live.request("session/set_model", { sessionId: opened, modelId: model })),
+          "switch models",
+        );
     } catch (cause) {
-      return { status: "failed", sessionId, error: cause instanceof Error ? cause.message : String(cause) };
+      if (signal.aborted) return { status: "interrupted", sessionId: session };
+      const error = cause instanceof Error ? cause.message : String(cause);
+      if (connection?.alive) connection.logStderr(`Antigravity setup failed: ${error}`);
+      return { status: "failed", sessionId, error };
     }
+    if (Date.now() - setupStarted > SLOW_SETUP_MS) console.log(`[Antigravity] setup took ${((Date.now() - setupStarted) / 1000).toFixed(1)}s`);
     const id = session;
+    if (signal.aborted) return { status: "interrupted", sessionId: id };
     const turnAbort = new AbortController();
     let wroteText = false;
     let needsBreak = false;

@@ -40,6 +40,8 @@ const CONTEXT_CHARS = 12_000;
 /** This bot's agents may hand work to each other this many times in a row before a person steps in. */
 const MAX_HANDOFFS = 3;
 const DONE_PING_AFTER_MS = 2 * 60_000;
+/** How long a stopped agent gets to wind down before its thread is freed anyway. */
+const STOP_GRACE_MS = 15_000;
 
 const TAGS: Record<SessionStatus, StatusTag> = {
   new: "New",
@@ -396,7 +398,14 @@ export class Router {
     const refusal = this.refusal(agent, requester);
     if (refusal) return reply(refusal);
     const ping = { text, userId: requester.id, messageId: message.id, messages: [message] };
-    await this.begin(thread, agent, ping, reply, () => message.react("⏳").catch(() => {}));
+    await this.begin(thread, agent, ping, reply, async (turn) => {
+      await message.react("⏳").catch(() => {});
+      // The first follow-up during a long turn hears why nothing happens yet; later ones just get ⏳.
+      if (turn.queue.length === 1)
+        await reply(
+          `-# **${agent.name}** is still on the last request (${formatDuration(Date.now() - turn.started)}, ${turn.lastStep ?? "thinking"}). This goes to it as soon as that's done; say "${this.me()} stop" to interrupt instead.`,
+        );
+    });
   }
 
   /** Runs a ping once the agent knows its directory, asking for one first when it doesn't. */
@@ -405,14 +414,14 @@ export class Router {
     agent: Agent,
     ping: WaitingForProject,
     reply: (content: string) => Promise<unknown>,
-    queued: () => Promise<unknown>,
+    queued: (turn: ActiveTurn) => Promise<unknown>,
   ) {
     const host = this.host;
     const key = `${thread.id}:${agent.id}`;
     const turn = this.active.get(key);
     if (turn) {
       turn.queue.push(ping);
-      await queued();
+      await queued(turn);
       return;
     }
 
@@ -526,7 +535,7 @@ export class Router {
       userId,
       messageId: thread.lastMessageId ?? "0",
     };
-    await this.begin(thread, to, next, note, () => note(`**${to.name}** will see it when it's done.`));
+    await this.begin(thread, to, next, note, async () => note(`**${to.name}** will see it when it's done.`));
   }
 
   private session(threadId: string, agent: Agent): Session {
@@ -615,25 +624,30 @@ export class Router {
       }
     };
 
-    const result = await host.runTurn(agent.provider, {
+    // Set once the turn is over, so a runner that gave up late can't post into a finished reply.
+    let over = false;
+    const working = host.runTurn(agent.provider, {
       project: session.project,
       model,
       sessionId: session.sessionId,
       prompt,
       signal: turn.abort.signal,
       handlers: {
-        onModel: (name) => card.model(name),
+        onModel: (name) => !over && card.model(name),
         onText: (delta) => {
+          if (over) return;
           firstWords ??= Date.now();
           reply.append(delta);
         },
         // Tool calls stay out of the chat; "@agent status" reports them in plain words.
         onActivity: (summary) => {
+          if (over) return;
           turn.steps = ++steps;
           turn.lastStep = describeStep(summary);
           card.stepped(turn.lastStep);
         },
         approve: (request, signal) => {
+          if (over) return Promise.resolve("deny");
           // Read the level fresh, so changing it takes effect mid-turn.
           const level = this.access.level;
           // Everyone the owner lets use the bot gets the level the owner set, Full included.
@@ -643,9 +657,11 @@ export class Router {
           return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId, ping.userId]), shown, signal));
         },
         ask: (questions, signal) =>
-          waitForPerson(() => this.prompts.questions(thread, audience([ping.userId, agent.ownerId]), questions, signal)),
+          over ? Promise.resolve({}) : waitForPerson(() => this.prompts.questions(thread, audience([ping.userId, agent.ownerId]), questions, signal)),
       },
     });
+    const result = await untilStopped(working, turn.abort.signal, STOP_GRACE_MS, { status: "interrupted", sessionId: session.sessionId });
+    over = true;
 
     clearInterval(typingTimer);
     console.log(timingLine(agent.name, ping.messageId, started, firstWords));
@@ -751,6 +767,26 @@ async function acknowledge(messages: Message[] | undefined) {
     if (waiting?.me && me) await waiting.users.remove(me).catch(() => {});
     await message.react("✅").catch(() => {});
   }
+}
+
+/**
+ * A turn's result, or `stopped` once it's been stopped and `graceMs` passed without the agent's
+ * CLI winding down: a runtime that never answers a cancel mustn't hold the thread forever.
+ */
+export function untilStopped<T>(work: Promise<T>, signal: AbortSignal, graceMs: number, stopped: T): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let timer: NodeJS.Timeout | undefined;
+    const giveUp = () => {
+      timer = setTimeout(() => resolve(stopped), graceMs);
+      timer.unref?.();
+    };
+    if (signal.aborted) giveUp();
+    else signal.addEventListener("abort", giveUp, { once: true });
+    work.then(resolve, reject).finally(() => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", giveUp);
+    });
+  });
 }
 
 /** Whether an action goes ahead without asking, at the bot's level. Read only never gets this far. */
