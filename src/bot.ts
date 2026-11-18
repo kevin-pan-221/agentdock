@@ -30,6 +30,8 @@ import { parseAgentChoice } from "./intents.js";
 import { acquireLock } from "./lock.js";
 import { Projects } from "./projects.js";
 import { Router, type Requester } from "./router.js";
+import { UsageStatus } from "./discord/usageStatus.js";
+import { routingLog } from "./discord/routingLog.js";
 import { registerSecret } from "./secrets.js";
 import { Store, type Agent } from "./store.js";
 
@@ -113,6 +115,11 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const context: CommandContext = { store, router, access, alerts, aliases, ownerId: () => ownerId, me };
   const panel = new AgentsPanel(context);
   const handoffs = new Map<string, number>();
+  const usageStatus = new UsageStatus(
+    () => store.agents().map((agent) => agent.provider),
+    (provider) => host.usage(provider),
+    (presence) => { client.user?.setPresence(presence); },
+  );
 
   client.once(Events.ClientReady, async (ready) => {
     try {
@@ -138,6 +145,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       if (thread?.isThread()) await thread.send("-# I restarted while working here. Mention me to continue.").catch(() => {});
     }
     watcher.start();
+    usageStatus.start();
     // Listing models can mean starting an agent's CLI, so have them ready for /agents.
     for (const agent of store.agents()) void router.models(agent).catch(() => {});
     const guilds = [...ready.guilds.cache.values()].map((guild) => guild.name);
@@ -145,6 +153,11 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       `Ready as ${ready.user.tag}: ${store.agents().map((agent) => agent.name).join(", ") || "no agents"}, in ${guilds.join(", ") || `no servers yet (use the invite link from \`${agentdock("invite")}\`)`}.`,
     );
   });
+
+  client.on(Events.ShardDisconnect, (event, shardId) => routingLog("gateway.disconnected", { shardId, code: event.code }));
+  client.on(Events.ShardReconnecting, (shardId) => routingLog("gateway.reconnecting", { shardId }));
+  client.on(Events.ShardResume, (shardId, replayed) => routingLog("gateway.resumed", { shardId, replayed }));
+  client.on(Events.Error, (error) => routingLog("gateway.error", { error: error.message }));
 
   client.on(Events.GuildCreate, (guild) => void joined(guild));
 
@@ -167,26 +180,36 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
 
   client.on(Events.MessageCreate, async (message) => {
     if (!message.guild || !client.user || message.author.id === client.user.id || message.webhookId) return;
-    const to = addressing(message);
-    // "@kpan-codex": a role standing for one of this bot's agents, which goes straight to it.
-    const named = to.tokens
-      .map((token) => store.agent(aliases.agentFor(message.guild!.id, /^<@&(\d+)>$/.exec(token)?.[1] ?? "") ?? ""))
-      .filter((agent): agent is Agent => Boolean(agent));
-    // A Discord reply that pings the bot counts, unless the message opens by addressing other agents.
-    const repliedTo = !to.opened && message.mentions.repliedUser?.id === client.user.id && message.mentions.users.has(client.user.id);
-    const mentioned = to.bots.includes(client.user.id) || repliedTo;
+    const log = (event: string, details: Record<string, unknown> = {}) => routingLog(event, {
+      messageId: message.id, channelId: message.channelId, guildId: message.guildId, ...details,
+    });
+    log("message.received", {
+      authorId: message.author.id, bot: message.author.bot, contentLength: message.content.length,
+      mentionTokens: message.content.match(/<@!?\d+>|<@&\d+>/g) ?? [],
+      userMentions: [...message.mentions.users.keys()], roleMentions: [...message.mentions.roles.keys()],
+    });
     try {
+      const to = addressing(message);
+      // "@kpan-codex": a role standing for one of this bot's agents, which goes straight to it.
+      const named = to.tokens
+        .map((token) => store.agent(aliases.agentFor(message.guild!.id, /^<@&(\d+)>$/.exec(token)?.[1] ?? "") ?? ""))
+        .filter((agent): agent is Agent => Boolean(agent));
+      // A Discord reply that pings the bot counts, unless the message opens by addressing other agents.
+      const repliedTo = !to.opened && message.mentions.repliedUser?.id === client.user.id && message.mentions.users.has(client.user.id);
+      const mentioned = to.bots.includes(client.user.id) || repliedTo;
+      log("message.addressed", { tokens: to.tokens, bots: to.bots, opened: to.opened, repliedTo, mentioned, agents: named.map((agent) => agent.id) });
       let requester: Requester;
       if (message.author.bot) {
         // Another agent's bot bringing this one in. It acts for the person driving the thread, so
         // their access applies; and bots may only pass work along so many times in a row.
-        if (!mentioned) return;
+        if (!mentioned) return log("message.ignored", { reason: "not_addressed" });
         const person = await drivingPerson(message);
-        if (!person) return;
+        if (!person) return log("message.ignored", { reason: "no_driving_person" });
         requester = person;
         const count = (handoffs.get(message.channelId) ?? 0) + 1;
         handoffs.set(message.channelId, count);
         if (count > MAX_HANDOFFS) {
+          log("message.ignored", { reason: "handoff_limit", count });
           if (count === MAX_HANDOFFS + 1)
             await message.reply(`-# The agents have handed off ${MAX_HANDOFFS} times in a row here. Someone needs to mention me to go on.`).catch(() => {});
           return;
@@ -194,18 +217,25 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       } else {
         handoffs.delete(message.channelId);
         // A plain reply in a thread may answer a question or approval card, or "which directory?".
-        if (!mentioned) return void (message.channel.isThread() && ((await prompts.answer(message)) || (await router.answerDirectory(message))));
+        if (!mentioned) {
+          const answered = message.channel.isThread() && ((await prompts.answer(message)) || (await router.answerDirectory(message)));
+          return log(answered ? "message.answer_handled" : "message.ignored", { reason: "not_addressed" });
+        }
         requester = { id: message.author.id, member: message.member };
       }
       if (!access.canUse(requester.id, requester.member)) {
+        log("message.ignored", { reason: "access_denied", requesterId: requester.id });
         const who = requester.id === message.author.id ? "you're" : `<@${requester.id}> is`;
         await message.reply({ content: `These are <@${ownerId}>'s agents, and ${who} not on their list. They can add people, or roles, in /agents.`, allowedMentions: { parse: [] } }).catch(() => {});
         return;
       }
       let text = readableRequest(message.content, new Set(to.tokens), (token) => mentionName(message, token));
       if (message.author.bot) text = await restOfReply(message, text);
+      log("request.accepted", { requesterId: requester.id });
       await request(message, text, requester, named);
+      log("request.dispatched");
     } catch (error) {
+      log("request.failed", { error: error instanceof Error ? error.stack ?? error.message : String(error) });
       console.error("Message handling failed", error);
       await message.reply("Something went wrong; the details are in my owner's log.").catch(() => {});
     }
@@ -217,6 +247,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
    */
   async function request(message: Message, text: string, requester: Requester, named: Agent[]) {
     const agents = store.agents();
+    if (!agents.length) routingLog("request.ignored", { messageId: message.id, reason: "no_agents" });
     if (!agents.length) return void (await message.reply("No agents are set up on this bot yet."));
     const choice = named.length ? { providers: named.map((agent) => agent.provider), rest: text } : parseAgentChoice(text);
     const picked = (choice?.providers ?? []).map((provider) => store.agent(provider));
@@ -237,10 +268,12 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     if (choice) text = choice.rest;
     if (!text) return void (await message.reply({ content: `Mention me with what you'd like done. /help shows what else you can say.` }));
     const targets = chosen.length ? chosen : [store.agent(store.setting(`agent:${message.channelId}`) ?? "") ?? defaultAgent(store.setting("defaultAgent"), agents)!];
+    routingLog("request.targets", { messageId: message.id, agents: targets.map((agent) => agent.id), explicit: chosen.length > 0 });
     // Every agent named in the message works in the same thread, opened once.
     let opening: Promise<AnyThreadChannel> | undefined;
     const thread = () =>
       (opening ??= threadFor(message, text).then((opened) => {
+        routingLog("request.thread", { messageId: message.id, threadId: opened.id });
         if (chosen[0]) store.setSetting(`agent:${opened.id}`, chosen[0].id);
         return opened;
       }));
@@ -380,6 +413,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   async function shutdown(code = 0) {
     if (stopping) return;
     stopping = true;
+    usageStatus.stop();
     router.shutdown();
     watcher.stop();
     await host.close().catch(() => {});
