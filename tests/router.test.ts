@@ -8,7 +8,7 @@ import type { AgentHost, HostTurn } from "../src/hosts/types.js";
 import { autoApproves, describeStep, Router, timingLine } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
-const amysCodex: Agent = { id: "codex", ownerId: "amy", provider: "codex", name: "amy's Codex", permission: "ask", model: null };
+const amysCodex: Agent = { id: "codex", ownerId: "amy", provider: "codex", name: "amy's Codex", model: null };
 
 type Card = { data: { title?: string; description?: string; footer?: { text: string } } };
 
@@ -140,6 +140,7 @@ test("only the owner and the roles and people they picked get an answer", async 
   assert.equal(h.turns.length, 0);
   assert.match(h.replies[0] ?? "", /<@amy>'s agents, and you're not on their list/);
 
+  h.access.audience = "picked";
   h.access.set("allowedUsers", ["bob"]);
   await h.ping("bob", "run the migrations", []);
   await h.settle();
@@ -270,8 +271,9 @@ test("permission levels: full lets everything through, edits only file changes",
 
 test("everyone the owner allows gets the owner's permission level, and can answer approvals", async () => {
   const h = harness(["api"]);
+  h.access.audience = "picked";
   h.access.set("allowedUsers", ["bob"]);
-  h.store.saveAgent({ ...amysCodex, permission: "full" });
+  h.access.chosenLevel = "full";
   await h.ping("bob", "run the tests", []);
   await h.settle();
   const signal = new AbortController().signal;
@@ -279,7 +281,7 @@ test("everyone the owner allows gets the owner's permission level, and can answe
   assert.equal(await h.turns[0]!.handlers.approve(command, signal), "allow", "Full applies to Bob too");
   assert.equal(h.sent.length, 1, "only the working card, no approval");
 
-  h.store.saveAgent({ ...amysCodex, permission: "ask" });
+  h.access.chosenLevel = "ask";
   void h.turns[0]!.handlers.approve(command, signal);
   await h.settle();
   const card = h.sent.at(-1) as unknown as { content: string; embeds: { data: { title?: string } }[] };
@@ -300,12 +302,13 @@ test("an agent's model goes with each turn and shows on its card", async () => {
 
 test("an agent's status shows its settings and what it's working on", async () => {
   const h = harness(["api"]);
-  h.store.saveAgent({ ...amysCodex, model: "gpt-6", permission: "full" });
+  h.store.saveAgent({ ...amysCodex, model: "gpt-6" });
+  h.access.chosenLevel = "full";
   h.store.saveSession({ threadId: "999", agentId: amysCodex.id, project: "web", sessionId: "s0", status: "done", seenMessageId: null });
   await h.ping("amy", "go");
   await h.settle();
   const status = h.router.agentStatus(h.store.agent(amysCodex.id)!);
-  assert.match(status, /^\*\*amy's Codex\*\* · model: `gpt-6` · never asks/);
+  assert.match(status, /^\*\*amy's Codex\*\* · model: `gpt-6` · full/);
   assert.match(status, /\*\*Working now\*\*\n- <#thread1> · working in `api`/);
   assert.match(status, /\*\*Recent threads\*\*\n- <#999> · `web` · done/);
 });
@@ -451,10 +454,38 @@ test("each reply logs where the time went", async () => {
   assert.equal(timingLine("bub", "0", 1_000, undefined, 2_000), "[bub] turn took 1.0s · no text");
 });
 
-test("a machine's ceiling shows in the agent's status and is told to the agent", async () => {
+test("read only is told to the agent and shown in its status", async () => {
   const h = harness(["api"], { allows: "read" });
-  assert.match(h.router.agentStatus(h.store.agent(amysCodex.id)!), /this machine allows reading only/);
+  h.access.chosenLevel = "read";
+  assert.match(h.router.agentStatus(h.store.agent(amysCodex.id)!), /· read only/);
   await h.ping("amy", "fix the bug");
   await h.settle();
-  assert.match(h.turns[0]!.prompt, /This machine only allows reading: you can't run commands or change files here/);
+  assert.match(h.turns[0]!.prompt, /You can only read here: you can't run commands or change files/);
+});
+
+test("one bot's agents work in several threads at once: the same agent twice, or two agents side by side", async () => {
+  const h = harness(["api"]);
+  const claude: Agent = { id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null };
+  h.store.saveAgent(claude);
+  const second = { ...h.thread, id: "thread2" };
+  const third = { ...h.thread, id: "thread3" };
+  const ask = (agent: Agent, channel: unknown, text: string) =>
+    h.router.handle(
+      { id: String(Math.random()).slice(2, 12), author: { id: "amy" }, member: { roles: ["role"] }, channel, reply: async () => {}, react: async () => {} } as unknown as Message,
+      agent,
+      text,
+      { id: "amy", member: { roles: ["role"] } as never },
+      async () => channel as never,
+    );
+  await ask(h.store.agent("codex")!, h.thread, "fix the login test");
+  await ask(h.store.agent("codex")!, second, "update the docs");
+  await ask(claude, third, "review the API");
+  await h.settle();
+  assert.deepEqual(
+    h.turns.map((turn) => `${turn.provider}:${turn.prompt.split("\n").at(-1)}`),
+    ["codex:Amy (on Discord): fix the login test", "codex:Amy (on Discord): update the docs", "claude:Amy (on Discord): review the API"],
+    "all three started without waiting for each other",
+  );
+  assert.deepEqual(h.router.busyIn(h.store.agent("codex")!).sort(), ["thread1", "thread2"]);
+  assert.deepEqual(h.router.busyIn(claude), ["thread3"]);
 });

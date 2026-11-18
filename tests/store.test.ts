@@ -6,13 +6,13 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Store, type Agent } from "../src/store.js";
 
-const agent: Agent = { id: "codex", ownerId: "amy", provider: "codex", name: "Codex", permission: "ask", model: null };
+const agent: Agent = { id: "codex", ownerId: "amy", provider: "codex", name: "Codex", model: null };
 
 test("agents and per-thread sessions round-trip", () => {
   const store = new Store(":memory:");
   store.saveAgent(agent);
-  store.saveAgent({ ...agent, permission: "full", model: "gpt-6" });
-  assert.deepEqual(store.agents(), [{ ...agent, permission: "full", model: "gpt-6" }]);
+  store.saveAgent({ ...agent, model: "gpt-6" });
+  assert.deepEqual(store.agents(), [{ ...agent, model: "gpt-6" }]);
 
   store.saveSession({ threadId: "t", agentId: agent.id, project: "api", sessionId: null, status: "working", seenMessageId: "5" });
   assert.equal(store.interruptedSessions().length, 1);

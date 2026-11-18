@@ -1,22 +1,59 @@
 import type { APIInteractionGuildMember, GuildMember } from "discord.js";
+import { capLevel, LEVELS, type Level } from "./agents/types.js";
 import type { Store } from "./store.js";
 
 export type Member = GuildMember | APIInteractionGuildMember | null | undefined;
 
+/** Who may use a bot's agents. */
+export type Audience = "me" | "everyone" | "picked";
+
 /**
- * Who may use this bot's agents. They run on the owner's machine, so the owner decides: the
- * roles and people picked in /agents. Another agent's bot that brings this one in acts for the
- * person driving that thread, so the same list applies. Nobody else gets an answer.
+ * Who may use this bot's agents, and what the agents may do for them. They run on the owner's
+ * machine, so the owner decides both, for everyone alike. Another agent's bot that brings this
+ * one in acts for the person driving that thread, so the same rules apply.
  */
 export class Access {
   constructor(
     private readonly ownerId: () => string,
     private readonly store: Store,
+    /** A cap set on the machine itself (`agentdock start --max`), which nothing in Discord can raise. */
+    private readonly max?: Level,
   ) {}
 
   isOwner(userId: string): boolean {
     const owner = this.ownerId();
     return owner !== "" && userId === owner;
+  }
+
+  get audience(): Audience {
+    const saved = this.store.setting("audience");
+    if (saved === "me" || saved === "everyone" || saved === "picked") return saved;
+    // Bots set up before there was a choice had only the picked roles and people.
+    return this.roles.length || this.users.length ? "picked" : "me";
+  }
+
+  set audience(audience: Audience) {
+    this.store.setSetting("audience", audience);
+  }
+
+  /** The level in effect: the owner's choice, held to the machine's cap. */
+  get level(): Level {
+    return capLevel(this.chosenLevel, this.max);
+  }
+
+  /** The owner's choice, before the cap. */
+  get chosenLevel(): Level {
+    const saved = this.store.setting("level");
+    return (LEVELS as readonly string[]).includes(saved ?? "") ? (saved as Level) : "ask";
+  }
+
+  set chosenLevel(level: Level) {
+    this.store.setSetting("level", level);
+  }
+
+  /** The cap set on the machine, if any. */
+  get cap(): Level | undefined {
+    return this.max && this.max !== "full" ? this.max : undefined;
   }
 
   get roles(): string[] {
@@ -32,7 +69,12 @@ export class Access {
   }
 
   canUse(userId: string, member: Member): boolean {
-    if (this.isOwner(userId) || this.users.includes(userId)) return true;
+    if (this.isOwner(userId)) return true;
+    const audience = this.audience;
+    // A member object means they're in the server the message came from.
+    if (audience === "everyone") return Boolean(member);
+    if (audience === "me") return false;
+    if (this.users.includes(userId)) return true;
     if (!member) return false;
     const allowed = this.roles;
     // Interactions can carry raw member data, where roles are a plain ID list.

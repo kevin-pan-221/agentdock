@@ -20,7 +20,7 @@ The first run downloads about 300 MB (most of it is Claude Code, which Anthropic
 
 1. Open <https://discord.com/developers/applications> and click **New Application**. Its name is what people will @mention.
 2. Go to **Bot**, click **Reset Token**, and copy the token.
-3. Run `agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents (and tells you if Claude Code still needs `/login`), asks which folder holds your repos (agents work only in the folders inside it), and prints an invite link.
+3. Run `agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents (and tells you if Claude Code still needs `/login`), asks which folder holds your repos (agents work only in the folders inside it), who may use your bot and what its agents may do, and prints an invite link.
 4. Open the invite link to add your bot to a server. That needs the Manage Server permission there; otherwise send the link to someone who has it. The bot asks only to read and send messages and to create threads.
 5. Run `agentdock start`. Your bot is online while that's running.
 
@@ -30,7 +30,12 @@ Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; e
 
 ## Talking to it
 
-Mention your bot anywhere with what you want, e.g. `@amy-agents fix the flaky login test`. It answers in a thread on your message; mention it again there to follow up. Mention two bots in one message and both work in that same thread. Picking the bot's role from autocomplete (it has the same name) works too.
+Mention your bot anywhere with what you want, e.g. `@amy-agents fix the flaky login test`. It answers in a thread, and every task gets its own:
+
+- If the server has a `#tasks` text channel, tasks are threads there. Ask in `#tasks` and the thread starts on your message; ask anywhere else and the thread opens in `#tasks` with a link back.
+- Without one, the thread starts on your message.
+
+Mention it again in the thread to follow up. Mention two bots in one message and both work in that same thread. A bot's agents work in as many threads at once as you like: Claude in two, or Antigravity in one and Claude in another. Picking the bot's role from autocomplete (it has the same name) works too.
 
 A few short phrases are handled by the bot itself rather than passed to the agent:
 
@@ -45,14 +50,20 @@ Several people's bots can work in one thread: mention each, or have one agent me
 
 Anything that looks like a token, key or password is masked before the bot posts it, and the bot's own token always is. That catches the common shapes, not every secret.
 
-## Who can use your bot
+## Who can use your bot, and what its agents may do
 
-Only you, at first. `/agents` on your bot opens a private panel where you pick:
+`/agents` on your bot (and `agentdock setup`) asks two things, which apply to everyone alike, you included:
 
-- **Roles and people** who may use your agents. Their requests run on your machine with the same permission level you set, and they can answer approvals for their own requests.
-- For each agent: its **model**, and what it may do without asking (**Ask me first**, **Edits are fine**, **Full access**), plus plan usage.
+- **Who can use it:** just you, everyone in the server, or roles and people you pick.
+- **What agents may do:**
+  - **Read only:** look at files and answer. Tools that change anything aren't given to the agent at all.
+  - **Ask first** (the default): every command and file change needs approval in the thread.
+  - **Edits OK:** file changes go ahead; commands still ask.
+  - **Full:** never asks.
 
-`agentdock setup` also asks for a ceiling that Discord can't raise: `--allow read` (look and answer), `edits` (also change files), or `full` (also run commands, each approved in Discord).
+When something needs approval, you or whoever asked answers in the thread. The same panel picks each agent's model and which one answers by default, and shows plan usage.
+
+As a safety net in case your Discord account is ever taken over, `agentdock start --max edits` (or `read`, `ask`) caps the level on your machine, so nothing set in Discord goes beyond it. `--max full` removes the cap.
 
 Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 

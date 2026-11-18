@@ -10,16 +10,9 @@ export interface Agent {
   provider: Provider;
   /** Shown in replies, e.g. "Claude Code". */
   name: string;
-  permission: PermissionLevel;
   /** The model its owner picked; null for the agent's own default. */
   model: string | null;
 }
-
-/**
- * How much an agent may do without asking its owner, when its owner pinged it: `ask` approves
- * every command and edit, `edits` lets file changes through, `full` lets everything through.
- */
-export type PermissionLevel = "ask" | "edits" | "full";
 
 /** `new` sessions are still choosing a project and haven't run yet. */
 export type SessionStatus = "new" | "working" | "waiting" | "done" | "stopped" | "failed";
@@ -46,7 +39,6 @@ interface AgentRow {
   owner_id: string;
   provider: Provider;
   name: string;
-  permission: PermissionLevel;
   model: string | null;
 }
 
@@ -64,7 +56,6 @@ const toAgent = (row: AgentRow): Agent => ({
   ownerId: row.owner_id,
   provider: row.provider,
   name: row.name,
-  permission: row.permission,
   model: row.model,
 });
 
@@ -137,11 +128,10 @@ export class Store {
   saveAgent(agent: Agent) {
     this.db
       .prepare(
-        `INSERT INTO agents (id, owner_id, provider, name, permission, model) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET owner_id = excluded.owner_id, name = excluded.name,
-           permission = excluded.permission, model = excluded.model`,
+        `INSERT INTO agents (id, owner_id, provider, name, model) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET owner_id = excluded.owner_id, name = excluded.name, model = excluded.model`,
       )
-      .run(agent.id, agent.ownerId, agent.provider, agent.name, agent.permission, agent.model);
+      .run(agent.id, agent.ownerId, agent.provider, agent.name, agent.model);
   }
 
   agent(id: string): Agent | undefined {
