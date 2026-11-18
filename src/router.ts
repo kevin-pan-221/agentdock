@@ -450,7 +450,7 @@ export class Router {
       const role = this.aliases?.role(guildId, other.id);
       if (role && lower.includes(`<@&${role.id}>`)) return true;
       return [...(role ? [role.name] : []), other.name, ...aliasesOf(other.provider)].some((name) =>
-        new RegExp(`(^|[^\\w])@${escapeRegExp(name.toLowerCase())}(?![\\w])`).test(lower),
+        new RegExp(`(^|[^\\w])@${escapeRegExp(name.toLowerCase())}(?![\\w]|[-.]\\w)`).test(lower),
       );
     });
   }
