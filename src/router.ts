@@ -455,13 +455,18 @@ export class Router {
     ].join(" ");
   }
 
-  /** Names known before an agent writes anything: the people in this conversation. */
-  private async mentionables(thread: AnyThreadChannel, agent: Agent, pingerId: string) {
-    const people = new Set([pingerId, agent.ownerId, this.store.thread(thread.id)?.ownerId].filter((id): id is string => Boolean(id)));
+  /**
+   * Names known before an agent writes anything: the people in this conversation and anyone the
+   * request mentioned (people, or other people's agent bots), by name and by ID, since agents
+   * sometimes copy the ID.
+   */
+  private async mentionables(thread: AnyThreadChannel, agent: Agent, pingerId: string, mentioned: string[] = []) {
+    const me = thread.client?.user?.id;
+    const people = new Set([pingerId, agent.ownerId, this.store.thread(thread.id)?.ownerId, ...mentioned].filter((id): id is string => Boolean(id) && id !== me));
     const named = await Promise.all(
       [...people].map(async (id) => {
         const member = await thread.guild.members.fetch(id).catch(() => null);
-        return member ? [member.displayName, member.user.username].map((name) => ({ name, mention: `<@${id}>` })) : [];
+        return member ? [member.displayName, member.user.username, id].map((name) => ({ name, mention: `<@${id}>` })) : [];
       }),
     );
     // This bot's other agents aren't server members: they show as their @name role, or in bold
@@ -546,7 +551,7 @@ export class Router {
     const people = new MemberNames(thread.guild, []);
     const [asked, known, sink] = await Promise.all([
       this.withContext(thread, agent, session, ping),
-      this.mentionables(thread, agent, ping.userId),
+      this.mentionables(thread, agent, ping.userId, [...new Set((ping.messages ?? []).flatMap((message) => [...(message.mentions?.users.keys() ?? [])]))]),
       threadSink(thread, (mention) => people.list.some((entry) => entry.mention === mention)),
     ]);
     people.list.push(...known);
