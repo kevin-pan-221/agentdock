@@ -1,4 +1,5 @@
 import type { AnyThreadChannel } from "discord.js";
+import { maskSecrets } from "../secrets.js";
 import type { MessageSink } from "./render.js";
 
 /**
@@ -8,13 +9,15 @@ import type { MessageSink } from "./render.js";
  */
 export function threadSink(thread: AnyThreadChannel, pingable: (userId: string) => boolean): MessageSink {
   return {
-    send: (content) =>
-      thread.send({
+    send: (raw) => {
+      const content = maskSecrets(raw);
+      return thread.send({
         content,
         allowedMentions: {
           parse: [],
           users: [...new Set([...content.matchAll(/<@(\d+)>/g)].map((match) => match[1]!))].filter(pingable),
         },
-      }),
+      });
+    },
   };
 }

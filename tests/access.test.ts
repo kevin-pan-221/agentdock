@@ -13,12 +13,10 @@ test("the owner always may; others only through the roles and people the owner p
 
   access.set("allowedRoles", ["devs"]);
   access.set("allowedUsers", ["bob"]);
-  access.set("allowedBots", ["amybot"]);
   assert.equal(access.canUse("amy", withRoles("devs")), true);
   assert.equal(access.canUse("amy", cachedRoles("devs")), true);
   assert.equal(access.canUse("cat", withRoles("other")), false);
   assert.equal(access.canUse("bob", null), true);
-  assert.equal(access.canUse("amybot", null), true, "a bot allowed to hand work over");
 
   access.set("allowedRoles", []);
   assert.equal(access.canUse("amy", withRoles("devs")), false, "removing the role removes access");

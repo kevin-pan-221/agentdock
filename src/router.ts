@@ -1,6 +1,5 @@
 import {
   ActionRowBuilder,
-  ChannelType,
   ForumChannel,
   MessageFlags,
   ModalBuilder,
@@ -14,11 +13,17 @@ import {
   type Message,
   type MessageActionRowComponentBuilder,
 } from "discord.js";
-import type { Access } from "./access.js";
+import type { Access, Member } from "./access.js";
+
+/** Who a request is for: the person whose permissions apply. */
+export interface Requester {
+  id: string;
+  member: Member;
+}
 import { CEILING_NAMES, clip } from "./agents/types.js";
 import type { Prompts } from "./discord/prompts.js";
 import { ChatReply } from "./discord/render.js";
-import type { StatusTag, TasksChannel } from "./discord/setup.js";
+import type { StatusTag } from "./discord/setup.js";
 import { threadSink } from "./discord/voices.js";
 import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
@@ -26,6 +31,7 @@ import type { Agent, PermissionLevel, Session, SessionStatus, Store } from "./st
 import { parseIntent, type Intent } from "./intents.js";
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
+import { maskSecrets } from "./secrets.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
 const UNTITLED = "New task";
@@ -86,39 +92,21 @@ export class Router {
   ) {}
 
   /**
-   * A request for an agent. In a thread it runs there. Elsewhere it gets a thread of its own: a
-   * post in the server's #tasks channel when there is one, otherwise a thread on the message.
+   * A request for an agent, from `requester`: whoever wrote it, or, when another agent's bot
+   * wrote it, the person driving that thread. In a thread it runs there; elsewhere it runs in
+   * `thread()`, the one thread every bot mentioned in the message shares.
    */
-  async handle(
-    message: Message,
-    agent: Agent,
-    text: string,
-    tasks: TasksChannel | undefined,
-    /** Told the new thread's ID when one is opened for the request. */
-    opened: (threadId: string) => void = () => {},
-  ): Promise<void> {
+  async handle(message: Message, agent: Agent, text: string, requester: Requester, thread: () => Promise<AnyThreadChannel>): Promise<void> {
     const channel = message.channel;
     const inThread = channel.isThread() ? channel : undefined;
     const intent = parseIntent(text);
-    if (intent && (await this.control(message, agent, intent, inThread))) return;
-    if (inThread) {
-      this.store.createThread({ threadId: inThread.id, ownerId: message.author.id });
-      await this.ping(inThread, agent, message, text);
-      return;
-    }
+    if (intent && (await this.control(message, agent, intent, inThread, requester))) return;
     // Say no here, before opening a thread that nothing would run in.
-    const refusal = this.refusal(agent, message);
+    const refusal = this.refusal(agent, requester);
     if (refusal) return void (await message.reply({ content: refusal, allowedMentions: NO_MENTIONS }).catch(() => {}));
-    let thread: AnyThreadChannel;
-    if (tasks) {
-      thread = await this.openFrom(tasks, message, text);
-      await message.reply({ content: `Started in ${thread}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
-    } else {
-      thread = await message.startThread({ name: clip(text.split("\n")[0] || UNTITLED, 90) });
-      this.store.createThread({ threadId: thread.id, ownerId: message.author.id });
-    }
-    opened(thread.id);
-    await this.ping(thread, agent, message, text);
+    const target = inThread ?? (await thread());
+    this.store.createThread({ threadId: target.id, ownerId: requester.id });
+    await this.ping(target, agent, message, text, requester);
   }
 
   /** Handles the directory picker and its "new directory" form; false when the interaction isn't one. */
@@ -174,9 +162,9 @@ export class Router {
    * Handles a chat phrase aimed at an agent. Returns false when it should go to the agent
    * after all, as "status" does when the agent isn't busy.
    */
-  private async control(message: Message, agent: Agent, intent: Intent, thread: AnyThreadChannel | undefined): Promise<boolean> {
+  private async control(message: Message, agent: Agent, intent: Intent, thread: AnyThreadChannel | undefined, requester: Requester): Promise<boolean> {
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
-    const userId = message.author.id;
+    const userId = requester.id;
     if (intent.kind === "stop") {
       const stopped = this.stopAgent(agent, userId, thread?.id);
       await reply(stopped ? `Stopping **${agent.name}**.` : `**${agent.name}** isn't working on anything you can stop${thread ? " here" : ""}.`);
@@ -345,32 +333,18 @@ export class Router {
   }
 
   /** Why this person can't use this agent right now, if they can't. */
-  private refusal(agent: Agent, message: Message): string | undefined {
-    if (!this.access.canUse(message.author.id, message.member))
+  private refusal(agent: Agent, requester: Requester): string | undefined {
+    if (!this.access.canUse(requester.id, requester.member))
       return `These are <@${agent.ownerId}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents.`;
     if (!this.host.online) return `**${agent.name}** isn't available on <@${agent.ownerId}>'s machine right now.`;
     return undefined;
   }
 
-  /** Opens a #tasks post for a request made somewhere else, quoting it. */
-  private async openFrom(tasks: TasksChannel, message: Message, text: string): Promise<AnyThreadChannel> {
-    const name = clip(text.split("\n")[0] || UNTITLED, 90);
-    const content = `<@${message.author.id}> asked in ${message.url}:\n${text}`.slice(0, 2000);
-    const thread =
-      tasks instanceof ForumChannel
-        ? await tasks.threads.create({ name, message: { content, allowedMentions: NO_MENTIONS }, appliedTags: tagIds(tasks, [TAGS.new]) })
-        : await tasks.threads.create({ name, type: ChannelType.PublicThread });
-    if (!(tasks instanceof ForumChannel)) await thread.send({ content, allowedMentions: NO_MENTIONS });
-    this.store.createThread({ threadId: thread.id, ownerId: message.author.id });
-    await thread.members.add(message.author.id).catch(() => {});
-    return thread;
-  }
-
-  private async ping(thread: AnyThreadChannel, agent: Agent, message: Message, text: string) {
+  private async ping(thread: AnyThreadChannel, agent: Agent, message: Message, text: string, requester: Requester) {
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
-    const refusal = this.refusal(agent, message);
+    const refusal = this.refusal(agent, requester);
     if (refusal) return reply(refusal);
-    const ping = { text, userId: message.author.id, messageId: message.id };
+    const ping = { text, userId: requester.id, messageId: message.id };
     await this.begin(thread, agent, ping, reply, () => message.react("⏳").catch(() => {}));
   }
 
@@ -543,10 +517,11 @@ export class Router {
         approve: (request, signal) => {
           // Read the level fresh, so changing it takes effect mid-turn.
           const level = this.store.agent(agent.id)?.permission ?? "ask";
-          if (ping.userId === agent.ownerId && autoApproves(level, request)) return Promise.resolve("allow");
+          // Everyone the owner lets use the bot gets the level the owner set, Full included.
+          if (autoApproves(level, request)) return Promise.resolve("allow");
           // The card must show what will run, but paths start at the directory, as in replies.
           const shown = { ...request, detail: toDiscord(request.detail, { project: session.project }) };
-          return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId]), shown, signal));
+          return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId, ping.userId]), shown, signal));
         },
         ask: (questions, signal) =>
           waitForPerson(() => this.prompts.questions(thread, audience([ping.userId, agent.ownerId]), questions, signal)),
@@ -566,7 +541,7 @@ export class Router {
     else {
       await reply.flush();
       await thread.send({
-        content: `${long ? `<@${ping.userId}> ` : ""}**${agent.name} couldn't finish:** ${clip(result.error ?? "unknown error", 1500)}`,
+        content: `${long ? `<@${ping.userId}> ` : ""}**${agent.name} couldn't finish:** ${maskSecrets(clip(result.error ?? "unknown error", 1500))}`,
         allowedMentions: { parse: [], users: long ? [ping.userId] : [] },
       });
     }

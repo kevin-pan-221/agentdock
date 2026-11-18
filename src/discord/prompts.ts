@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { EmbedBuilder, MessageFlags, type Interaction, type Message } from "discord.js";
 import type { Answers, ApprovalDecision, ApprovalRequest, Question } from "../agents/types.js";
+import { maskSecrets } from "../secrets.js";
 
 /** Where prompts are posted: a task thread. */
 export interface PromptChannel {
@@ -29,7 +30,8 @@ const COLORS = { waiting: 0xf0b232, done: 0x23a55a, cancelled: 0x80848e };
 const CODE_FENCE = /```/g;
 
 function fenced(text: string, max = 1000): string {
-  const clipped = text.length > max ? `${text.slice(0, max)}\n…` : text;
+  const masked = maskSecrets(text);
+  const clipped = masked.length > max ? `${masked.slice(0, max)}\n…` : masked;
   return `\`\`\`\n${clipped.replace(CODE_FENCE, "ʼʼʼ")}\n\`\`\``;
 }
 
@@ -99,7 +101,7 @@ export class Prompts {
         .setColor(COLORS.waiting)
         .setTitle("Your input is needed")
         .setAuthor({ name: `${audience.agentName}${question.header ? ` · ${question.header}` : ""}`.slice(0, 256) })
-        .setDescription([`**${question.question}**`, ...(options.length ? ["", ...options] : [])].join("\n").slice(0, 4000))
+        .setDescription(maskSecrets([`**${question.question}**`, ...(options.length ? ["", ...options] : [])].join("\n")).slice(0, 4000))
         .setFooter({ text: hint });
       answers[question.id] = await this.post(channel, audience, embed, signal, (text) => {
         const value = readAnswer(question, text);

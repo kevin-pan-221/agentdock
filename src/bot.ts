@@ -1,28 +1,20 @@
 import { join } from "node:path";
-import {
-  ChannelType,
-  Client,
-  Events,
-  GatewayIntentBits,
-  PermissionFlagsBits,
-  type Guild,
-  type Message,
-} from "discord.js";
+import { Client, Events, GatewayIntentBits, type AnyThreadChannel, type Guild, type Message } from "discord.js";
 import { Access } from "./access.js";
 import { antigravitySignedIn, AntigravityRunner, findAntigravity } from "./agents/antigravity.js";
 import { ClaudeRunner } from "./agents/claude.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
-import { PROVIDER_NAMES, type AgentRunner, type Ceiling, type Provider } from "./agents/types.js";
+import { clip, PROVIDER_NAMES, type AgentRunner, type Ceiling, type Provider } from "./agents/types.js";
 import { COMMANDS, handleCommand, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
 import { Prompts } from "./discord/prompts.js";
-import type { TasksChannel } from "./discord/setup.js";
 import { LocalHost } from "./hosts/local.js";
 import { parseAgentChoice } from "./intents.js";
 import { acquireLock } from "./lock.js";
 import { Projects } from "./projects.js";
-import { Router } from "./router.js";
+import { Router, type Requester } from "./router.js";
+import { registerSecret } from "./secrets.js";
 import { Store } from "./store.js";
 
 export interface BotSettings {
@@ -53,6 +45,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);
   }
+  registerSecret(settings.token);
   const store = new Store(join(home, "state.sqlite"));
   let ownerId = "";
   const access = new Access(() => ownerId, store);
@@ -93,7 +86,10 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       const existing = store.agent(provider);
       store.saveAgent({ id: provider, ownerId, provider, name: PROVIDER_NAMES[provider], permission: existing?.permission ?? "ask", model: existing?.model ?? null });
     }
-    await ready.application.commands.set(COMMANDS);
+    // Commands registered per server show up at once; global ones can take a while to reach
+    // everyone, which looked like the bot having no commands at all.
+    await ready.application.commands.set([]).catch(() => {});
+    for (const guild of ready.guilds.cache.values()) await registerCommands(guild);
     // Turns cut off by the last shutdown can't resume mid-way; say so where they were running.
     for (const session of store.interruptedSessions()) {
       store.saveSession({ ...session, status: "stopped" });
@@ -108,6 +104,12 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     );
   });
 
+  client.on(Events.GuildCreate, (guild) => void registerCommands(guild));
+
+  async function registerCommands(guild: Guild) {
+    await guild.commands.set(COMMANDS).catch((error: unknown) => console.error(`Couldn't add my commands in ${guild.name}: ${error instanceof Error ? error.message : error}`));
+  }
+
   client.on(Events.InteractionCreate, async (interaction) => {
     try {
       if ((await prompts.handle(interaction)) || (await panel.handle(interaction)) || (await router.handlePicker(interaction))) return;
@@ -119,12 +121,18 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
 
   client.on(Events.MessageCreate, async (message) => {
     if (!message.guild || !client.user || message.author.id === client.user.id || message.webhookId) return;
-    const mentioned = message.mentions.users.has(client.user.id);
+    // Discord gives every bot a role with its name, and people often pick that from autocomplete.
+    const botRole = message.guild.members.me?.roles.botRole?.id;
+    const mentioned = message.mentions.users.has(client.user.id) || (botRole !== undefined && message.mentions.roles.has(botRole));
     try {
+      let requester: Requester;
       if (message.author.bot) {
-        // Another person's agent bot handing work over: only bots the owner allowed, and only so
-        // many times in a row, so two bots can't keep each other going.
-        if (!mentioned || !access.bots.includes(message.author.id)) return;
+        // Another agent's bot bringing this one in. It acts for the person driving the thread, so
+        // their access applies; and bots may only pass work along so many times in a row.
+        if (!mentioned) return;
+        const person = await drivingPerson(message);
+        if (!person) return;
+        requester = person;
         const count = (handoffs.get(message.channelId) ?? 0) + 1;
         handoffs.set(message.channelId, count);
         if (count > MAX_HANDOFFS) {
@@ -136,14 +144,16 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         handoffs.delete(message.channelId);
         // A plain reply in a thread may be someone answering a question or approval card.
         if (!mentioned) return void (message.channel.isThread() && (await prompts.answer(message)));
-        if (!access.canUse(message.author.id, message.member)) {
-          await message.reply(`These are <@${ownerId}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents.`).catch(() => {});
-          return;
-        }
+        requester = { id: message.author.id, member: message.member };
       }
-      let text = message.content.replaceAll(new RegExp(`<@!?${client.user.id}>`, "g"), "").trim();
+      if (!access.canUse(requester.id, requester.member)) {
+        const who = requester.id === message.author.id ? "you're" : `<@${requester.id}> is`;
+        await message.reply({ content: `These are <@${ownerId}>'s agents, and ${who} not on their list. They can add people, or roles, in /agents.`, allowedMentions: { parse: [] } }).catch(() => {});
+        return;
+      }
+      let text = stripMentions(message.content, client.user.id, botRole);
       if (message.author.bot) text = await restOfReply(message, text);
-      await request(message, text);
+      await request(message, text, requester);
     } catch (error) {
       console.error("Message handling failed", error);
       await message.reply("Something went wrong; the details are in my owner's log.").catch(() => {});
@@ -151,37 +161,55 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   });
 
   /** Picks the agent for a request (the thread's, or the default) and hands it over. */
-  async function request(message: Message, text: string) {
+  async function request(message: Message, text: string, requester: Requester) {
     const agents = store.agents();
     if (!agents.length) return void (await message.reply("No agents are set up on this bot yet."));
-    const threadKey = `agent:${message.channelId}`;
     const choice = parseAgentChoice(text);
-    if (choice) {
-      const picked = store.agent(choice.provider);
-      if (!picked) return void (await message.reply(`I don't have ${PROVIDER_NAMES[choice.provider]} here. I have: ${agents.map((agent) => agent.name).join(", ")}.`));
-      if (message.channel.isThread()) store.setSetting(threadKey, picked.id);
-      if (!choice.rest)
-        return void (await message.reply(
-          message.channel.isThread() ? `**${picked.name}** answers in this thread from now on.` : `Mention me with \`${choice.provider}: your request\` to have **${picked.name}** take it.`,
-        ));
-      text = choice.rest;
-      return router.handle(message, picked, text, tasksChannel(message.guild!), (threadId) => store.setSetting(`agent:${threadId}`, picked.id));
-    }
+    const picked = choice ? store.agent(choice.provider) : undefined;
+    if (choice && !picked)
+      return void (await message.reply(`I don't have ${PROVIDER_NAMES[choice.provider]} here. I have: ${agents.map((agent) => agent.name).join(", ")}.`));
+    if (choice && message.channel.isThread()) store.setSetting(`agent:${message.channelId}`, picked!.id);
+    if (choice && !choice.rest)
+      return void (await message.reply(
+        message.channel.isThread() ? `**${picked!.name}** answers in this thread from now on.` : `Mention me with \`${choice.provider}: your request\` to have **${picked!.name}** take it.`,
+      ));
+    if (choice) text = choice.rest;
     if (!text) return void (await message.reply({ content: `Mention me with what you'd like done. /help shows what else you can say.` }));
-    const agent = store.agent(store.setting(threadKey) ?? "") ?? defaultAgent(store.setting("defaultAgent"), agents)!;
-    await router.handle(message, agent, text, tasksChannel(message.guild!));
+    const agent = picked ?? store.agent(store.setting(`agent:${message.channelId}`) ?? "") ?? defaultAgent(store.setting("defaultAgent"), agents)!;
+    await router.handle(message, agent, text, requester, async () => {
+      const thread = await threadFor(message, text);
+      if (picked) store.setSetting(`agent:${thread.id}`, picked.id);
+      return thread;
+    });
   }
 
-  /** The server's #tasks channel, when there is one this bot can post in. */
-  function tasksChannel(guild: Guild): TasksChannel | undefined {
-    const self = guild.members.me;
-    const channel = guild.channels.cache.find(
-      (candidate): candidate is TasksChannel =>
-        candidate.name === "tasks" && (candidate.type === ChannelType.GuildForum || candidate.type === ChannelType.GuildText),
-    );
-    if (!channel || !self) return undefined;
-    const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.CreatePublicThreads];
-    return channel.permissionsFor(self).has(needed) ? channel : undefined;
+  /**
+   * The thread for a request made outside one. Discord allows one thread per message, so when
+   * several bots are mentioned, whichever creates it first wins and the rest join it; its ID is
+   * the message's.
+   */
+  async function threadFor(message: Message, text: string): Promise<AnyThreadChannel> {
+    try {
+      return await message.startThread({ name: clip(text.split("\n")[0] || "New task", 90) });
+    } catch (error) {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const existing = await message.guild!.channels.fetch(message.id).catch(() => null);
+        if (existing?.isThread()) return existing;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      throw error;
+    }
+  }
+
+  /** The most recent person (not bot) to write in this thread; agents here work for them. */
+  async function drivingPerson(message: Message): Promise<Requester | undefined> {
+    if (!message.channel.isThread()) return undefined;
+    const recent = await message.channel.messages.fetch({ limit: 50, before: message.id }).catch(() => null);
+    const person = [...(recent?.values() ?? [])].sort((a, b) => b.createdTimestamp - a.createdTimestamp).find((other) => !other.author.bot);
+    if (person) return { id: person.author.id, member: person.member ?? (await message.guild!.members.fetch(person.author.id).catch(() => null)) };
+    // A thread started on someone's message: they're the one who asked.
+    const starter = await message.channel.fetchStarterMessage().catch(() => null);
+    return starter && !starter.author.bot ? { id: starter.author.id, member: starter.member } : undefined;
   }
 
   /**
@@ -225,4 +253,11 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     );
     await shutdown(1);
   }
+}
+
+/** The request without the mentions that addressed it: the bot's user mention and its role. */
+export function stripMentions(content: string, botId: string, botRoleId: string | undefined): string {
+  let text = content.replaceAll(new RegExp(`<@!?${botId}>`, "g"), "");
+  if (botRoleId) text = text.replaceAll(`<@&${botRoleId}>`, "");
+  return text.replace(/^[\s,:]+/, "").trim();
 }
