@@ -119,6 +119,17 @@ export class Store {
     return row?.value;
   }
 
+  settingsStartingWith(prefix: string): { key: string; value: string }[] {
+    return this.db.prepare("SELECT key, value FROM settings WHERE substr(key, 1, ?) = ? ORDER BY key").all(prefix.length, prefix) as {
+      key: string;
+      value: string;
+    }[];
+  }
+
+  deleteSetting(key: string) {
+    this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
+  }
+
   setSetting(key: string, value: string) {
     this.db
       .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")

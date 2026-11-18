@@ -1,3 +1,4 @@
+import { aliasName } from "./discord/aliases.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -39,7 +40,10 @@ Options for start:
 const HOME = process.env.AGENTDOCK_HOME ?? join(homedir(), ".agentdock");
 const SETTINGS_FILE = join(HOME, "bot.json");
 
-/** What the bot needs in a server: read and answer, in threads it starts. Nothing administrative. */
+/**
+ * What the bot needs in a server: read and answer, in threads it starts, plus Manage Roles for
+ * the @name role it gives each agent (it only touches roles it made). Nothing else administrative.
+ */
 export const BOT_PERMISSIONS = [
   PermissionFlagsBits.ViewChannel,
   PermissionFlagsBits.SendMessages,
@@ -48,6 +52,7 @@ export const BOT_PERMISSIONS = [
   PermissionFlagsBits.ReadMessageHistory,
   PermissionFlagsBits.EmbedLinks,
   PermissionFlagsBits.AddReactions,
+  PermissionFlagsBits.ManageRoles,
 ].reduce((all, flag) => all | flag, 0n);
 
 /** Discord's application flag for the Message Content intent on bots in under 100 servers. */
@@ -168,6 +173,7 @@ async function setup(values: { projects?: string; agents?: string; who?: string;
     [
       "",
       `Your bot "${name}" is set up with ${agents.map((agent) => PROVIDER_NAMES[agent]).join(", ")}, working in the folders inside ${projectsDir}.`,
+      `People mention it as @${name}, or each agent by name: ${agents.map((agent) => `@${aliasName(name, { provider: agent })}`).join(", ")}.`,
       "",
       "Add it to a server (you need Manage Server there, or send this link to someone who has it):",
       inviteLink(applicationId),

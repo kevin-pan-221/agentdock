@@ -16,6 +16,7 @@ import { ClaudeRunner } from "./agents/claude.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
 import { clip, PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./agents/types.js";
 import { Alerts, RepoWatcher } from "./alerts.js";
+import { aliasBot, Aliases } from "./discord/aliases.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
@@ -26,7 +27,7 @@ import { acquireLock } from "./lock.js";
 import { Projects } from "./projects.js";
 import { Router, type Requester } from "./router.js";
 import { registerSecret } from "./secrets.js";
-import { Store } from "./store.js";
+import { Store, type Agent } from "./store.js";
 
 export interface BotSettings {
   token: string;
@@ -82,14 +83,15 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   });
   const me = () => (client.user ? `<@${client.user.id}>` : "me");
   const prompts = new Prompts();
-  const router = new Router(store, host, prompts, access, me);
+  const aliases = new Aliases(store, () => client.user?.username ?? "agents");
+  const router = new Router(store, host, prompts, access, me, aliases);
   const alerts = new Alerts(store);
   // Watched repos post as this bot, in the channel each was connected in.
   const watcher = new RepoWatcher(store, async (channelId, embeds) => {
     const channel = await client.channels.fetch(channelId).catch(() => null);
     if (channel && "send" in channel && typeof channel.send === "function") await channel.send({ embeds, allowedMentions: { parse: [] } });
   });
-  const context: CommandContext = { store, router, access, alerts, ownerId: () => ownerId, me };
+  const context: CommandContext = { store, router, access, alerts, aliases, ownerId: () => ownerId, me };
   const panel = new AgentsPanel(context);
   const handoffs = new Map<string, number>();
 
@@ -109,7 +111,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     // Commands registered per server show up at once; global ones can take a while to reach
     // everyone, which looked like the bot having no commands at all.
     await ready.application.commands.set([]).catch(() => {});
-    for (const guild of ready.guilds.cache.values()) await registerCommands(guild);
+    for (const guild of ready.guilds.cache.values()) await joined(guild);
     // Turns cut off by the last shutdown can't resume mid-way; say so where they were running.
     for (const session of store.interruptedSessions()) {
       store.saveSession({ ...session, status: "stopped" });
@@ -125,10 +127,13 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     );
   });
 
-  client.on(Events.GuildCreate, (guild) => void registerCommands(guild));
+  client.on(Events.GuildCreate, (guild) => void joined(guild));
 
-  async function registerCommands(guild: Guild) {
+  /** Commands, and an @name for each agent, in a server the bot is in. */
+  async function joined(guild: Guild) {
     await guild.commands.set(COMMANDS).catch((error: unknown) => console.error(`Couldn't add my commands in ${guild.name}: ${error instanceof Error ? error.message : error}`));
+    const problem = await aliases.sync(guild, store.agents()).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    if (problem) console.warn(problem);
   }
 
   client.on(Events.InteractionCreate, async (interaction) => {
@@ -145,7 +150,11 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     if (!message.guild || !client.user || message.author.id === client.user.id || message.webhookId) return;
     // Discord gives every bot a role with its name, and people often pick that from autocomplete.
     const botRole = message.guild.members.me?.roles.botRole?.id;
-    const mentioned = message.mentions.users.has(client.user.id) || (botRole !== undefined && message.mentions.roles.has(botRole));
+    // "@kpan-codex": a role standing for one of this bot's agents, which goes straight to it.
+    const named = [...message.mentions.roles.keys()]
+      .map((roleId) => store.agent(aliases.agentFor(message.guild!.id, roleId) ?? ""))
+      .filter((agent): agent is Agent => Boolean(agent));
+    const mentioned = message.mentions.users.has(client.user.id) || (botRole !== undefined && message.mentions.roles.has(botRole)) || named.length > 0;
     try {
       let requester: Requester;
       if (message.author.bot) {
@@ -173,30 +182,37 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         await message.reply({ content: `These are <@${ownerId}>'s agents, and ${who} not on their list. They can add people, or roles, in /agents.`, allowedMentions: { parse: [] } }).catch(() => {});
         return;
       }
-      let text = stripMentions(message.content, client.user.id, botRole);
+      let text = stripMentions(message.content, client.user.id, [botRole, ...aliases.roleIds(message.guild.id)]);
       if (message.author.bot) text = await restOfReply(message, text);
-      await request(message, text, requester);
+      await request(message, text, requester, named);
     } catch (error) {
       console.error("Message handling failed", error);
       await message.reply("Something went wrong; the details are in my owner's log.").catch(() => {});
     }
   });
 
-  /** Picks the agent for a request (the thread's, or the default) and hands it over. */
-  async function request(message: Message, text: string, requester: Requester) {
+  /**
+   * Picks the agents for a request and hands it over: the ones mentioned by their @names, else
+   * the ones it starts by naming ("codex: …"), else the thread's, else the default.
+   */
+  async function request(message: Message, text: string, requester: Requester, named: Agent[]) {
     const agents = store.agents();
     if (!agents.length) return void (await message.reply("No agents are set up on this bot yet."));
-    const choice = parseAgentChoice(text);
+    const choice = named.length ? { providers: named.map((agent) => agent.provider), rest: text } : parseAgentChoice(text);
     const picked = (choice?.providers ?? []).map((provider) => store.agent(provider));
     const missing = choice?.providers.filter((_, index) => !picked[index]) ?? [];
     if (missing.length)
       return void (await message.reply(`I don't have ${missing.map((provider) => PROVIDER_NAMES[provider]).join(" or ")} here. I have: ${agents.map((agent) => agent.name).join(", ")}.`));
-    const chosen = picked.filter((agent): agent is NonNullable<typeof agent> => Boolean(agent));
+    const chosen = [...new Map(picked.filter((agent): agent is Agent => Boolean(agent)).map((agent) => [agent.id, agent])).values()];
     // The first agent named becomes the one that answers in this thread when nobody is named.
     if (chosen[0] && message.channel.isThread()) store.setSetting(`agent:${message.channelId}`, chosen[0].id);
     if (choice && !choice.rest)
       return void (await message.reply(
-        message.channel.isThread() ? `**${chosen[0]!.name}** answers in this thread from now on.` : `Mention me with \`${choice.providers[0]}: your request\` to have **${chosen[0]!.name}** take it.`,
+        message.channel.isThread()
+          ? `**${chosen[0]!.name}** answers in this thread from now on.`
+          : named.length
+            ? `Mention it again with what you'd like **${chosen[0]!.name}** to do.`
+            : `Mention me with \`${choice.providers[0]}: your request\` to have **${chosen[0]!.name}** take it.`,
       ));
     if (choice) text = choice.rest;
     if (!text) return void (await message.reply({ content: `Mention me with what you'd like done. /help shows what else you can say.` }));
@@ -266,10 +282,13 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     return channel?.isThread() ? channel : undefined;
   }
 
-  /** The bots a message mentions, by user or by their role, lowest ID first. */
+  /** The bots a message mentions, by user, by their role or by an agent's @name, lowest ID first. */
   function mentionedBots(message: Message): string[] {
     const ids = new Set([...message.mentions.users.values()].filter((user) => user.bot).map((user) => user.id));
-    for (const role of message.mentions.roles.values()) if (role.tags?.botId) ids.add(role.tags.botId);
+    for (const role of message.mentions.roles.values()) {
+      const bot = role.tags?.botId ?? (aliases.agentFor(role.guild.id, role.id) ? client.user!.id : aliasBot(role.guild, role));
+      if (bot) ids.add(bot);
+    }
     return [...ids].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
   }
 
@@ -343,9 +362,9 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   }
 }
 
-/** The request without the mentions that addressed it: the bot's user mention and its role. */
-export function stripMentions(content: string, botId: string, botRoleId: string | undefined): string {
+/** The request without the mentions that addressed it: the bot's user mention, its role and its agents' @names. */
+export function stripMentions(content: string, botId: string, roleIds: (string | undefined)[]): string {
   let text = content.replaceAll(new RegExp(`<@!?${botId}>`, "g"), "");
-  if (botRoleId) text = text.replaceAll(`<@&${botRoleId}>`, "");
-  return text.replace(/^[\s,:]+/, "").trim();
+  for (const roleId of roleIds) if (roleId) text = text.replaceAll(`<@&${roleId}>`, "");
+  return text.replace(/^[\s,:]+/, "").replace(/^(?:and|&)\s+/i, "").trim();
 }

@@ -21,6 +21,7 @@ export interface Requester {
   member: Member;
 }
 import { clip, LEVEL_NAMES, type Level } from "./agents/types.js";
+import type { Aliases } from "./discord/aliases.js";
 import type { Prompts } from "./discord/prompts.js";
 import { WorkingCard } from "./discord/card.js";
 import { ChatReply } from "./discord/render.js";
@@ -97,6 +98,8 @@ export class Router {
     private readonly access: Access,
     /** The bot's own mention, for telling people how to reach it. */
     private readonly me: () => string,
+    /** Each agent's @name role in a server, when it has one. */
+    private readonly aliases?: Pick<Aliases, "role">,
   ) {}
 
   /**
@@ -401,17 +404,19 @@ export class Router {
     await thread.send({ ...pickerMessage(agent, projects, null), allowedMentions: NO_MENTIONS });
   }
 
-  private briefing(agent: Agent): string {
+  private briefing(agent: Agent, guildId: string): string {
     const allows = this.host.allows;
+    const handle = (other: Agent) => this.aliases?.role(guildId, other.id)?.name ?? other.name;
+    const own = this.aliases?.role(guildId, agent.id);
     return [
-      `[AgentDock: you are ${agent.name}, working for people in a Discord thread, where your replies are posted.`,
+      `[AgentDock: you are ${agent.name}${own ? ` (people mention you as @${own.name})` : ""}, working for people in a Discord thread, where your replies are posted.`,
       "Discord can't show Markdown tables or links to local files: use short lists, and paths relative to the repository.",
       "To notify someone in the server, write @ and their name in plain text, like @amy (not <@...>).",
       ...(allows === "read" ? ["You can only read here: you can't run commands or change files, so say so rather than trying."] : []),
       ...(this.siblings(agent).length
-        ? [`Other agents on this bot can work in this thread too: ${this.siblings(agent).map((other) => `@${other.name}`).join(", ")}. Mention one by that name to hand it something; it gets your whole reply.`]
+        ? [`Other agents on this bot can work in this thread too: ${this.siblings(agent).map((other) => `@${handle(other)}`).join(", ")}. Mention one by that name to hand it something; it gets your whole reply.`]
         : []),
-      "Other people's agents are bots in the server too: mention one the same way to hand it something.]",
+      "Other people's agents are in the server too, as bots or by names like @amy-codex: mention one the same way to hand it something.]",
     ].join(" ");
   }
 
@@ -424,11 +429,13 @@ export class Router {
         return member ? [member.displayName, member.user.username].map((name) => ({ name, mention: `<@${id}>` })) : [];
       }),
     );
-    // This bot's other agents aren't server members: their names render in bold, and a mention
-    // of one hands it the reply (see handOver).
-    const siblings = this.siblings(agent).flatMap((other) =>
-      [other.name, ...aliasesOf(other.provider)].map((name) => ({ name, mention: `**${other.name}**` })),
-    );
+    // This bot's other agents aren't server members: they show as their @name role, or in bold
+    // without one, and a mention of one hands it the reply (see handOver).
+    const siblings = this.siblings(agent).flatMap((other) => {
+      const role = this.aliases?.role(thread.guildId, other.id);
+      const mention = role ? `<@&${role.id}>` : `**${other.name}**`;
+      return [...(role ? [role.name] : []), other.name, ...aliasesOf(other.provider)].map((name) => ({ name, mention }));
+    });
     return [...siblings, ...named.flat()];
   }
 
@@ -437,11 +444,15 @@ export class Router {
   }
 
   /** This bot's other agents that a finished reply mentions. */
-  private mentionedSiblings(text: string, agent: Agent): Agent[] {
+  private mentionedSiblings(text: string, agent: Agent, guildId: string): Agent[] {
     const lower = text.toLowerCase();
-    return this.siblings(agent).filter((other) =>
-      [other.name, ...aliasesOf(other.provider)].some((name) => new RegExp(`(^|[^\\w])@${escapeRegExp(name.toLowerCase())}(?![\\w])`).test(lower)),
-    );
+    return this.siblings(agent).filter((other) => {
+      const role = this.aliases?.role(guildId, other.id);
+      if (role && lower.includes(`<@&${role.id}>`)) return true;
+      return [...(role ? [role.name] : []), other.name, ...aliasesOf(other.provider)].some((name) =>
+        new RegExp(`(^|[^\\w])@${escapeRegExp(name.toLowerCase())}(?![\\w])`).test(lower),
+      );
+    });
   }
 
   /**
@@ -514,11 +525,11 @@ export class Router {
     const [asked, known, sink] = await Promise.all([
       this.withContext(thread, agent, session, ping),
       this.mentionables(thread, agent, ping.userId),
-      threadSink(thread, (userId) => people.list.some((entry) => entry.mention === `<@${userId}>`)),
+      threadSink(thread, (mention) => people.list.some((entry) => entry.mention === mention)),
     ]);
     people.list.push(...known);
     // A new session learns once where its replies go, so it writes for Discord from the start.
-    const prompt = session.sessionId ? asked : `${this.briefing(agent)}\n\n${asked}`;
+    const prompt = session.sessionId ? asked : `${this.briefing(agent, thread.guildId)}\n\n${asked}`;
     const reply = new ChatReply(
       sink,
       1000,
@@ -613,7 +624,7 @@ export class Router {
     seen = thread.lastMessageId ?? seen;
     save(status, result.sessionId ?? session.sessionId);
     if (result.status === "completed")
-      for (const other of this.mentionedSiblings(reply.text, agent)) await this.handOver(thread, agent, other, reply.text, ping.userId);
+      for (const other of this.mentionedSiblings(reply.text, agent, thread.guildId)) await this.handOver(thread, agent, other, reply.text, ping.userId);
     // Pings that came in while the agent worked go to it together, in order.
     const last = turn.queue.at(-1);
     if (last)

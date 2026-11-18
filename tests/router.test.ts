@@ -12,7 +12,10 @@ const amysCodex: Agent = { id: "codex", ownerId: "amy", provider: "codex", name:
 
 type Card = { data: { title?: string; description?: string; footer?: { text: string } } };
 
-function harness(projects: string[], options: { online?: boolean; allows?: "read" | "edits" | "full" } = {}) {
+function harness(
+  projects: string[],
+  options: { online?: boolean; allows?: "read" | "edits" | "full"; aliases?: Record<string, { id: string; name: string }> } = {},
+) {
   const store = new Store(":memory:");
   store.saveAgent(amysCodex);
   const turns: (HostTurn & { provider: Provider })[] = [];
@@ -43,7 +46,8 @@ function harness(projects: string[], options: { online?: boolean; allows?: "read
   const pinged: string[] = [];
   const access = new Access(() => "amy", store);
   access.set("allowedRoles", ["role"]);
-  const router = new Router(store, host, new Prompts(), access, () => "<@999>");
+  const aliases = options.aliases;
+  const router = new Router(store, host, new Prompts(), access, () => "<@999>", aliases && { role: (_guildId, agentId) => aliases[agentId] });
 
   const history = new Map<string, unknown>([
     ["100", { id: "100", content: "the login page 500s", cleanContent: "the login page 500s", author: { displayName: "Kevin" }, createdTimestamp: 1 }],
@@ -58,6 +62,7 @@ function harness(projects: string[], options: { online?: boolean; allows?: "read
     parent: null,
     parentId: "tasks",
     isThread: () => true,
+    guildId: "g",
     guild: {
       members: {
         fetch: async (id: string) => ({ displayName: id === "amy" ? "Amy" : "Bob", user: { username: id }, roles: ["role"] }),
@@ -69,11 +74,11 @@ function harness(projects: string[], options: { online?: boolean; allows?: "read
     lastMessageId: "500",
     messages: { fetch: async () => history },
     // Agent replies are plain messages that may ping; notes, pickers and cards never ping this way.
-    send: async (message: { content: string; components?: unknown[]; embeds?: unknown[]; allowedMentions?: { users?: string[] } }) => {
+    send: async (message: { content: string; components?: unknown[]; embeds?: unknown[]; allowedMentions?: { users?: string[]; roles?: string[] } }) => {
       const isReply = !message.components && !message.embeds && message.allowedMentions?.users !== undefined && !message.content.includes("couldn't finish");
       if (isReply) {
         voiced.push(message.content);
-        pinged.push(...(message.allowedMentions?.users ?? []));
+        pinged.push(...(message.allowedMentions?.users ?? []), ...(message.allowedMentions?.roles ?? []).map((id) => `&${id}`));
       } else sent.push(message);
       return { id: "picker", edit: async (update: { embeds?: unknown[] }) => void (update.embeds && cardEdits.push(update.embeds[0] as Card)) };
     },
@@ -535,4 +540,19 @@ test("agents on the same bot hand work to each other by @name, labelled, up to t
   assert.equal(h.turns.length, 4, "three hand-offs in a row, then it waits for a person");
   assert.ok(h.sent.some((message) => /handed off 3 times in a row/.test(message.content)));
   assert.ok(h.voiced.some((message) => message.startsWith("-# Claude Code\n")), "with two agents in the thread, replies say whose they are");
+});
+
+test("with @name roles, agents know each other by them and a mention of one shows the role and hands it over", async () => {
+  const h = harness(["api"], { aliases: { codex: { id: "60", name: "amy-codex" }, claude: { id: "61", name: "amy-claude" } } });
+  h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
+  h.says.push("Done. @amy-claude can you review it?");
+  await h.ping("amy", "refactor auth");
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /you are amy's Codex \(people mention you as @amy-codex\)/);
+  assert.match(h.turns[0]!.prompt, /can work in this thread too: @amy-claude\./);
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.match(h.voiced.join("\n"), /Done\. <@&61> can you review it/);
+  assert.ok(h.pinged.includes("&61"), "the role mention is allowed, so Discord records it");
+  assert.equal(h.turns[1]?.provider, "claude");
 });

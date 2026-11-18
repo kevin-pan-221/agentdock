@@ -11,6 +11,7 @@ import type { Access } from "../access.js";
 import { AlertError, type AlertChannel, type Alerts } from "../alerts.js";
 import type { Router } from "../router.js";
 import type { Store } from "../store.js";
+import type { Aliases } from "./aliases.js";
 import type { AgentsPanel } from "./panel.js";
 
 export const COMMANDS = [
@@ -44,14 +45,20 @@ export interface CommandContext {
   router: Router;
   access: Access;
   alerts: Alerts;
+  /** Each agent's @name role per server. */
+  aliases: Aliases;
   ownerId(): string;
   /** The bot's own mention. */
   me(): string;
 }
 
-export function help(me: string): string {
+/** `agents`: each agent's @name in this server, when they have them. */
+export function help(me: string, agents: string[] = []): string {
   return [
     `**Talk to me like a person.** Mention me anywhere with what you want, e.g. \`@me fix the flaky login test\`. I answer in a thread; mention me again there to follow up.`,
+    ...(agents.length
+      ? [`Or mention one of my agents by name: ${agents.join(", ")}. Mention two and they work together in one thread.`]
+      : []),
     "",
     "**Things you can say** (after mentioning me)",
     "- `stop`: stop what I'm doing",
@@ -73,11 +80,20 @@ export function help(me: string): string {
     .replaceAll("@me", me);
 }
 
+/** Each agent's @name role in a server, as mentions. */
+export function agentNames(context: Pick<CommandContext, "store" | "aliases">, guildId: string | null): string[] {
+  if (!guildId) return [];
+  return context.store.agents().flatMap((agent) => {
+    const role = context.aliases.role(guildId, agent.id);
+    return role ? [`<@&${role.id}>`] : [];
+  });
+}
+
 export async function handleCommand(interaction: ChatInputCommandInteraction, context: CommandContext, panel: AgentsPanel) {
   const userId = interaction.user.id;
   const say = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
   try {
-    if (interaction.commandName === "help") return await say(help(context.me()));
+    if (interaction.commandName === "help") return await say(help(context.me(), agentNames(context, interaction.guildId)));
     if (interaction.commandName === "agents") return await panel.open(interaction);
     if (interaction.commandName === "alerts") {
       if (!context.access.isOwner(userId)) return await say("Alerts use my owner's GitHub login, so only they can set them up. You can get your own bot: see /help.");
