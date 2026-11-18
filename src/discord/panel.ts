@@ -42,7 +42,7 @@ export function formatUsage(name: string, usage: Usage | undefined): string {
 }
 
 /**
- * `/agents`: for the owner, one private screen for who may use the bot and what its agents may
+ * `/agents settings`: for the owner, one private screen for who may use the bot and what its agents may
  * do, with models on a second; for everyone else, what the bot offers and whether they may use it.
  */
 export class AgentsPanel {
@@ -123,7 +123,7 @@ export class AgentsPanel {
     const allowed = access.canUse(interaction.user.id, interaction.member);
     const names = agentNames(this.context, interaction.guildId);
     return [
-      `These are <@${this.context.ownerId()}>'s agents: ${store.agents().map((agent) => agent.name).join(", ") || "none set up"}.`,
+      `These are <@${this.context.ownerId()}>'s agents: ${store.agents().map((agent) => `${agent.name}${store.agentOff(agent.id) ? " (off)" : ""}`).join(", ") || "none set up"}.`,
       allowed
         ? `You can use them (${LEVEL_NAMES[access.level].label.toLowerCase()}): mention ${this.context.me()}${names.length ? `, or one of them by name (${names.join(", ")}),` : ""} with what you'd like done. /help shows what else you can say.`
         : "You're not on the list to use them. Their owner can add you, or one of your roles, here.",
@@ -139,7 +139,7 @@ export class AgentsPanel {
     const level = access.level;
     const capped = access.chosenLevel !== level;
     const content = [
-      `${this.context.me()} · ${agents.map((agent) => `${agent.name}${agent.id === chosen?.id ? " (default)" : ""}`).join(", ") || "no agents found on this machine"} · ${busy ? `🟡 working in ${busy} thread${busy === 1 ? "" : "s"}` : "🟢 ready"}`,
+      `${this.context.me()} · ${agents.map((agent) => `${agent.name}${store.agentOff(agent.id) ? " (off)" : agent.id === chosen?.id ? " (default)" : ""}`).join(", ") || "no agents found on this machine"} · ${busy ? `🟡 working in ${busy} thread${busy === 1 ? "" : "s"}` : "🟢 ready"}`,
       names.length
         ? `-# People can also mention each agent by name: ${names.join(", ")}`
         : `-# Give me the Manage Roles permission and restart me to add an @name for each agent, like @…-codex.`,
@@ -181,7 +181,7 @@ export class AgentsPanel {
     return {
       content: [
         "**Models & default agent**",
-        ...agents.map((agent) => `**${agent.name}**${agent.id === chosen?.id ? " (default)" : ""} · ${agent.model ? `\`${agent.model}\`` : "its default model"}`),
+        ...agents.map((agent) => `**${agent.name}**${store.agentOff(agent.id) ? " (off)" : agent.id === chosen?.id ? " (default)" : ""} · ${agent.model ? `\`${agent.model}\`` : "its default model"}`),
       ].join("\n"),
       components: [
         row(

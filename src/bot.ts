@@ -50,6 +50,16 @@ export interface BotSettings {
 
 export const INSTALL_CLAUDE = "Install Claude Code (https://claude.com/product/claude-code, or `npm install -g @anthropic-ai/claude-code`), run `claude` once to sign in, then start AgentDock again.";
 
+/**
+ * The agent that answers a request naming none: the thread's, else the owner's default, else
+ * the first, skipping any turned off. Undefined when every agent is off.
+ */
+export function answeringAgent(store: Store, channelId: string): Agent | undefined {
+  const on = store.agents().filter((agent) => !store.agentOff(agent.id));
+  const thread = on.find((agent) => agent.id === store.setting(`agent:${channelId}`));
+  return thread ?? defaultAgent(store.setting("defaultAgent"), on);
+}
+
 /** Other bots may hand work over this many times in a row before a person has to step in. */
 const MAX_HANDOFFS = 3;
 /** A bot that mentions this one is usually still posting the rest of its reply. */
@@ -199,7 +209,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       }
       if (!access.canUse(requester.id, requester.member)) {
         const who = requester.id === message.author.id ? "you're" : `<@${requester.id}> is`;
-        await message.reply({ content: `These are <@${ownerId}>'s agents, and ${who} not on their list. They can add people, or roles, in /agents.`, allowedMentions: { parse: [] } }).catch(() => {});
+        await message.reply({ content: `These are <@${ownerId}>'s agents, and ${who} not on their list. They can add people, or roles, in /agents settings.`, allowedMentions: { parse: [] } }).catch(() => {});
         return;
       }
       let text = readableRequest(message.content, new Set(to.tokens), (token) => mentionName(message, token));
@@ -236,7 +246,10 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       ));
     if (choice) text = choice.rest;
     if (!text) return void (await message.reply({ content: `Mention me with what you'd like done. /help shows what else you can say.` }));
-    const targets = chosen.length ? chosen : [store.agent(store.setting(`agent:${message.channelId}`) ?? "") ?? defaultAgent(store.setting("defaultAgent"), agents)!];
+    // Named agents are asked even when off, so they can say so; otherwise an agent that's on answers.
+    const fallback = answeringAgent(store, message.channelId);
+    if (!chosen.length && !fallback) return void (await message.reply("All of my agents are turned off right now. My owner can turn one on with `/agents enable`."));
+    const targets = chosen.length ? chosen : [fallback!];
     // Every agent named in the message works in the same thread, opened once.
     let opening: Promise<AnyThreadChannel> | undefined;
     const thread = () =>

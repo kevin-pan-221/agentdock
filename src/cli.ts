@@ -29,7 +29,7 @@ Run these as \`${agentdock("<command>")}\`:
 Options for setup:
   --projects <dir>          Folder holding your repos; each folder in it is a directory agents can work in (default: here)
   --agents <list>           Any of claude, codex, antigravity, comma-separated (default: ask)
-  --who <me|everyone|picked> Who can use your bot (default: ask; pick roles and people in /agents)
+  --who <me|everyone|picked> Who can use your bot (default: ask; pick roles and people in /agents settings)
   --level <level>           What agents may do: read, ask, edits or full (default: ask)
 
 Options for start:
@@ -199,7 +199,7 @@ async function setup(values: {
       inviteLink(applicationId),
       "",
       `Then run it:  ${agentdock("start")}`,
-      "Only you can use it at first. In Discord, /agents lets you pick the roles and people who can.",
+      "Only you can use it at first. In Discord, /agents settings lets you pick the roles and people who can.",
       "For instant GitHub alerts (/alerts), also give your bot Discord's Manage Webhooks permission in the channels you'll connect repos from; without it, alerts are checked every ~2 minutes instead.",
     ].join("\n"),
   );
@@ -343,11 +343,11 @@ async function chooseAudience(flag: string | undefined): Promise<Audience> {
   if (flag === "me" || flag === "everyone" || flag === "picked") return flag;
   if (flag) return fail(`Unknown --who "${flag}". Use me, everyone or picked.`);
   return choose(
-    "Who can use your bot? (Change it any time in /agents.)",
+    "Who can use your bot? (Change it any time in /agents settings.)",
     [
       ["me", "Just me"],
       ["everyone", "Everyone in the server"],
-      ["picked", "Roles and people I pick in /agents"],
+      ["picked", "Roles and people I pick in /agents settings"],
     ],
     "me",
   );
@@ -357,7 +357,7 @@ async function chooseAudience(flag: string | undefined): Promise<Audience> {
 async function chooseLevel(flag: string | undefined): Promise<Level> {
   if (flag) return parseLevel(flag, "--level");
   return choose(
-    "What may your agents do, for everyone who can use them? (Change it any time in /agents.)",
+    "What may your agents do, for everyone who can use them? (Change it any time in /agents settings.)",
     LEVELS.map((level) => [level, `${LEVEL_NAMES[level].label}: ${LEVEL_NAMES[level].description}`]),
     "ask",
   );

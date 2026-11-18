@@ -363,7 +363,7 @@ export class Router {
       .slice(0, 5)
       .map((session) => `- <#${session.threadId}>${session.project ? ` · ${directoryLabel(session.project)}` : ""} · ${session.status === "working" || session.status === "waiting" ? "stopped" : session.status}`);
     return [
-      `**${agent.name}** · model: ${agent.model ? `\`${agent.model}\`` : "its default"} · ${LEVEL_NAMES[level].label.toLowerCase()}`,
+      `**${agent.name}**${this.store.agentOff(agent.id) ? " · **turned off**" : ""} · model: ${agent.model ? `\`${agent.model}\`` : "its default"} · ${LEVEL_NAMES[level].label.toLowerCase()}`,
       busy.length ? `**Working now**\n${now.join("\n")}` : "Not working on anything right now.",
       ...(recent.length ? [`**Recent threads**\n${recent.join("\n")}`] : []),
     ].join("\n");
@@ -385,7 +385,8 @@ export class Router {
   /** Why this person can't use this agent right now, if they can't. */
   private refusal(agent: Agent, requester: Requester): string | undefined {
     if (!this.access.canUse(requester.id, requester.member))
-      return `These are <@${agent.ownerId}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents.`;
+      return `These are <@${agent.ownerId}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents settings.`;
+    if (this.store.agentOff(agent.id)) return offNotice(agent);
     if (!this.host.online) return `**${agent.name}** isn't available on <@${agent.ownerId}>'s machine right now.`;
     return undefined;
   }
@@ -455,8 +456,13 @@ export class Router {
       "To notify someone in the server, write @ and their name in plain text, like @amy (not <@...>).",
       ...(project === NO_DIRECTORY ? ["This thread isn't about any repository: you're in an empty scratch folder."] : []),
       ...(allows === "read" ? ["You can only read here: you can't run commands or change files, so say so rather than trying."] : []),
-      ...(this.siblings(agent).length
-        ? [`Other agents on this bot can work in this thread too: ${this.siblings(agent).map((other) => `@${handle(other)}`).join(", ")}. Mention one by that name to hand it something; it gets your whole reply.`]
+      ...(this.siblings(agent).some((other) => !this.store.agentOff(other.id))
+        ? [
+            `Other agents on this bot can work in this thread too: ${this.siblings(agent)
+              .filter((other) => !this.store.agentOff(other.id))
+              .map((other) => `@${handle(other)}`)
+              .join(", ")}. Mention one by that name to hand it something; it gets your whole reply.`,
+          ]
         : []),
       "Other people's agents are in the server too, as bots or by names like @amy-codex: mention one the same way to hand it something.]",
     ].join(" ");
@@ -512,6 +518,7 @@ export class Router {
     const count = (this.handoffs.get(thread.id) ?? 0) + 1;
     this.handoffs.set(thread.id, count);
     if (count > MAX_HANDOFFS) return note(`Not passing this to **${to.name}**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`);
+    if (this.store.agentOff(to.id)) return note(`Not passing this to **${to.name}**: it's turned off.`);
     if (!this.host.online) return;
     await note(`Passed to **${to.name}**.`);
     const next: WaitingForProject = {
@@ -725,6 +732,11 @@ export class Router {
 /** What people call each kind of agent, besides its name. */
 function aliasesOf(provider: Agent["provider"]): string[] {
   return { claude: ["claude", "claude code"], codex: ["codex"], antigravity: ["antigravity", "gemini"] }[provider];
+}
+
+/** What a request for an agent its owner turned off gets told. */
+export function offNotice(agent: Agent): string {
+  return `**${agent.name}** is turned off on this bot right now. <@${agent.ownerId}> can turn it back on with \`/agents enable\`.`;
 }
 
 function escapeRegExp(text: string): string {
