@@ -512,3 +512,27 @@ test("requests get ✅ when the agent starts, ⏳ while queued (then ✅), and t
   assert.equal(h.turns.length, 2);
   assert.deepEqual(h.reactions.slice(3), ["and add a test:-⏳", "and add a test:✅"], "the queued request swaps ⏳ for ✅ when it starts");
 });
+
+test("agents on the same bot hand work to each other by @name, labelled, up to the hand-off limit", async () => {
+  const h = harness(["api"]);
+  const claude: Agent = { id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null };
+  h.store.saveAgent(claude);
+  h.says.push("Done with the refactor. @Claude, can you review it?", "Looks fine. @codex add a test", "Added. @Claude Code check it", "Checked. @codex one more");
+  await h.ping("amy", "refactor auth");
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /Other agents on this bot can work in this thread too: @Claude Code\./, "it knows who it can hand to");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.equal(h.turns[1]?.provider, "claude");
+  assert.match(h.turns[1]!.prompt, /amy's Codex \(another agent on this bot, in this thread\) wrote this and mentioned you:\nDone with the refactor/);
+  assert.ok(h.sent.some((message) => message.content === "-# Passed to **Claude Code**."));
+  assert.match(h.voiced.join("\n"), /\*\*Claude Code\*\*, can you review it/, "a sibling's name renders in bold, not as a lookup");
+
+  for (let index = 1; index <= 4; index++) {
+    h.finishers[index]?.({ status: "completed", sessionId: "s" });
+    for (let i = 0; i < 4; i++) await h.settle();
+  }
+  assert.equal(h.turns.length, 4, "three hand-offs in a row, then it waits for a person");
+  assert.ok(h.sent.some((message) => /handed off 3 times in a row/.test(message.content)));
+  assert.ok(h.voiced.some((message) => message.startsWith("-# Claude Code\n")), "with two agents in the thread, replies say whose they are");
+});

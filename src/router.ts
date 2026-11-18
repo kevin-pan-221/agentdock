@@ -41,6 +41,8 @@ const UNTITLED = "New task";
 const CONTEXT_MESSAGES = 50;
 const CONTEXT_CHARS = 12_000;
 /** Past this, whoever asked gets pinged when the agent finishes, so they can walk away. */
+/** This bot's agents may hand work to each other this many times in a row before a person steps in. */
+const MAX_HANDOFFS = 3;
 const DONE_PING_AFTER_MS = 2 * 60_000;
 
 const TAGS: Record<SessionStatus, StatusTag> = {
@@ -81,6 +83,8 @@ interface WaitingForProject {
 export class Router {
   private readonly active = new Map<string, ActiveTurn>();
   private readonly waiting = new Map<string, WaitingForProject>();
+  /** Hand-offs between this bot's agents in a row, per thread; a person's message resets it. */
+  private readonly handoffs = new Map<string, number>();
   private readonly modelCache = new Map<string, { at: number; models: ModelOption[] }>();
   /** The tag each post should show next, while a tag change is on its way to Discord. */
   private readonly tagWanted = new Map<string, SessionStatus>();
@@ -103,6 +107,8 @@ export class Router {
   async handle(message: Message, agent: Agent, text: string, requester: Requester, thread: () => Promise<AnyThreadChannel>): Promise<void> {
     const channel = message.channel;
     const inThread = channel.isThread() ? channel : undefined;
+    // A person stepping in resets how many times this bot's agents have handed off in a row.
+    if (!message.author.bot) this.handoffs.delete(channel.id);
     const intent = parseIntent(text);
     if (intent && (await this.control(message, agent, intent, inThread, requester))) return;
     // Say no here, before opening a thread that nothing would run in.
@@ -402,6 +408,9 @@ export class Router {
       "Discord can't show Markdown tables or links to local files: use short lists, and paths relative to the repository.",
       "To notify someone in the server, write @ and their name in plain text, like @amy (not <@...>).",
       ...(allows === "read" ? ["You can only read here: you can't run commands or change files, so say so rather than trying."] : []),
+      ...(this.siblings(agent).length
+        ? [`Other agents on this bot can work in this thread too: ${this.siblings(agent).map((other) => `@${other.name}`).join(", ")}. Mention one by that name to hand it something; it gets your whole reply.`]
+        : []),
       "Other people's agents are bots in the server too: mention one the same way to hand it something.]",
     ].join(" ");
   }
@@ -415,7 +424,44 @@ export class Router {
         return member ? [member.displayName, member.user.username].map((name) => ({ name, mention: `<@${id}>` })) : [];
       }),
     );
-    return named.flat();
+    // This bot's other agents aren't server members: their names render in bold, and a mention
+    // of one hands it the reply (see handOver).
+    const siblings = this.siblings(agent).flatMap((other) =>
+      [other.name, ...aliasesOf(other.provider)].map((name) => ({ name, mention: `**${other.name}**` })),
+    );
+    return [...siblings, ...named.flat()];
+  }
+
+  private siblings(agent: Agent): Agent[] {
+    return this.store.agents().filter((other) => other.id !== agent.id);
+  }
+
+  /** This bot's other agents that a finished reply mentions. */
+  private mentionedSiblings(text: string, agent: Agent): Agent[] {
+    const lower = text.toLowerCase();
+    return this.siblings(agent).filter((other) =>
+      [other.name, ...aliasesOf(other.provider)].some((name) => new RegExp(`(^|[^\\w])@${escapeRegExp(name.toLowerCase())}(?![\\w])`).test(lower)),
+    );
+  }
+
+  /**
+   * Passes a reply to another agent on this bot that it mentioned, in the same thread and for the
+   * same person. Agents on one bot can't hear each other through Discord (a bot ignores its own
+   * messages), so this is how they work together; it stops after a few hand-offs in a row.
+   */
+  private async handOver(thread: AnyThreadChannel, from: Agent, to: Agent, said: string, userId: string) {
+    const note = (content: string) => thread.send({ content: `-# ${content}`, allowedMentions: NO_MENTIONS }).catch(() => {});
+    const count = (this.handoffs.get(thread.id) ?? 0) + 1;
+    this.handoffs.set(thread.id, count);
+    if (count > MAX_HANDOFFS) return note(`Not passing this to **${to.name}**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`);
+    if (!this.host.online) return;
+    await note(`Passed to **${to.name}**.`);
+    const next: WaitingForProject = {
+      text: `${from.name} (another agent on this bot, in this thread) wrote this and mentioned you:\n${said.length > 6_000 ? `${said.slice(0, 6_000)}…` : said}`,
+      userId,
+      messageId: thread.lastMessageId ?? "0",
+    };
+    await this.begin(thread, to, next, note, () => note(`**${to.name}** will see it when it's done.`));
   }
 
   /** For /directory: a dropdown that moves an agent to another directory in this thread, or why it can't. */
@@ -476,7 +522,8 @@ export class Router {
     const reply = new ChatReply(
       sink,
       1000,
-      (text) => toDiscord(text, { project: session.project, mentions: people.list }),
+      // With several of this bot's agents in the thread, each message says whose it is.
+      (text) => `${this.store.sessions(thread.id).length > 1 ? `-# ${agent.name}\n` : ""}${toDiscord(text, { project: session.project, mentions: people.list })}`,
       async (text) => {
         people.scan(text);
         await people.settle();
@@ -565,6 +612,8 @@ export class Router {
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
     seen = thread.lastMessageId ?? seen;
     save(status, result.sessionId ?? session.sessionId);
+    if (result.status === "completed")
+      for (const other of this.mentionedSiblings(reply.text, agent)) await this.handOver(thread, agent, other, reply.text, ping.userId);
     // Pings that came in while the agent worked go to it together, in order.
     const last = turn.queue.at(-1);
     if (last)
@@ -624,6 +673,15 @@ export class Router {
       }
     })();
   }
+}
+
+/** What people call each kind of agent, besides its name. */
+function aliasesOf(provider: Agent["provider"]): string[] {
+  return { claude: ["claude", "claude code"], codex: ["codex"], antigravity: ["antigravity", "gemini"] }[provider];
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /** ✅ on each message a turn is answering, replacing the ⏳ it got while it waited in the queue. */

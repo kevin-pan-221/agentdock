@@ -187,22 +187,28 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     const agents = store.agents();
     if (!agents.length) return void (await message.reply("No agents are set up on this bot yet."));
     const choice = parseAgentChoice(text);
-    const picked = choice ? store.agent(choice.provider) : undefined;
-    if (choice && !picked)
-      return void (await message.reply(`I don't have ${PROVIDER_NAMES[choice.provider]} here. I have: ${agents.map((agent) => agent.name).join(", ")}.`));
-    if (choice && message.channel.isThread()) store.setSetting(`agent:${message.channelId}`, picked!.id);
+    const picked = (choice?.providers ?? []).map((provider) => store.agent(provider));
+    const missing = choice?.providers.filter((_, index) => !picked[index]) ?? [];
+    if (missing.length)
+      return void (await message.reply(`I don't have ${missing.map((provider) => PROVIDER_NAMES[provider]).join(" or ")} here. I have: ${agents.map((agent) => agent.name).join(", ")}.`));
+    const chosen = picked.filter((agent): agent is NonNullable<typeof agent> => Boolean(agent));
+    // The first agent named becomes the one that answers in this thread when nobody is named.
+    if (chosen[0] && message.channel.isThread()) store.setSetting(`agent:${message.channelId}`, chosen[0].id);
     if (choice && !choice.rest)
       return void (await message.reply(
-        message.channel.isThread() ? `**${picked!.name}** answers in this thread from now on.` : `Mention me with \`${choice.provider}: your request\` to have **${picked!.name}** take it.`,
+        message.channel.isThread() ? `**${chosen[0]!.name}** answers in this thread from now on.` : `Mention me with \`${choice.providers[0]}: your request\` to have **${chosen[0]!.name}** take it.`,
       ));
     if (choice) text = choice.rest;
     if (!text) return void (await message.reply({ content: `Mention me with what you'd like done. /help shows what else you can say.` }));
-    const agent = picked ?? store.agent(store.setting(`agent:${message.channelId}`) ?? "") ?? defaultAgent(store.setting("defaultAgent"), agents)!;
-    await router.handle(message, agent, text, requester, async () => {
-      const thread = await threadFor(message, text);
-      if (picked) store.setSetting(`agent:${thread.id}`, picked.id);
-      return thread;
-    });
+    const targets = chosen.length ? chosen : [store.agent(store.setting(`agent:${message.channelId}`) ?? "") ?? defaultAgent(store.setting("defaultAgent"), agents)!];
+    // Every agent named in the message works in the same thread, opened once.
+    let opening: Promise<AnyThreadChannel> | undefined;
+    const thread = () =>
+      (opening ??= threadFor(message, text).then((opened) => {
+        if (chosen[0]) store.setSetting(`agent:${opened.id}`, chosen[0].id);
+        return opened;
+      }));
+    for (const agent of targets) await router.handle(message, agent, text, requester, thread);
   }
 
   /**

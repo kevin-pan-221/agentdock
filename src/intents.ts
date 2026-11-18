@@ -61,13 +61,19 @@ const AGENT = "(claude code|claude|codex|antigravity|gemini)";
 
 /**
  * A bot can hold several agents. "use codex" switches the thread to one; "codex: fix the test"
- * (or "codex, …") switches and gives it the request in one go.
+ * (or "codex, …") switches and gives it the request in one go; "codex and antigravity: compare
+ * approaches" gives the request to both, side by side in the same thread.
  */
-export function parseAgentChoice(text: string): { provider: Provider; rest: string } | undefined {
+export function parseAgentChoice(text: string): { providers: Provider[]; rest: string } | undefined {
   const message = text.trim();
   const only = new RegExp(`^(?:use|switch to|with) ${AGENT}[.!]?$`, "i").exec(message);
-  if (only) return { provider: AGENT_WORDS[only[1]!.toLowerCase()]!, rest: "" };
+  if (only) return { providers: [AGENT_WORDS[only[1]!.toLowerCase()]!], rest: "" };
+  const several = new RegExp(`^${AGENT}((?:\\s*(?:,|&|\\+|and|,\\s*and)\\s*${AGENT})+)\\s*:\\s+([\\s\\S]+)$`, "i").exec(message);
+  if (several) {
+    const names = [several[1]!, ...[...several[2]!.matchAll(new RegExp(AGENT, "gi"))].map((match) => match[1]!)];
+    return { providers: [...new Set(names.map((name) => AGENT_WORDS[name.toLowerCase()]!))], rest: several.at(-1)!.trim() };
+  }
   const lead = new RegExp(`^(?:use |with )?${AGENT}\\s*[:,]\\s+([\\s\\S]+)$`, "i").exec(message);
-  if (lead) return { provider: AGENT_WORDS[lead[1]!.toLowerCase()]!, rest: lead[2]!.trim() };
+  if (lead) return { providers: [AGENT_WORDS[lead[1]!.toLowerCase()]!], rest: lead[2]!.trim() };
   return undefined;
 }

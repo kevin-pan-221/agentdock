@@ -45,10 +45,12 @@ A few short phrases are handled by the bot itself rather than passed to the agen
 
 - `stop`: stops it.
 - `status` or `what are you doing?`: while it's working, how long and what it's doing.
-- `use codex`, or `codex: fix the test`: which agent answers in this thread (Claude Code, Codex or Antigravity).
+- `use codex`, or `codex: fix the test`: which agent answers in this thread (Claude Code, Codex or Antigravity). `codex and antigravity: compare approaches` gives the request to both, side by side in the same thread.
 - `work in shieldy`, `new directory my-app`, `switch directory`: where it works in this thread. Each folder inside your projects folder is a directory; agents can't work outside it.
 
 When an agent wants to run a command or change files, you and whoever asked get an "Approval needed" card and answer in the thread: **yes**, **no**, or **always**. Questions from the agent work the same way: reply with an option's number or your own words.
+
+A bot's own agents work together too: each knows the others on its bot, and when one mentions another (`@Codex`, `@Antigravity`) in a finished reply, the bot hands it the reply in the same thread. With more than one of a bot's agents in a thread, each message starts with the agent's name.
 
 Several people's bots can work in one thread: mention each, or have one agent mention another's bot to hand it something. A bot brought in by another bot works for the person driving that thread, so it answers only if that person is on its owner's list; bots hand off at most three times in a row before a person has to step in.
 
