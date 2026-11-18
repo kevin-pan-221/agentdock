@@ -28,11 +28,14 @@ test("anything longer goes to the agent", () => {
 
 test("an agent can be picked for a thread, alone or with the request", async () => {
   const { parseAgentChoice } = await import("../src/intents.js");
-  assert.deepEqual(parseAgentChoice("use codex"), { provider: "codex", rest: "" });
-  assert.deepEqual(parseAgentChoice("switch to Claude Code."), { provider: "claude", rest: "" });
-  assert.deepEqual(parseAgentChoice("gemini: summarize the repo"), { provider: "antigravity", rest: "summarize the repo" });
-  assert.deepEqual(parseAgentChoice("Codex, fix the test\nit fails on CI"), { provider: "codex", rest: "fix the test\nit fails on CI" });
+  assert.deepEqual(parseAgentChoice("use codex"), { providers: ["codex"], rest: "" });
+  assert.deepEqual(parseAgentChoice("switch to Claude Code."), { providers: ["claude"], rest: "" });
+  assert.deepEqual(parseAgentChoice("gemini: summarize the repo"), { providers: ["antigravity"], rest: "summarize the repo" });
+  assert.deepEqual(parseAgentChoice("Codex, fix the test\nit fails on CI"), { providers: ["codex"], rest: "fix the test\nit fails on CI" });
   for (const text of ["use codex style naming in this file", "claude code is failing to start", "fix the codex config"]) assert.equal(parseAgentChoice(text), undefined, text);
+  assert.deepEqual(parseAgentChoice("codex and antigravity: compare the two approaches"), { providers: ["codex", "antigravity"], rest: "compare the two approaches" });
+  assert.deepEqual(parseAgentChoice("Claude, Codex & Gemini: each review auth.ts"), { providers: ["claude", "codex", "antigravity"], rest: "each review auth.ts" });
+  assert.deepEqual(parseAgentChoice("codex + codex: twice?"), { providers: ["codex"], rest: "twice?" });
 });
 
 test("appreciation is recognized; requests that mention it aren't", () => {
