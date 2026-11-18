@@ -46,7 +46,8 @@ const SETTINGS_FILE = join(HOME, "bot.json");
 
 /**
  * What the bot needs in a server: read and answer, in threads it starts, plus Manage Roles for
- * the @name role it gives each agent (it only touches roles it made). Nothing else administrative.
+ * the @name role it gives each agent and Manage Channels to create the shared #tasks and #alerts
+ * when a server has none (it only touches roles and channels it made). Nothing else administrative.
  */
 export const BOT_PERMISSIONS = [
   PermissionFlagsBits.ViewChannel,
@@ -57,6 +58,7 @@ export const BOT_PERMISSIONS = [
   PermissionFlagsBits.EmbedLinks,
   PermissionFlagsBits.AddReactions,
   PermissionFlagsBits.ManageRoles,
+  PermissionFlagsBits.ManageChannels,
 ].reduce((all, flag) => all | flag, 0n);
 
 /** Discord's application flag for the Message Content intent on bots in under 100 servers. */
