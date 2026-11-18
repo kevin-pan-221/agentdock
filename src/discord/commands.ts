@@ -67,7 +67,7 @@ export function help(me: string, agents: string[] = []): string {
     "- `thanks`: I'll react ❤️ (I react ✅ when I start on a request, ⏳ when it's queued behind another)",
     "- `status` or `what are you doing?`: progress, while I'm working",
     "- `use codex`, or `codex: fix the test`: pick which agent answers in this thread (Claude Code, Codex or Antigravity); `codex and antigravity: …` asks both, and they can hand work to each other",
-    "- Name the directory in your request (`fix the login bug in shieldy`) and I work there; otherwise I ask (say `none` if it needs no directory). `work in shieldy`, `new directory my-app` and `switch directory` change it in a thread",
+    "- Each thread works in one directory, for every agent in it: name it in the first request (`fix the login bug in shieldy`) or I ask (say `none` if it needs none). `work in shieldy`, `new directory my-app` and `switch directory` move the thread",
     "- Answer my questions and approvals by replying in the thread: `yes`, `no`, `always`, an option's number, or your own words",
     "- Mention several bots in one message and we all work in the same thread; I can mention another bot too, to hand it something",
     "",

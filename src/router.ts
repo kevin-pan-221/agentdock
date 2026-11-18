@@ -26,7 +26,7 @@ import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
 import type { Agent, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
-import { directoryLabel, directoryQuestion, meansNoDirectory, namedDirectory, NO_DIRECTORY, readDirectoryAnswer, recentDirectory } from "./directories.js";
+import { directoryLabel, directoryQuestion, meansNoDirectory, namedDirectory, NO_DIRECTORY, readDirectoryAnswer } from "./directories.js";
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
@@ -68,8 +68,6 @@ interface WaitingForProject {
   messageId: string;
   /** The messages this turn answers, which get a ✅ when it starts (a merged queue has several). */
   messages?: Message[];
-  /** Set when the directory was carried over from the agent's last threads rather than named. */
-  carriedOver?: boolean;
 }
 
 /** An agent asked "which directory?" in a thread: who asked it to work, and the request waiting on the answer. */
@@ -171,15 +169,12 @@ export class Router {
         return true;
       }
     } else project = answer.project;
-    for (const { key, agent } of waiting) {
-      this.asking.delete(key);
-      await this.setDirectory(thread.id, agent, project, userId, thread);
-    }
-    const names = waiting.map(({ agent }) => `**${agent.name}**`).join(" and ");
+    for (const { key } of waiting) this.asking.delete(key);
+    await this.setThreadDirectory(thread, project, userId);
     const made = "create" in answer ? "a new directory, " : "";
     // A waiting request starts now, and its card shows where; without one, say so.
     if (waiting.some(({ entry }) => entry.ping)) await message.react("✅").catch(() => {});
-    else await reply(`${names} will work in ${made}${directoryLabel(project)} here.`);
+    else await reply(`This thread works in ${made}${directoryLabel(project)}, for every agent here.`);
     for (const { agent, entry } of waiting) if (entry.ping) void this.run(thread, agent, entry.ping);
     return true;
   }
@@ -221,8 +216,9 @@ export class Router {
       await reply(`Only whoever opened this post, or <@${agent.ownerId}>, can change where **${agent.name}** works here.`);
       return true;
     }
-    if (this.active.has(`${thread.id}:${agent.id}`)) {
-      await reply(`**${agent.name}** is working; say "${this.me()} stop" first.`);
+    const busy = this.store.sessions(thread.id).find((session) => this.active.has(`${thread.id}:${session.agentId}`));
+    if (busy) {
+      await reply(`**${this.store.agent(busy.agentId)?.name ?? agent.name}** is working here; say "${this.me()} stop" first.`);
       return true;
     }
     const host = this.host;
@@ -232,9 +228,9 @@ export class Router {
     }
     const key = `${thread.id}:${agent.id}`;
     if (intent.kind === "switch" && !intent.directory) {
-      const current = this.store.session(thread.id, agent.id)?.project;
+      const current = this.threadDirectory(thread.id);
       this.asking.set(key, { userId, ping: this.asking.get(key)?.ping });
-      await reply(`${current ? `**${agent.name}** works in ${directoryLabel(current)} here. ` : ""}${directoryQuestion(agent.name, await host.projects(), this.me())}`);
+      await reply(`${current ? `This thread works in ${directoryLabel(current)}. ` : ""}${directoryQuestion(await host.projects(), this.me())}`);
       return true;
     }
     let directory: string;
@@ -255,25 +251,39 @@ export class Router {
       }
       directory = match;
     }
-    await this.setDirectory(thread.id, agent, directory, userId, thread);
-    await reply(`**${agent.name}** will work in ${intent.kind === "create" ? "a new directory, " : ""}${directoryLabel(directory)} here from now on.`);
-    // A request that was waiting for this answer goes ahead.
-    const waiting = this.asking.get(key)?.ping;
-    this.asking.delete(key);
-    if (waiting) void this.run(thread, agent, waiting);
+    await this.setThreadDirectory(thread, directory, userId);
+    await reply(`This thread works in ${intent.kind === "create" ? "a new directory, " : ""}${directoryLabel(directory)} from now on, for every agent here.`);
+    // Requests that were waiting for this answer go ahead.
+    for (const [waitingKey, entry] of [...this.asking.entries()].filter(([other]) => other.startsWith(`${thread.id}:`))) {
+      this.asking.delete(waitingKey);
+      const waitingAgent = this.store.agent(waitingKey.slice(thread.id.length + 1));
+      if (entry.ping && waitingAgent) void this.run(thread, waitingAgent, entry.ping);
+    }
     return true;
   }
 
-  /** Points an agent at a directory in a thread; a move starts it on a fresh session there. */
-  private async setDirectory(threadId: string, agent: Agent, project: string, byUserId: string, thread: AnyThreadChannel | undefined) {
-    const session = this.session(threadId, agent);
-    // An agent's session lives in its old folder, so a move starts a fresh one; the thread so far
-    // goes along as context instead.
-    const moved = session.project !== null && session.project !== project;
-    this.store.saveSession({ ...session, project, ...(moved ? { sessionId: null, seenMessageId: null } : {}) });
-    if (moved && thread)
+  /**
+   * The thread's directory: chosen once for the task and shared by every agent working in it.
+   * Threads from before this had one per agent; the first agent's stands for the thread.
+   */
+  private threadDirectory(threadId: string): string | undefined {
+    return this.store.setting(`directory:${threadId}`) ?? this.store.sessions(threadId).find((session) => session.project)?.project ?? undefined;
+  }
+
+  /**
+   * Points a thread, and every agent of this bot working in it, at a directory. An agent's
+   * session lives in its old folder, so a move starts a fresh one; the thread so far goes along
+   * as context instead.
+   */
+  private async setThreadDirectory(thread: AnyThreadChannel, project: string, byUserId: string) {
+    const before = this.threadDirectory(thread.id);
+    this.store.setSetting(`directory:${thread.id}`, project);
+    for (const session of this.store.sessions(thread.id))
+      if (session.project !== project)
+        this.store.saveSession({ ...session, project, ...(session.project ? { sessionId: null, seenMessageId: null } : {}) });
+    if (before && before !== project)
       await thread
-        .send({ content: `-# **${agent.name}** moved from ${directoryLabel(session.project!)} to ${directoryLabel(project)} (<@${byUserId}>).`, allowedMentions: NO_MENTIONS })
+        .send({ content: `-# This thread moved from ${directoryLabel(before)} to ${directoryLabel(project)} (<@${byUserId}>).`, allowedMentions: NO_MENTIONS })
         .catch(() => {});
   }
 
@@ -407,22 +417,19 @@ export class Router {
 
     const session = this.session(thread.id, agent);
     const projects = await host.projects();
-    if (session.project && (session.project === NO_DIRECTORY || projects.includes(session.project))) return void this.run(thread, agent, ping);
-    if (session.project) await reply(`The directory \`${session.project}\` is gone from ${agent.name}'s machine.`);
-    // Where to work: the directory the request names, the only one there is, or (in a new
-    // thread) the one the agent's latest threads all used, which the card points out.
-    const named = namedDirectory(ping.text, projects);
-    const only = projects.length === 1 ? projects[0] : undefined;
-    const recent = session.project
-      ? undefined
-      : recentDirectory(
-          this.store.sessionsForAgent(agent.id).filter((other) => other.threadId !== thread.id).map((other) => other.project),
-          projects,
-        );
-    const project = named ?? only ?? recent;
+    // Every agent in a thread works in the thread's directory, so one joining later lands there too.
+    const current = this.threadDirectory(thread.id);
+    if (current && (current === NO_DIRECTORY || projects.includes(current))) {
+      if (session.project !== current) this.store.saveSession({ ...session, project: current, ...(session.project ? { sessionId: null, seenMessageId: null } : {}) });
+      return void this.run(thread, agent, ping);
+    }
+    if (current) await reply(`The directory ${directoryLabel(current)} is gone from this machine.`);
+    // A new task's directory: the one its request names, else the only one there is, else ask.
+    const project = namedDirectory(ping.text, projects) ?? (projects.length === 1 ? projects[0] : undefined);
     if (project) {
-      this.store.saveSession({ ...session, project });
-      return void this.run(thread, agent, project === named || project === only ? ping : { ...ping, carriedOver: true });
+      await this.setThreadDirectory(thread, project, ping.userId);
+      this.store.saveSession({ ...this.session(thread.id, agent), project });
+      return void this.run(thread, agent, ping);
     }
     // Otherwise ask, once per thread: one answer serves every agent waiting there. Anything said
     // while it waits joins the request, and gets a reply saying what's still needed.
@@ -434,7 +441,7 @@ export class Router {
       return void (await reply(`I'll start once I know where **${agent.name}** should work. ${still}`));
     }
     this.asking.set(key, { userId: waiting?.userId ?? ping.userId, ping });
-    if (!askedAlready) await thread.send({ content: directoryQuestion(agent.name, projects, this.me()), allowedMentions: NO_MENTIONS });
+    if (!askedAlready) await thread.send({ content: directoryQuestion(projects, this.me()), allowedMentions: NO_MENTIONS });
     else await reply(`**${agent.name}** will start too, once you say where. ${still}`);
   }
 
@@ -531,7 +538,10 @@ export class Router {
   private async run(thread: AnyThreadChannel, agent: Agent, ping: WaitingForProject): Promise<void> {
     const key = `${thread.id}:${agent.id}`;
     const host = this.host;
-    const session = this.session(thread.id, agent);
+    let session = this.session(thread.id, agent);
+    // An agent joining a thread takes the thread's directory.
+    const directory = this.threadDirectory(thread.id);
+    if (!session.project && directory) this.store.saveSession((session = { ...session, project: directory }));
     if (!host || !session.project) return;
     const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], started: Date.now(), steps: 0 };
     void acknowledge(ping.messages);
@@ -581,7 +591,6 @@ export class Router {
       agent: agent.name,
       model: model ?? this.defaultModelName(agent),
       project: session.project,
-      ...(ping.carriedOver ? { note: `Where ${agent.name} has been working lately. Say "${this.me()} work in …" to switch.` } : {}),
     });
     await card.start();
     const audience = (userIds: string[]) => ({ agentName: agent.name, userIds: [...new Set(userIds)] });

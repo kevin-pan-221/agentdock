@@ -275,12 +275,13 @@ test("'work in' and 'new directory' change the directory for the thread", async 
   await h.ping("amy", "work in missing-app");
   assert.match(h.replies.at(-1) ?? "", /There's no `missing-app`.*new directory missing-app/);
   await h.ping("amy", "work in WEB");
-  assert.match(h.replies.at(-1) ?? "", /will work in `web` here/);
-  assert.equal(h.store.session("thread1", amysCodex.id)?.project, "web");
+  assert.match(h.replies.at(-1) ?? "", /This thread works in `web` from now on, for every agent here\./);
   await h.ping("amy", "new directory fresh");
-  assert.match(h.replies.at(-1) ?? "", /a new directory, `fresh`/);
-  assert.equal(h.store.session("thread1", amysCodex.id)?.project, "fresh");
+  assert.match(h.replies.at(-1) ?? "", /works in a new directory, `fresh`/);
   assert.equal(h.turns.length, 0, "none of that reached the agent");
+  await h.ping("amy", "go");
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "fresh", "the next request runs where the thread was pointed");
 });
 
 test("an agent can mention anyone in the server, and they get pinged", async () => {
@@ -427,7 +428,7 @@ test("with several directories, the agent asks in chat and starts when someone r
   const h = harness(["api", "web"]);
   await h.ping("amy", "tidy the styles");
   assert.equal(h.turns.length, 0);
-  assert.match(h.sent[0]?.content ?? "", /Which directory should \*\*amy's Codex\*\* work in\? Reply with its name, `none` if this doesn't need one, or `new my-app`/);
+  assert.match(h.sent[0]?.content ?? "", /Which directory is this task in\? Every agent in this thread works there\. Reply with its name, `none` if this doesn't need one, or `new my-app`/);
   assert.match(h.sent[0]?.content ?? "", /Recently changed: `api`, `web`\./);
   assert.equal((h.sent[0] as { components?: unknown[] }).components, undefined, "no menu");
 
@@ -472,34 +473,45 @@ test("'work in' answers a waiting question too, and 'switch directory' asks in c
   await h.settle();
 
   await h.ping("amy", "switch directory");
-  assert.match(h.replies.at(-1) ?? "", /works in `api` here\. Which directory should/);
+  assert.match(h.replies.at(-1) ?? "", /This thread works in `api`\. Which directory is this task in\?/);
   assert.equal(await h.say("amy", "web"), true);
-  assert.match(h.replies.at(-1) ?? "", /\*\*amy's Codex\*\* will work in `web` here\./);
-  assert.match(h.sent.at(-1)?.content ?? "", /moved from `api` to `web`/);
+  assert.match(h.replies.at(-1) ?? "", /This thread works in `web`, for every agent here\./);
+  assert.match(h.sent.at(-1)?.content ?? "", /This thread moved from `api` to `web`/);
   await h.ping("amy", "carry on here");
   await h.settle();
   assert.equal(h.turns[1]?.project, "web");
   assert.equal(h.turns[1]?.sessionId, null, "a move starts a fresh session, with the thread as context");
 });
 
-test("a new thread carries on only when the agent's latest threads agree on a directory", async () => {
+test("a new thread asks, even when the agent has worked in one directory lately", async () => {
   const h = harness(["api", "web"]);
-  for (const [threadId, project] of [["903", "web"], ["902", "web"], ["901", "web"]] as const)
-    h.store.saveSession({ threadId, agentId: amysCodex.id, project, sessionId: "old", status: "done", seenMessageId: null });
+  for (const threadId of ["903", "902", "901"])
+    h.store.saveSession({ threadId, agentId: amysCodex.id, project: "web", sessionId: "old", status: "done", seenMessageId: null });
   await h.ping("amy", "next task");
-  await h.settle();
-  assert.equal(h.turns[0]?.project, "web");
-  assert.equal(h.turns[0]?.sessionId, null, "a new thread still gets a fresh session");
-  h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  await h.settle();
-  assert.match(h.card()?.data.description ?? "", /in `web`\n-# Where amy's Codex has been working lately\. Say "<@999> work in …" to switch\./);
+  assert.equal(h.turns.length, 0);
+  assert.match(h.sent[0]?.content ?? "", /Which directory is this task in\?/);
+});
 
-  const mixed = harness(["api", "web"]);
-  mixed.store.saveSession({ threadId: "903", agentId: amysCodex.id, project: "web", sessionId: "old", status: "done", seenMessageId: null });
-  mixed.store.saveSession({ threadId: "902", agentId: amysCodex.id, project: "api", sessionId: "old", status: "done", seenMessageId: null });
-  await mixed.ping("amy", "next task");
-  assert.equal(mixed.turns.length, 0);
-  assert.match(mixed.sent[0]?.content ?? "", /Which directory should/, "switching between repos lately, so it asks");
+test("every agent in a thread works in the thread's directory, however it joins", async () => {
+  const h = harness(["api", "shieldy", "web"]);
+  h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
+  await h.ping("amy", "review the PRs in shieldy");
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "shieldy");
+
+  // Another agent tagged in the same thread later lands there without being asked, even when
+  // its message names another repo; only "work in" moves a thread.
+  await h.router.handle(
+    { id: "300", author: { id: "amy" }, channel: h.thread, reply: async () => {}, react: async () => {}, mentions: { users: new Map() }, reactions: { cache: new Map() } } as unknown as Message,
+    h.store.agent("claude")!,
+    "compare this with how web does it",
+    { id: "amy", member: { roles: ["role"] } as never },
+    async () => h.thread as never,
+  );
+  await h.settle();
+  assert.equal(h.turns[1]?.provider, "claude");
+  assert.equal(h.turns[1]?.project, "shieldy");
+  assert.equal(h.sent.filter((message) => /Which directory/.test(message.content)).length, 0, "never asked");
 });
 
 test("'none' runs a request that needs no directory in a scratch folder", async () => {
