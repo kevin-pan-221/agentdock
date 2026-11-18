@@ -16,19 +16,21 @@ There's nothing to install first: `npx` fetches AgentDock and runs it.
 npx github:kevin-pan-221/agentdock setup
 ```
 
-The first run downloads about 35 MB; after that it starts in a second. To get a plain `agentdock` command instead, install it once with `npm install -g github:kevin-pan-221/agentdock`. The steps below write `agentdock`; with `npx`, put `npx github:kevin-pan-221/agentdock` in its place.
+The first run downloads about 35 MB; after that it starts in a second. Every command below starts with `npx github:kevin-pan-221/agentdock`; AgentDock's own messages print the full command to copy.
 
 1. Open <https://discord.com/developers/applications> and click **New Application**. Its name is what people will @mention.
 2. Go to **Bot**, click **Reset Token**, and copy the token.
-3. Run `agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents (and tells you if Claude Code still needs `/login`), asks which folder holds your repos (it suggests `~/code`, `~/Projects` or similar if you have one; each folder inside it is a directory agents can work in, and if you pick a single repo, that repo is the only one), who may use your bot and what its agents may do, and prints an invite link.
+3. Run `npx github:kevin-pan-221/agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents (and tells you if Claude Code still needs `/login`), asks which folder holds your repos (it suggests `~/code`, `~/Projects` or similar if you have one; each folder inside it is a directory agents can work in, and if you pick a single repo, that repo is the only one), who may use your bot and what its agents may do, and prints an invite link.
 4. Open the invite link to add your bot to a server. That needs the Manage Server permission there; otherwise send the link to someone who has it. The bot asks to read and send messages, create threads, and manage roles (only to give each of its agents an @name role, below).
-5. Run `agentdock start`. Your bot is online while that's running.
+5. Run `npx github:kevin-pan-221/agentdock start`. Your bot is online while that's running; stop it with Ctrl+C.
 
 Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; everything after is automatic. Every AgentDock bot's `/help` shows these steps, so anyone in the server can follow them.
 
 **Claude Code** and **Codex** are used as you've installed them: AgentDock runs your own `claude` and `codex`, with their logins. Install them first if you want your bot to use them (AgentDock looks on your PATH and where installers and nvm put them; `--claude-path` and `--codex-path` point to them otherwise). For Claude, AgentDock also adds Anthropic's Agent SDK to `~/.agentdock` the first time (about 60 MB, a few seconds), without the copy of Claude Code it would otherwise bundle.
 
-**Antigravity** needs Google's runtime and sign-in: `agentdock install antigravity` (about 110 MB; skipped if Agent Director already installed it) and `agentdock login antigravity`.
+**Antigravity** needs Google's runtime and sign-in: `npx github:kevin-pan-221/agentdock install antigravity` (about 110 MB; skipped if Agent Director already installed it) and `npx github:kevin-pan-221/agentdock login antigravity`.
+
+**Shorter commands:** install AgentDock once with `npm install -g github:kevin-pan-221/agentdock`, and then `agentdock setup`, `agentdock start` and the rest work as plain commands.
 
 ## Talking to it
 
@@ -64,7 +66,7 @@ Anything that looks like a token, key or password is masked before the bot posts
 
 ## Who can use your bot, and what its agents may do
 
-`/agents` on your bot (and `agentdock setup`) asks two things, which apply to everyone alike, you included:
+`/agents` on your bot (and setup) asks two things, which apply to everyone alike, you included:
 
 - **Who can use it:** just you, everyone in the server, or roles and people you pick.
 - **What agents may do:**
@@ -75,7 +77,7 @@ Anything that looks like a token, key or password is masked before the bot posts
 
 When something needs approval, you or whoever asked answers in the thread. The same panel picks each agent's model and which one answers by default, and shows plan usage.
 
-As a safety net in case your Discord account is ever taken over, `agentdock start --max edits` (or `read`, `ask`) caps the level on your machine, so nothing set in Discord goes beyond it. `--max full` removes the cap.
+As a safety net in case your Discord account is ever taken over, `npx github:kevin-pan-221/agentdock start --max edits` (or `read`, `ask`) caps the level on your machine, so nothing set in Discord goes beyond it. `--max full` removes the cap.
 
 Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 

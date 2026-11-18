@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join, sep } from "node:path";
+import { agentdock } from "./command.js";
 
 export interface Project {
   name: string;
@@ -48,7 +49,7 @@ export class Projects {
    * one. Returns why it can't, as a sentence, when it can't.
    */
   create(name: string): Project | string {
-    if (!this.root || this.single) return "This bot works in a single repo, so it can't make new directories. Run `agentdock setup` and pick the folder that holds your repos to allow that.";
+    if (!this.root || this.single) return `This bot works in a single repo, so it can't make new directories. Run \`${agentdock("setup")}\` and pick the folder that holds your repos to allow that.`;
     if (!/^[\w][\w.-]{0,99}$/.test(name)) return "Use letters, numbers, `-`, `_` and `.` for the name, starting with a letter or number.";
     const path = join(this.root, name);
     if (existsSync(path)) return `There's already a \`${name}\` here; pick it from the list instead.`;

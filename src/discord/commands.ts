@@ -8,6 +8,7 @@ import {
   type ChatInputCommandInteraction,
 } from "discord.js";
 import type { Access } from "../access.js";
+import { NPX_AGENTDOCK } from "../command.js";
 import { AlertError, type AlertChannel, type Alerts } from "../alerts.js";
 import type { Router } from "../router.js";
 import type { Store } from "../store.js";
@@ -38,7 +39,8 @@ export const COMMANDS = [
 ].map((command) => command.toJSON());
 
 /** How someone gets AgentDock onto their machine. */
-export const GET_AGENTDOCK = "npx github:kevin-pan-221/agentdock";
+/** People reading /help don't have AgentDock yet, so they get the npx command. */
+export const GET_AGENTDOCK = NPX_AGENTDOCK;
 
 export interface CommandContext {
   store: Store;

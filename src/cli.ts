@@ -15,14 +15,16 @@ import type { Audience } from "./access.js";
 import { Store } from "./store.js";
 import { INSTALL_CLAUDE, runBot, type BotSettings } from "./bot.js";
 import { Projects } from "./projects.js";
+import { agentdock } from "./command.js";
 
 const USAGE = `AgentDock: your own Discord bot for the Claude Code, Codex and Antigravity on this machine.
 
-  agentdock setup                    Set up your bot (paste its token here; it stays on this machine)
-  agentdock start                    Run your bot
-  agentdock invite                   Show the link that adds your bot to a server
-  agentdock install antigravity      Download Google's Antigravity runtime (about 110 MB)
-  agentdock login antigravity        Sign in to Antigravity with your Google account
+Run these as \`${agentdock("<command>")}\`:
+  setup                    Set up your bot (paste its token here; it stays on this machine)
+  start                    Run your bot
+  invite                   Show the link that adds your bot to a server
+  install antigravity      Download Google's Antigravity runtime (about 110 MB)
+  login antigravity        Sign in to Antigravity with your Google account
 
 Options for setup:
   --projects <dir>          Folder holding your repos; each folder in it is a directory agents can work in (default: here)
@@ -96,19 +98,19 @@ async function main() {
     if (what !== "antigravity") return fail(`Usage: agentdock ${command} antigravity`);
     if (command === "login") return login(values["antigravity-path"]);
     await installAntigravity((message) => console.log(message));
-    return console.log("Installed. Next, sign in: agentdock login antigravity");
+    return console.log(`Installed. Next, sign in: ${agentdock("login antigravity")}`);
   }
 
   if (command === "invite") {
     const saved = load();
     const id = saved && applicationIdFrom(saved.token);
-    if (!id) return fail("Set up your bot first: agentdock setup");
+    if (!id) return fail(`Set up your bot first: ${agentdock("setup")}`);
     return console.log(`Open this to add your bot to a server (you need Manage Server there, or send it to someone who has it):\n${inviteLink(id)}`);
   }
 
   if (command === "start") {
     const saved = load();
-    if (!saved) return fail("Set up your bot first: agentdock setup");
+    if (!saved) return fail(`Set up your bot first: ${agentdock("setup")}`);
     const max = values.max ? parseLevel(values.max, "--max") : saved.max;
     const projectsDir = values.projects ? resolve(values.projects) : saved.projectsDir;
     if (max !== saved.max || projectsDir !== saved.projectsDir) save({ ...saved, projectsDir, ...(max && max !== "full" ? { max } : { max: undefined }) });
@@ -167,7 +169,7 @@ async function setup(values: {
   const claudePath = values["claude-path"] ?? previous?.claudePath;
   const antigravityPath = values["antigravity-path"] ?? previous?.antigravityPath;
   const agents = await chooseAgents(values.agents, codexPath, claudePath, antigravityPath);
-  if (!agents.length) return fail("No agents found. Install and sign in to Claude Code (`claude`), Codex (`codex`) or Antigravity (`agentdock install antigravity`) first.");
+  if (!agents.length) return fail(`No agents found. Install and sign in to Claude Code (\`claude\`), Codex (\`codex\`) or Antigravity (\`${agentdock("install antigravity")}\`) first.`);
   if (agents.includes("claude")) {
     const executable = findClaude(claudePath);
     if (!executable) return fail(`Claude Code isn't installed here${claudePath ? ` (looked for ${claudePath})` : ""}. ${INSTALL_CLAUDE.replace("start AgentDock", "run setup")}`);
@@ -196,7 +198,7 @@ async function setup(values: {
       "Add it to a server (you need Manage Server there, or send this link to someone who has it):",
       inviteLink(applicationId),
       "",
-      "Then run it:  agentdock start",
+      `Then run it:  ${agentdock("start")}`,
       "Only you can use it at first. In Discord, /agents lets you pick the roles and people who can.",
     ].join("\n"),
   );
@@ -394,7 +396,7 @@ async function askHidden(question: string): Promise<string> {
 /** Opens Google sign-in in the browser and waits until it's done. */
 async function login(antigravityPath: string | undefined) {
   const runtime = findAntigravity(antigravityPath);
-  if (!runtime) return fail("Antigravity isn't installed here. Run `agentdock install antigravity` first.");
+  if (!runtime) return fail(`Antigravity isn't installed here. Run \`${agentdock("install antigravity")}\` first.`);
   console.log("Signing in to Antigravity with your Google account. Finish in the browser window that opens…");
   await signInToAntigravity(runtime, (url) => console.log(`If no browser opened, open this link on this computer:\n${url}`));
   console.log("Signed in to Antigravity.");
