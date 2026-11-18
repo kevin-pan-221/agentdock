@@ -59,7 +59,7 @@ export function help(me: string, agents: string[] = []): string {
   return [
     `**Talk to me like a person.** Mention me anywhere with what you want, e.g. \`@me fix the flaky login test\`. I answer in a thread; mention me again there to follow up.`,
     ...(agents.length
-      ? [`Or mention one of my agents by name: ${agents.join(", ")}. Start with two and both work in one thread; in `@first work with @second`, the first leads and brings the second in.`]
+      ? [`Or mention one of my agents by name: ${agents.join(", ")}. Start with two and both work in one thread; in \`@first work with @second\`, the first leads and brings the second in.`]
       : []),
     "",
     "**Things you can say** (after mentioning me)",
