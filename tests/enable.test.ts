@@ -85,9 +85,9 @@ test("requests naming no agent go to one that's on, or to none when all are off"
   assert.equal(answeringAgent(store, "t1"), undefined);
 });
 
-test("/agents keeps the settings panel as a subcommand beside enable and disable", () => {
+test("/agents keeps the settings panel as a subcommand beside enable, disable and rename", () => {
   const agents = COMMANDS.find((command) => command.name === "agents") as { options?: { name: string; options?: { name: string; type: number; required?: boolean }[] }[] };
-  assert.deepEqual(agents.options?.map((option) => option.name), ["settings", "disable", "enable"]);
+  assert.deepEqual(agents.options?.map((option) => option.name), ["settings", "disable", "enable", "rename"]);
   const disable = agents.options?.find((option) => option.name === "disable");
   assert.deepEqual(disable?.options?.map(({ name, type, required }) => ({ name, type, required })), [{ name: "agent", type: 9, required: true }], "a required mentionable");
 });
