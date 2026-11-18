@@ -1,6 +1,6 @@
 import { aliasName } from "./discord/aliases.js";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -109,7 +109,7 @@ async function main() {
     const max = values.max ? parseLevel(values.max, "--max") : saved.max;
     const projectsDir = values.projects ? resolve(values.projects) : saved.projectsDir;
     if (max !== saved.max || projectsDir !== saved.projectsDir) save({ ...saved, projectsDir, ...(max && max !== "full" ? { max } : { max: undefined }) });
-    console.log(`Agents work in the folders inside ${projectsDir}.`);
+    console.log(workingIn(projectsDir));
     if (max && max !== "full") console.log(`Capped on this machine at ${LEVEL_NAMES[max].label}: nothing set in Discord goes beyond that.`);
     return runBot({ ...saved, projectsDir, ...(max && max !== "full" ? { max } : { max: undefined }) }, HOME);
   }
@@ -172,7 +172,7 @@ async function setup(values: { projects?: string; agents?: string; who?: string;
   console.log(
     [
       "",
-      `Your bot "${name}" is set up with ${agents.map((agent) => PROVIDER_NAMES[agent]).join(", ")}, working in the folders inside ${projectsDir}.`,
+      `Your bot "${name}" is set up with ${agents.map((agent) => PROVIDER_NAMES[agent]).join(", ")}. ${workingIn(projectsDir)}`,
       `People mention it as @${name}, or each agent by name: ${agents.map((agent) => `@${aliasName(name, { provider: agent })}`).join(", ")}.`,
       "",
       "Add it to a server (you need Manage Server there, or send this link to someone who has it):",
@@ -210,8 +210,23 @@ async function chooseAgents(flag: string | undefined, codexPath: string, antigra
  * The folder whose subfolders agents may work in. Asked rather than assumed, since it's the
  * boundary of what people in Discord can point the agents at.
  */
+function workingIn(projectsDir: string): string {
+  return new Projects(projectsDir).single ? `Agents work in ${projectsDir}.` : `Agents work in the folders inside ${projectsDir}.`;
+}
+
+/** Where people usually keep their repos; setup suggests the first that exists. */
+const USUAL_FOLDERS = ["code", "Code", "Projects", "projects", "Desktop/Projects", "Developer", "dev", "src", "repos", "git", "GitHub"];
+
+export function suggestedProjectsFolder(home: string, cwd: string): string {
+  for (const name of USUAL_FOLDERS) {
+    const folder = join(home, name);
+    if (existsSync(folder) && statSync(folder).isDirectory()) return folder;
+  }
+  return cwd;
+}
+
 async function chooseProjects(flag: string | undefined, previous: string | undefined): Promise<string> {
-  const suggested = resolve(flag ?? previous ?? process.cwd());
+  const suggested = resolve(flag ?? previous ?? suggestedProjectsFolder(homedir(), process.cwd()));
   let folder = suggested;
   if (!flag && process.stdin.isTTY) {
     const prompt = createInterface({ input: process.stdin, output: process.stdout });
@@ -222,6 +237,10 @@ async function chooseProjects(flag: string | undefined, previous: string | undef
   }
   const found = existsSync(folder) ? new Projects(folder).list().map((project) => project.name) : undefined;
   if (!found) return fail(`There's no folder at ${folder}.`);
+  if (new Projects(folder).single) {
+    console.log("That folder is a git repo, so agents work in it alone. To let them work across your repos, run setup again and pick the folder that holds them.");
+    return folder;
+  }
   console.log(
     found.length
       ? `Agents can work in ${found.length} folder${found.length === 1 ? "" : "s"}: ${found.slice(0, 8).join(", ")}${found.length > 8 ? ", …" : ""}`

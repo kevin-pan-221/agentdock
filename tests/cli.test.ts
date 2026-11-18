@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PermissionFlagsBits } from "discord.js";
-import { applicationIdFrom, BOT_PERMISSIONS, inviteLink } from "../src/cli.js";
+import { applicationIdFrom, BOT_PERMISSIONS, inviteLink, suggestedProjectsFolder } from "../src/cli.js";
 import { GET_AGENTDOCK, help } from "../src/discord/commands.js";
 
 test("the invite link comes from the token alone and asks for nothing administrative beyond Manage Roles", () => {
@@ -21,4 +24,13 @@ test("every bot's /help tells people how to get their own, keeping the token out
   assert.match(text, new RegExp(`${GET_AGENTDOCK} setup`));
   assert.match(text, new RegExp(`${GET_AGENTDOCK} start`));
   assert.match(text, /never paste it in Discord/);
+});
+
+test("setup suggests where repos usually live, else the current folder", () => {
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  assert.equal(suggestedProjectsFolder(home, "/here"), "/here");
+  mkdirSync(join(home, "Desktop", "Projects"), { recursive: true });
+  assert.equal(suggestedProjectsFolder(home, "/here"), join(home, "Desktop", "Projects"));
+  mkdirSync(join(home, "code"));
+  assert.equal(suggestedProjectsFolder(home, "/here"), join(home, "code"), "~/code comes first");
 });
