@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Interaction, Message } from "discord.js";
+import type { Message } from "discord.js";
 import { Access } from "../src/access.js";
 import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
@@ -111,8 +111,20 @@ function harness(
       return thread as never;
     });
   };
+  /** A plain reply in the thread, without mentioning the bot. */
+  const say = async (userId: string, content: string) => {
+    const message = {
+      id: String(nextId++),
+      content,
+      author: { id: userId },
+      channel: thread,
+      reply: async ({ content: text }: { content: string }) => void replies.push(text),
+      react: async (emoji: string) => void reactions.push(`${content}:${emoji}`),
+    } as unknown as Message;
+    return router.answerDirectory(message);
+  };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
+  return { say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -165,37 +177,6 @@ test("an offline agent says so instead of staying silent", async () => {
   assert.equal(h.turns.length, 0);
 });
 
-test("with several projects, the agent asks which one and starts once it's picked", async () => {
-  const h = harness(["api", "web"]);
-  await h.ping("amy", "tidy the styles");
-  assert.equal(h.turns.length, 0);
-  assert.match(h.sent[0]?.content ?? "", /Which directory should \*\*amy's Codex\*\* work in/);
-
-  const pick = (userId: string) => {
-    const replies: string[] = [];
-    const interaction = {
-      isStringSelectMenu: () => true,
-      isModalSubmit: () => false,
-      customId: `pick:${amysCodex.id}`,
-      channelId: "thread1",
-      channel: h.thread,
-      user: { id: userId },
-      values: ["web"],
-      update: async () => {},
-      reply: async ({ content }: { content: string }) => void replies.push(content),
-    } as unknown as Interaction;
-    return { interaction, replies };
-  };
-  const bob = pick("bob");
-  await h.router.handlePicker(bob.interaction);
-  assert.match(bob.replies[0] ?? "", /Only/);
-
-  await h.router.handlePicker(pick("amy").interaction);
-  await h.settle();
-  assert.equal(h.turns[0]?.project, "web");
-  assert.equal(h.store.session("thread1", amysCodex.id)?.project, "web");
-});
-
 test("a request outside a thread runs in the one thread opened for it", async () => {
   const h = harness(["api"]);
   await h.ping("amy", "Fix the flaky login test\nit fails on CI", ["role"], h.general);
@@ -210,66 +191,6 @@ test("a request that can't run doesn't open a thread", async () => {
   await h.ping("bob", "run the migrations", [], h.general);
   assert.deepEqual(h.started, []);
   assert.match(h.replies[0] ?? "", /not on their list/);
-});
-
-test("a project picked after a restart is saved, and the agent asks to be pinged again", async () => {
-  const h = harness(["api", "web"]);
-  h.store.createThread({ threadId: "thread1", ownerId: "amy" });
-  const updates: { content: string }[] = [];
-  const interaction = {
-    isStringSelectMenu: () => true,
-      isModalSubmit: () => false,
-    customId: `pick:${amysCodex.id}`,
-    channelId: "thread1",
-    channel: h.thread,
-    user: { id: "amy" },
-    values: ["web"],
-    update: async (options: { content: string }) => void updates.push(options),
-    reply: async () => assert.fail("should accept the pick"),
-  } as unknown as Interaction;
-  await h.router.handlePicker(interaction);
-  assert.equal(h.store.session("thread1", amysCodex.id)?.project, "web");
-  assert.match(updates[0]?.content ?? "", /will work in `web`\. Mention <@999> with your request to start\./);
-  assert.equal(h.turns.length, 0);
-
-  await h.ping("amy", "now do it");
-  await h.settle();
-  assert.equal(h.turns[0]?.project, "web", "no second question");
-});
-
-test("/directory moves an agent to another project with a fresh session, keeping the thread as context", async () => {
-  const h = harness(["api", "web"]);
-  h.store.createThread({ threadId: "thread1", ownerId: "amy" });
-  h.store.saveSession({ threadId: "thread1", agentId: amysCodex.id, project: "api", sessionId: "s1", status: "done", seenMessageId: "150" });
-
-  const bobs = await h.router.projectPicker("thread1", amysCodex, "bob");
-  assert.match(bobs.content, /Only <@amy>/);
-  const picker = await h.router.projectPicker("thread1", amysCodex, "amy");
-  assert.match(picker.content, /Now: `api`/);
-  assert.equal(picker.components?.length, 1);
-
-  const interaction = {
-    isStringSelectMenu: () => true,
-      isModalSubmit: () => false,
-    customId: `pick:${amysCodex.id}`,
-    channelId: "thread1",
-    channel: h.thread,
-    user: { id: "amy" },
-    values: ["web"],
-    update: async () => {},
-    reply: async () => assert.fail("should accept the pick"),
-  } as unknown as Interaction;
-  await h.router.handlePicker(interaction);
-  assert.deepEqual(h.store.session("thread1", amysCodex.id), {
-    threadId: "thread1", agentId: amysCodex.id, project: "web", sessionId: null, status: "done", seenMessageId: null,
-  });
-  assert.match(h.sent.at(-1)?.content ?? "", /moved from `api` to `web`/);
-
-  await h.ping("amy", "carry on here");
-  await h.settle();
-  assert.equal(h.turns[0]?.project, "web");
-  assert.equal(h.turns[0]?.sessionId, null);
-  assert.match(h.turns[0]!.prompt, /Kevin: the login page 500s/, "the whole thread comes along as context");
 });
 
 test("permission levels: full lets everything through, edits only file changes", () => {
@@ -324,49 +245,6 @@ test("an agent's status shows its settings and what it's working on", async () =
   assert.match(status, /\*\*Recent threads\*\*\n- <#999> · `web` · done/);
 });
 
-test("New directory asks for a name, creates it on the agent's machine, and starts there", async () => {
-  const h = harness(["api", "web"]);
-  await h.ping("amy", "start a fresh app");
-  assert.match(h.sent[0]?.content ?? "", /Which directory should/);
-  const shown: unknown[] = [];
-  const menu = {
-    isStringSelectMenu: () => true,
-    isModalSubmit: () => false,
-    customId: `pick:${amysCodex.id}`,
-    channelId: "thread1",
-    channel: h.thread,
-    user: { id: "amy" },
-    values: ["agentdock:new-directory"],
-    showModal: async (form: unknown) => void shown.push(form),
-  } as unknown as Interaction;
-  await h.router.handlePicker(menu);
-  assert.equal(shown.length, 1, "the name form opens");
-  assert.equal(h.turns.length, 0);
-
-  const edits: { content: string }[] = [];
-  const form = (name: string) =>
-    ({
-      isStringSelectMenu: () => false,
-      isModalSubmit: () => true,
-      customId: `newdir:${amysCodex.id}`,
-      channelId: "thread1",
-      channel: h.thread,
-      user: { id: "amy" },
-      fields: { getTextInputValue: () => name },
-      deferUpdate: async () => {},
-      editReply: async (options: { content: string }) => void edits.push(options),
-      followUp: async (options: { content: string }) => void edits.push(options),
-    }) as unknown as Interaction;
-  await h.router.handlePicker(form("api"));
-  assert.match(edits[0]?.content ?? "", /Couldn't create `api`: already there/);
-
-  await h.router.handlePicker(form("fresh-app"));
-  await h.settle();
-  assert.match(edits[1]?.content ?? "", /will work in a new directory, `fresh-app`/);
-  assert.equal(h.turns[0]?.project, "fresh-app");
-  assert.match(h.turns[0]!.prompt, /start a fresh app$/);
-});
-
 test("'stop' and 'status' are answered by AgentDock while the agent works", async () => {
   const h = harness(["api"]);
   await h.ping("amy", "build the thing");
@@ -402,19 +280,6 @@ test("'work in' and 'new directory' change the directory for the thread", async 
   assert.match(h.replies.at(-1) ?? "", /a new directory, `fresh`/);
   assert.equal(h.store.session("thread1", amysCodex.id)?.project, "fresh");
   assert.equal(h.turns.length, 0, "none of that reached the agent");
-});
-
-test("a new thread carries on in the agent's last directory and says so", async () => {
-  const h = harness(["api", "web"]);
-  h.store.saveSession({ threadId: "900", agentId: amysCodex.id, project: "web", sessionId: "old", status: "done", seenMessageId: null });
-  await h.ping("amy", "next task");
-  await h.settle();
-  assert.equal(h.sent.filter((message) => !(message as { embeds?: unknown[] }).embeds).length, 0, "no picker");
-  assert.equal(h.turns[0]?.project, "web");
-  assert.equal(h.turns[0]?.sessionId, null, "a new thread still gets a fresh session");
-  h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  await h.settle();
-  assert.match(h.card()?.data.description ?? "", /in `web`\n-# Where amy's Codex worked last\. Say "<@999> work in …" to switch\./);
 });
 
 test("an agent can mention anyone in the server, and they get pinged", async () => {
@@ -555,4 +420,83 @@ test("with @name roles, agents know each other by them and a mention of one show
   assert.match(h.voiced.join("\n"), /Done\. <@&61> can you review it/);
   assert.ok(h.pinged.includes("&61"), "the role mention is allowed, so Discord records it");
   assert.equal(h.turns[1]?.provider, "claude");
+});
+
+test("with several directories, the agent asks in chat and starts when someone replies with a name", async () => {
+  const h = harness(["api", "web"]);
+  await h.ping("amy", "tidy the styles");
+  assert.equal(h.turns.length, 0);
+  assert.match(h.sent[0]?.content ?? "", /Which directory should \*\*amy's Codex\*\* work in\? Reply with its name, or `new my-app`/);
+  assert.match(h.sent[0]?.content ?? "", /Recently changed: `api`, `web`\./);
+  assert.equal((h.sent[0] as { components?: unknown[] }).components, undefined, "no menu");
+
+  assert.equal(await h.say("bob", "web"), false, "someone else's reply isn't an answer");
+  assert.equal(await h.say("amy", "hmm, the one with the css"), true);
+  assert.match(h.replies.at(-1) ?? "", /I don't have a directory by that name\. Reply with one of `api`, `web`/);
+  assert.equal(await h.say("amy", "the WEB one"), true);
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "web");
+  assert.match(h.turns[0]!.prompt, /tidy the styles$/);
+  assert.equal(await h.say("amy", "web"), false, "nothing is waiting any more");
+});
+
+test("a request that names a directory goes straight there", async () => {
+  const h = harness(["api", "shieldy", "web"]);
+  await h.ping("amy", "fix the login bug in shieldy");
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "shieldy");
+  assert.equal(h.sent.filter((message) => !(message as { embeds?: unknown[] }).embeds).length, 0, "no question");
+  assert.doesNotMatch(h.card()?.data.description ?? "", /lately/, "named, so no carried-over note");
+});
+
+test("'new my-app' in reply to the question makes the directory and starts there", async () => {
+  const h = harness(["api", "web"]);
+  await h.ping("amy", "start a fresh app");
+  assert.equal(await h.say("amy", "new api"), true);
+  assert.match(h.replies.at(-1) ?? "", /Couldn't create `api`: already there/);
+  assert.equal(await h.say("amy", "new fresh-app"), true);
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "fresh-app");
+  assert.match(h.turns[0]!.prompt, /start a fresh app$/);
+});
+
+test("'work in' answers a waiting question too, and 'switch directory' asks in chat", async () => {
+  const h = harness(["api", "web"]);
+  await h.ping("amy", "refactor the router");
+  await h.ping("amy", "work in api");
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "api");
+  assert.match(h.turns[0]!.prompt, /refactor the router$/);
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+
+  await h.ping("amy", "switch directory");
+  assert.match(h.replies.at(-1) ?? "", /works in `api` here\. Which directory should/);
+  assert.equal(await h.say("amy", "web"), true);
+  assert.match(h.replies.at(-1) ?? "", /\*\*amy's Codex\*\* will work in `web` here\./);
+  assert.match(h.sent.at(-1)?.content ?? "", /moved from `api` to `web`/);
+  await h.ping("amy", "carry on here");
+  await h.settle();
+  assert.equal(h.turns[1]?.project, "web");
+  assert.equal(h.turns[1]?.sessionId, null, "a move starts a fresh session, with the thread as context");
+});
+
+test("a new thread carries on only when the agent's latest threads agree on a directory", async () => {
+  const h = harness(["api", "web"]);
+  for (const [threadId, project] of [["903", "web"], ["902", "web"], ["901", "web"]] as const)
+    h.store.saveSession({ threadId, agentId: amysCodex.id, project, sessionId: "old", status: "done", seenMessageId: null });
+  await h.ping("amy", "next task");
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "web");
+  assert.equal(h.turns[0]?.sessionId, null, "a new thread still gets a fresh session");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  assert.match(h.card()?.data.description ?? "", /in `web`\n-# Where amy's Codex has been working lately\. Say "<@999> work in …" to switch\./);
+
+  const mixed = harness(["api", "web"]);
+  mixed.store.saveSession({ threadId: "903", agentId: amysCodex.id, project: "web", sessionId: "old", status: "done", seenMessageId: null });
+  mixed.store.saveSession({ threadId: "902", agentId: amysCodex.id, project: "api", sessionId: "old", status: "done", seenMessageId: null });
+  await mixed.ping("amy", "next task");
+  assert.equal(mixed.turns.length, 0);
+  assert.match(mixed.sent[0]?.content ?? "", /Which directory should/, "switching between repos lately, so it asks");
 });

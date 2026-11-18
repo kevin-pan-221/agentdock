@@ -8,9 +8,10 @@ export interface Project {
 }
 
 /**
- * The folders agents may work in: every non-hidden folder directly inside PROJECTS_DIR. Discord
- * users only ever pick a name from this list, never a path. Without PROJECTS_DIR, the bot's own
- * folder is the one project.
+ * The folders agents may work in: every non-hidden folder directly inside the projects folder.
+ * Discord users only ever name one from this list, never a path. When the projects folder is
+ * itself a git repo (or there is none), that one folder is the only directory, so a repo's
+ * `src` and `tests` never show up as directories.
  */
 export class Projects {
   constructor(
@@ -18,9 +19,16 @@ export class Projects {
     private readonly fallback: string = process.cwd(),
   ) {}
 
-  /** Most recently changed first, so the likeliest picks fit in a 25-option menu. */
+  /** The one directory, when there's a single repo rather than a folder of them. */
+  get single(): string | undefined {
+    if (!this.root) return this.fallback;
+    return existsSync(join(this.root, ".git")) ? this.root : undefined;
+  }
+
+  /** Most recently changed first, so the likeliest ones are named first. */
   list(): Project[] {
-    if (!this.root) return [{ name: basename(this.fallback), path: this.fallback }];
+    const single = this.single;
+    if (single || !this.root) return single ? [{ name: basename(single), path: single }] : [];
     let entries;
     try {
       entries = readdirSync(this.root, { withFileTypes: true });
@@ -40,7 +48,7 @@ export class Projects {
    * one. Returns why it can't, as a sentence, when it can't.
    */
   create(name: string): Project | string {
-    if (!this.root) return "This machine has no projects folder to create directories in (PROJECTS_DIR isn't set).";
+    if (!this.root || this.single) return "This bot works in a single repo, so it can't make new directories. Run `agentdock setup` and pick the folder that holds your repos to allow that.";
     if (!/^[\w][\w.-]{0,99}$/.test(name)) return "Use letters, numbers, `-`, `_` and `.` for the name, starting with a letter or number.";
     const path = join(this.root, name);
     if (existsSync(path)) return `There's already a \`${name}\` here; pick it from the list instead.`;
@@ -56,8 +64,9 @@ export class Projects {
   }
 
   private find(name: string): (Project & { changed: number }) | undefined {
-    if (!this.root) return name === basename(this.fallback) ? { name, path: this.fallback, changed: 0 } : undefined;
-    if (!name || name.startsWith(".") || name.includes("/") || name.includes(sep)) return undefined;
+    const single = this.single;
+    if (single) return name === basename(single) ? { name, path: single, changed: 0 } : undefined;
+    if (!this.root || !name || name.startsWith(".") || name.includes("/") || name.includes(sep)) return undefined;
     try {
       const path = join(this.root, name);
       const stats = statSync(path);

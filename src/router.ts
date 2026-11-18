@@ -1,17 +1,11 @@
 import {
-  ActionRowBuilder,
   ForumChannel,
   MessageFlags,
-  ModalBuilder,
   SnowflakeUtil,
-  TextInputBuilder,
-  TextInputStyle,
-  StringSelectMenuBuilder,
   type AnyThreadChannel,
   type Collection,
   type Interaction,
   type Message,
-  type MessageActionRowComponentBuilder,
 } from "discord.js";
 import type { Access, Member } from "./access.js";
 
@@ -32,6 +26,7 @@ import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
 import type { Agent, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
+import { directoryQuestion, namedDirectory, readDirectoryAnswer, recentDirectory } from "./directories.js";
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
@@ -73,8 +68,14 @@ interface WaitingForProject {
   messageId: string;
   /** The messages this turn answers, which get a ✅ when it starts (a merged queue has several). */
   messages?: Message[];
-  /** Set when the directory was carried over from the agent's last thread rather than picked. */
+  /** Set when the directory was carried over from the agent's last threads rather than named. */
   carriedOver?: boolean;
+}
+
+/** An agent asked "which directory?" in a thread: who asked it to work, and the request waiting on the answer. */
+interface Asking {
+  userId: string;
+  ping?: WaitingForProject;
 }
 
 /**
@@ -83,7 +84,8 @@ interface WaitingForProject {
  */
 export class Router {
   private readonly active = new Map<string, ActiveTurn>();
-  private readonly waiting = new Map<string, WaitingForProject>();
+  /** Agents waiting to hear where to work, by thread and agent. */
+  private readonly asking = new Map<string, Asking>();
   /** Hand-offs between this bot's agents in a row, per thread; a person's message resets it. */
   private readonly handoffs = new Map<string, number>();
   private readonly modelCache = new Map<string, { at: number; models: ModelOption[] }>();
@@ -112,6 +114,8 @@ export class Router {
     const inThread = channel.isThread() ? channel : undefined;
     // A person stepping in resets how many times this bot's agents have handed off in a row.
     if (!message.author.bot) this.handoffs.delete(channel.id);
+    // "@me web" while this agent is asking where to work answers the question.
+    if (inThread && this.asking.has(`${inThread.id}:${agent.id}`) && (await this.answerDirectory(message, text, { agent }))) return;
     const intent = parseIntent(text);
     if (intent && (await this.control(message, agent, intent, inThread, requester))) return;
     // Say no here, before opening a thread that nothing would run in.
@@ -122,52 +126,61 @@ export class Router {
     await this.ping(target, agent, message, text, requester);
   }
 
-  /** Handles the directory picker and its "new directory" form; false when the interaction isn't one. */
+  /** Directory menus left in threads from before agents asked in chat. */
   async handlePicker(interaction: Interaction): Promise<boolean> {
     const fromMenu = interaction.isStringSelectMenu() && interaction.customId.startsWith("pick:");
     const fromForm = interaction.isModalSubmit() && interaction.customId.startsWith("newdir:");
     if (!fromMenu && !fromForm) return false;
-    const agent = this.store.agent(interaction.customId.slice(interaction.customId.indexOf(":") + 1));
-    const threadId = interaction.channelId ?? "";
-    const key = `${threadId}:${agent?.id}`;
-    const waiting = this.waiting.get(key);
-    const reply = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: NO_MENTIONS });
-    if (!agent) return reply("That agent was removed."), true;
-    // After a restart the request that asked is gone, but the pick still counts.
-    const picker = waiting?.userId ?? this.store.thread(threadId)?.ownerId;
-    if (interaction.user.id !== picker && interaction.user.id !== agent.ownerId)
-      return reply(`Only <@${picker ?? agent.ownerId}> or <@${agent.ownerId}> can pick this.`), true;
+    await interaction
+      .reply({ content: "This menu has expired. Reply in the thread with a directory's name instead.", flags: MessageFlags.Ephemeral })
+      .catch(() => {});
+    return true;
+  }
 
-    let project: string | undefined;
-    if (interaction.isStringSelectMenu()) {
-      project = interaction.values[0];
-      if (project === NEW_DIRECTORY) {
-        await interaction.showModal(newDirectoryForm(agent));
-        return true;
-      }
-    } else if (interaction.isModalSubmit()) {
-      // Making the folder can mean a round trip to another machine, so answer Discord first.
-      await interaction.deferUpdate();
-      const name = interaction.fields.getTextInputValue("name").trim();
-      try {
-        const host = this.host;
-        if (!host?.online) throw new Error(`**${agent.name}**'s machine is offline.`);
-        project = await host.createProject(name);
-      } catch (error) {
-        await interaction.followUp({ content: `Couldn't create \`${name}\`: ${error instanceof Error ? error.message : String(error)}`, flags: MessageFlags.Ephemeral, allowedMentions: NO_MENTIONS });
-        return true;
-      }
+  /**
+   * A message answering "which directory?" for agents waiting in its thread. `strict` (a message
+   * that mentions the bot, for `agent`) takes only a bare name or "new …"; a plain reply may be a
+   * sentence, and one that names nothing gets told what to say. True when it was handled.
+   */
+  async answerDirectory(message: Message, text = message.content, strict?: { agent: Agent }): Promise<boolean> {
+    const thread = message.channel.isThread() ? message.channel : undefined;
+    if (!thread) return false;
+    const userId = message.author.id;
+    const owner = this.store.thread(thread.id)?.ownerId;
+    const waiting = [...this.asking.entries()]
+      .filter(([key]) => key.startsWith(`${thread.id}:`))
+      .map(([key, entry]) => ({ key, entry, agent: this.store.agent(key.slice(thread.id.length + 1)) }))
+      .filter((item): item is { key: string; entry: Asking; agent: Agent } => Boolean(item.agent) && (!strict || item.agent!.id === strict.agent.id))
+      .filter(({ entry, agent }) => userId === entry.userId || userId === agent.ownerId || userId === owner || this.access.isOwner(userId));
+    if (!waiting.length || !this.host.online) return false;
+    const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
+    const projects = await this.host.projects();
+    const answer = readDirectoryAnswer(text, projects, !strict);
+    if (!answer) {
+      if (strict) return false;
+      const some = projects.slice(0, 8).map((project) => `\`${project}\``);
+      await reply(`I don't have a directory by that name. Reply with ${some.length ? `one of ${some.join(", ")}, or ` : ""}\`new my-app\` to make one.`);
+      return true;
     }
-    if (!project) return true;
-    this.waiting.delete(key);
-    await this.setDirectory(threadId, agent, project, interaction.user.id, interaction.channel?.isThread() ? interaction.channel : undefined);
-    const next = waiting ? "" : ` Mention ${this.me()} with your request to start.`;
-    const made = fromForm ? "a new directory, " : "";
-    const done = { content: `**${agent.name}** will work in ${made}\`${project}\`.${next}`, components: [], allowedMentions: NO_MENTIONS };
-    if (interaction.isStringSelectMenu()) await interaction.update(done);
-    else if (interaction.isModalSubmit()) await interaction.editReply(done);
-    const thread = interaction.channel;
-    if (waiting && thread?.isThread()) void this.run(thread, agent, waiting);
+    let project: string;
+    if ("create" in answer) {
+      try {
+        project = await this.host.createProject(answer.create);
+      } catch (error) {
+        await reply(`Couldn't create \`${answer.create}\`: ${error instanceof Error ? error.message : String(error)}`);
+        return true;
+      }
+    } else project = answer.project;
+    for (const { key, agent } of waiting) {
+      this.asking.delete(key);
+      await this.setDirectory(thread.id, agent, project, userId, thread);
+    }
+    const names = waiting.map(({ agent }) => `**${agent.name}**`).join(" and ");
+    const made = "create" in answer ? "a new directory, " : "";
+    // A waiting request starts now, and its card shows where; without one, say so.
+    if (waiting.some(({ entry }) => entry.ping)) await message.react("✅").catch(() => {});
+    else await reply(`${names} will work in ${made}\`${project}\` here.`);
+    for (const { agent, entry } of waiting) if (entry.ping) void this.run(thread, agent, entry.ping);
     return true;
   }
 
@@ -217,9 +230,11 @@ export class Router {
       await reply(`**${agent.name}**'s machine is offline.`);
       return true;
     }
+    const key = `${thread.id}:${agent.id}`;
     if (intent.kind === "switch" && !intent.directory) {
-      const picker = await this.projectPicker(thread.id, agent, userId);
-      await thread.send({ ...picker, allowedMentions: NO_MENTIONS });
+      const current = this.store.session(thread.id, agent.id)?.project;
+      this.asking.set(key, { userId, ping: this.asking.get(key)?.ping });
+      await reply(`${current ? `**${agent.name}** works in \`${current}\` here. ` : ""}${directoryQuestion(agent.name, await host.projects(), this.me())}`);
       return true;
     }
     let directory: string;
@@ -242,6 +257,10 @@ export class Router {
     }
     await this.setDirectory(thread.id, agent, directory, userId, thread);
     await reply(`**${agent.name}** will work in ${intent.kind === "create" ? "a new directory, " : ""}\`${directory}\` here from now on.`);
+    // A request that was waiting for this answer goes ahead.
+    const waiting = this.asking.get(key)?.ping;
+    this.asking.delete(key);
+    if (waiting) void this.run(thread, agent, waiting);
     return true;
   }
 
@@ -389,19 +408,26 @@ export class Router {
     const session = this.session(thread.id, agent);
     const projects = await host.projects();
     if (session.project && projects.includes(session.project)) return void this.run(thread, agent, ping);
-    if (session.project) await reply(`The directory \`${session.project}\` is gone from ${agent.name}'s machine; pick another.`);
-    // A new thread carries on where the agent last worked; the reply says so, and how to switch.
-    const last = session.project ? undefined : this.store.sessionsForAgent(agent.id).find((other) => other.project && projects.includes(other.project))?.project;
-    if (last) {
-      this.store.saveSession({ ...session, project: last });
-      return void this.run(thread, agent, { ...ping, carriedOver: true });
+    if (session.project) await reply(`The directory \`${session.project}\` is gone from ${agent.name}'s machine.`);
+    // Where to work: the directory the request names, the only one there is, or (in a new
+    // thread) the one the agent's latest threads all used, which the card points out.
+    const named = namedDirectory(ping.text, projects);
+    const only = projects.length === 1 ? projects[0] : undefined;
+    const recent = session.project
+      ? undefined
+      : recentDirectory(
+          this.store.sessionsForAgent(agent.id).filter((other) => other.threadId !== thread.id).map((other) => other.project),
+          projects,
+        );
+    const project = named ?? only ?? recent;
+    if (project) {
+      this.store.saveSession({ ...session, project });
+      return void this.run(thread, agent, project === named || project === only ? ping : { ...ping, carriedOver: true });
     }
-    if (projects.length === 1) {
-      this.store.saveSession({ ...session, project: projects[0]! });
-      return void this.run(thread, agent, ping);
-    }
-    this.waiting.set(key, ping);
-    await thread.send({ ...pickerMessage(agent, projects, null), allowedMentions: NO_MENTIONS });
+    // Otherwise ask, once per thread: one answer serves every agent waiting there.
+    const askedAlready = [...this.asking.keys()].some((other) => other.startsWith(`${thread.id}:`));
+    this.asking.set(key, { userId: ping.userId, ping });
+    if (!askedAlready) await thread.send({ content: directoryQuestion(agent.name, projects, this.me()), allowedMentions: NO_MENTIONS });
   }
 
   private briefing(agent: Agent, guildId: string): string {
@@ -475,19 +501,6 @@ export class Router {
     await this.begin(thread, to, next, note, () => note(`**${to.name}** will see it when it's done.`));
   }
 
-  /** For /directory: a dropdown that moves an agent to another directory in this thread, or why it can't. */
-  async projectPicker(threadId: string, agent: Agent, userId: string): Promise<{ content: string; components?: ActionRowBuilder<MessageActionRowComponentBuilder>[] }> {
-    const thread = this.store.thread(threadId);
-    if (!thread) return { content: "Run this inside a #tasks post." };
-    if (userId !== thread.ownerId && userId !== agent.ownerId && !this.access.isOwner(userId))
-      return { content: `Only <@${thread.ownerId}>, who opened this post, or <@${agent.ownerId}> can change **${agent.name}**'s directory here.` };
-    if (this.active.has(`${threadId}:${agent.id}`)) return { content: `**${agent.name}** is working; \`/stop\` it first.` };
-    const host = this.host;
-    if (!host?.online) return { content: `**${agent.name}**'s machine is offline, so its directories can't be listed.` };
-    const projects = await host.projects();
-    return pickerMessage(agent, projects, this.store.session(threadId, agent.id)?.project ?? null);
-  }
-
   private session(threadId: string, agent: Agent): Session {
     return (
       this.store.session(threadId, agent.id) ?? {
@@ -554,7 +567,7 @@ export class Router {
       agent: agent.name,
       model: model ?? this.defaultModelName(agent),
       project: session.project,
-      ...(ping.carriedOver ? { note: `Where ${agent.name} worked last. Say "${this.me()} work in …" to switch.` } : {}),
+      ...(ping.carriedOver ? { note: `Where ${agent.name} has been working lately. Say "${this.me()} work in …" to switch.` } : {}),
     });
     await card.start();
     const audience = (userIds: string[]) => ({ agentName: agent.name, userIds: [...new Set(userIds)] });
@@ -710,27 +723,6 @@ export function autoApproves(level: Level, request: Pick<ApprovalRequest, "kind"
   return level === "full" || (level === "edits" && request.kind === "edit");
 }
 
-/** Not a valid folder name for AgentDock, so it can't clash with a real directory. */
-const NEW_DIRECTORY = "agentdock:new-directory";
-
-function newDirectoryForm(agent: Agent) {
-  return new ModalBuilder()
-    .setCustomId(`newdir:${agent.id}`)
-    .setTitle(clip(`New directory for ${agent.name}`, 45))
-    .addComponents(
-      new ActionRowBuilder<TextInputBuilder>().addComponents(
-        new TextInputBuilder()
-          .setCustomId("name")
-          .setLabel("Name")
-          .setPlaceholder("my-new-app")
-          .setStyle(TextInputStyle.Short)
-          .setMinLength(1)
-          .setMaxLength(100)
-          .setRequired(true),
-      ),
-    );
-}
-
 /**
  * One log line per reply: how long AgentDock took to hand the message to the agent, how long the
  * agent took to start answering, and the whole turn.
@@ -759,24 +751,6 @@ export function describeStep(summary: string): string {
   if (/\b(test|jest|vitest|pytest|cargo test|npm test)\b/i.test(step)) return "running tests";
   if (/^(git )/i.test(step) || /^running `git /i.test(step)) return "working with git";
   return "running a command";
-}
-
-function pickerMessage(agent: Agent, projects: string[], current: string | null) {
-  // One of Discord's 25 menu slots goes to "New directory".
-  const listed = projects.slice(0, 24);
-  // Keep the current pick visible even when it isn't among the first 24.
-  if (current && projects.includes(current) && !listed.includes(current)) listed.splice(23, 1, current);
-  const menu = new StringSelectMenuBuilder()
-    .setCustomId(`pick:${agent.id}`)
-    .setPlaceholder("Pick a directory")
-    .addOptions(
-      ...listed.map((project) => ({ label: clip(project, 100), value: project, default: project === current })),
-      { label: "➕ New directory…", value: NEW_DIRECTORY, description: "Create an empty one for this task" },
-    );
-  return {
-    content: `Which directory should **${agent.name}** work in?${current ? ` Now: \`${current}\`.` : ""}`,
-    components: [new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(menu)],
-  };
 }
 
 function tagIds(forum: ForumChannel, names: string[]): string[] {

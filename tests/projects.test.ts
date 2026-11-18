@@ -36,5 +36,16 @@ test("new directories are made inside the root as git repos, with safe names onl
   assert.equal(projects.get("new-app")?.name, "new-app");
   for (const bad of ["../escape", ".hidden", "a/b", "", "with space"]) assert.equal(typeof projects.create(bad), "string", bad);
   assert.match(projects.create("taken") as string, /already/);
-  assert.match(new Projects(undefined, root).create("x") as string, /PROJECTS_DIR/);
+  assert.match(new Projects(undefined, root).create("x") as string, /single repo/);
+});
+
+test("a projects folder that is itself a git repo is the only directory, not its src and tests", () => {
+  const repo = mkdtempSync(join(tmpdir(), "repo-"));
+  for (const name of [".git", "src", "tests"]) mkdirSync(join(repo, name));
+  const projects = new Projects(repo);
+  const name = repo.split("/").at(-1)!;
+  assert.deepEqual(projects.list(), [{ name, path: repo }]);
+  assert.equal(projects.get("src"), undefined);
+  assert.equal(projects.get(name)?.path, repo);
+  assert.match(projects.create("x") as string, /single repo/);
 });

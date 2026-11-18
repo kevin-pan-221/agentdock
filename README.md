@@ -20,7 +20,7 @@ The first run downloads about 300 MB (most of it is Claude Code, which Anthropic
 
 1. Open <https://discord.com/developers/applications> and click **New Application**. Its name is what people will @mention.
 2. Go to **Bot**, click **Reset Token**, and copy the token.
-3. Run `agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents (and tells you if Claude Code still needs `/login`), asks which folder holds your repos (agents work only in the folders inside it), who may use your bot and what its agents may do, and prints an invite link.
+3. Run `agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents (and tells you if Claude Code still needs `/login`), asks which folder holds your repos (it suggests `~/code`, `~/Projects` or similar if you have one; each folder inside it is a directory agents can work in, and if you pick a single repo, that repo is the only one), who may use your bot and what its agents may do, and prints an invite link.
 4. Open the invite link to add your bot to a server. That needs the Manage Server permission there; otherwise send the link to someone who has it. The bot asks to read and send messages, create threads, and manage roles (only to give each of its agents an @name role, below).
 5. Run `agentdock start`. Your bot is online while that's running.
 
@@ -46,7 +46,9 @@ A few short phrases are handled by the bot itself rather than passed to the agen
 - `stop`: stops it.
 - `status` or `what are you doing?`: while it's working, how long and what it's doing.
 - `use codex`, or `codex: fix the test`: which agent answers in this thread (Claude Code, Codex or Antigravity). `codex and antigravity: compare approaches` gives the request to both, side by side in the same thread.
-- `work in shieldy`, `new directory my-app`, `switch directory`: where it works in this thread. Each folder inside your projects folder is a directory; agents can't work outside it.
+- `work in shieldy`, `new directory my-app`, `switch directory`: where it works in this thread.
+
+Each folder inside your projects folder is a directory. An agent works in the one your request names ("fix the login bug in shieldy"), or the only one there is, or, in a new thread, the one its last few threads all used (the card says so). Otherwise it asks in the thread, and you reply with a name or `new my-app`. Agents start in that directory; at the Full level an agent can still run commands that reach outside it, so pick a lower level if that matters.
 
 When an agent wants to run a command or change files, you and whoever asked get an "Approval needed" card and answer in the thread: **yes**, **no**, or **always**. Questions from the agent work the same way: reply with an option's number or your own words.
 

@@ -173,8 +173,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         }
       } else {
         handoffs.delete(message.channelId);
-        // A plain reply in a thread may be someone answering a question or approval card.
-        if (!mentioned) return void (message.channel.isThread() && (await prompts.answer(message)));
+        // A plain reply in a thread may answer a question or approval card, or "which directory?".
+        if (!mentioned) return void (message.channel.isThread() && ((await prompts.answer(message)) || (await router.answerDirectory(message))));
         requester = { id: message.author.id, member: message.member };
       }
       if (!access.canUse(requester.id, requester.member)) {
