@@ -1,5 +1,14 @@
-import { MessageFlags, SlashCommandBuilder, type ChatInputCommandInteraction } from "discord.js";
+import {
+  MessageFlags,
+  NewsChannel,
+  PermissionFlagsBits,
+  SlashCommandBuilder,
+  TextChannel,
+  type AutocompleteInteraction,
+  type ChatInputCommandInteraction,
+} from "discord.js";
 import type { Access } from "../access.js";
+import { AlertError, type AlertChannel, type Alerts } from "../alerts.js";
 import type { Router } from "../router.js";
 import type { Store } from "../store.js";
 import type { AgentsPanel } from "./panel.js";
@@ -8,13 +17,33 @@ export const COMMANDS = [
   new SlashCommandBuilder().setName("agents").setDescription("This bot's agents: what they're doing, who can use them, and their settings"),
   new SlashCommandBuilder().setName("status").setDescription("What this bot's agents are doing, here or anywhere"),
   new SlashCommandBuilder().setName("stop").setDescription("Stop this bot's agents in this thread"),
-  new SlashCommandBuilder().setName("help").setDescription("How to talk to this bot's agents"),
+  new SlashCommandBuilder().setName("help").setDescription("How to talk to this bot's agents, and how to get your own"),
+  new SlashCommandBuilder()
+    .setName("alerts")
+    .setDescription("GitHub pull request alerts in this channel (bot owner only)")
+    .addSubcommand((sub) =>
+      sub
+        .setName("connect")
+        .setDescription("Post a repository's pull request activity in this channel")
+        .addStringOption((option) => option.setName("repo").setDescription("GitHub link or owner/name").setRequired(true)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("disconnect")
+        .setDescription("Stop alerts for a repository")
+        .addStringOption((option) => option.setName("repo").setDescription("owner/name").setRequired(true).setAutocomplete(true)),
+    )
+    .addSubcommand((sub) => sub.setName("list").setDescription("Repositories this bot posts alerts for")),
 ].map((command) => command.toJSON());
+
+/** How someone gets AgentDock onto their machine. */
+export const GET_AGENTDOCK = "npx github:kevin-pan-221/agentdock";
 
 export interface CommandContext {
   store: Store;
   router: Router;
   access: Access;
+  alerts: Alerts;
   ownerId(): string;
   /** The bot's own mention. */
   me(): string;
@@ -32,7 +61,12 @@ export function help(me: string): string {
     "- Answer my questions and approvals by replying in the thread: `yes`, `no`, `always`, an option's number, or your own words",
     "- Mention several bots in one message and we all work in the same thread; I can mention another bot too, to hand it something",
     "",
-    "**Commands**: `/agents` (settings and who can use me), `/status`, `/stop`",
+    "**Commands**: `/agents` (settings and who can use me), `/status`, `/stop`, `/alerts` (GitHub pull requests, for my owner)",
+    "",
+    "**Want your own agent bot?** It runs on your machine with the Claude Code, Codex or Antigravity you're signed in to there:",
+    "1. At <https://discord.com/developers/applications>, click **New Application** (its name is what people will @mention), then on **Bot**, **Reset Token** and copy it. Keep it secret: never paste it in Discord.",
+    `2. On your machine, run \`${GET_AGENTDOCK} setup\` and paste the token there. It prints an invite link for your bot.`,
+    `3. Have someone with Manage Server open the invite link, then run \`${GET_AGENTDOCK} start\`.`,
   ]
     .join("\n")
     .replaceAll("@me", me);
@@ -44,6 +78,10 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
   try {
     if (interaction.commandName === "help") return await say(help(context.me()));
     if (interaction.commandName === "agents") return await panel.open(interaction);
+    if (interaction.commandName === "alerts") {
+      if (!context.access.isOwner(userId)) return await say("Alerts use my owner's GitHub login, so only they can set them up. You can get your own bot: see /help.");
+      return await alertsCommand(interaction, context);
+    }
     if (!context.access.canUse(userId, interaction.member))
       return await say(`These are <@${context.ownerId()}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents.`);
     if (interaction.commandName === "stop") {
@@ -59,5 +97,74 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
   } catch (error) {
     console.error(`/${interaction.commandName} failed`, error);
     if (!interaction.replied && !interaction.deferred) await say("Something went wrong; the details are in the bot's log.").catch(() => {});
+  }
+}
+
+export async function handleAutocomplete(interaction: AutocompleteInteraction, context: CommandContext) {
+  const typed = interaction.options.getFocused().toLowerCase();
+  await interaction.respond(
+    context.alerts
+      .repos()
+      .map(({ repo }) => repo)
+      .filter((repo) => repo.toLowerCase().includes(typed))
+      .slice(0, 25)
+      .map((repo) => ({ name: repo, value: repo })),
+  );
+}
+
+/** Where alerts go: this channel, with webhooks for instant alerts when the bot may make them here. */
+function alertChannel(interaction: ChatInputCommandInteraction): AlertChannel | undefined {
+  const channel = interaction.channel;
+  if (!channel || !("send" in channel)) return undefined;
+  const me = interaction.guild?.members.me;
+  if ((channel instanceof TextChannel || channel instanceof NewsChannel) && me && channel.permissionsFor(me).has(PermissionFlagsBits.ManageWebhooks))
+    return {
+      id: channel.id,
+      webhooks: {
+        fetch: async () => new Map((await channel.fetchWebhooks()).entries()),
+        create: () => channel.createWebhook({ name: "GitHub", reason: "Pull request alerts" }),
+      },
+    };
+  return { id: channel.id };
+}
+
+async function alertsCommand(interaction: ChatInputCommandInteraction, context: CommandContext) {
+  const sub = interaction.options.getSubcommand();
+  const reply = (content: string) =>
+    interaction.deferred ? interaction.editReply({ content, allowedMentions: { parse: [] } }) : interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  if (sub === "list") {
+    const repos = context.alerts.repos();
+    const how = { webhook: "instant", watching: "checked every ~2 minutes while I'm running" };
+    return reply(repos.length ? repos.map(({ repo, channelId, how: kind }) => `- \`${repo}\` in ${channelId ? `<#${channelId}>` : "an unknown channel"} · ${how[kind]}`).join("\n") : "No repositories connected.");
+  }
+  const repo = interaction.options.getString("repo", true).trim();
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
+    if (sub === "disconnect") {
+      const removed = await context.alerts.disconnect(repo);
+      return await reply(removed ? `Disconnected \`${repo}\`.` : `\`${repo}\` wasn't connected.`);
+    }
+    const channel = alertChannel(interaction);
+    if (!channel) return await reply("I can't post in this channel.");
+    const result = await context.alerts.connect(repo, channel);
+    if (result.outcome === "already") return await reply(`\`${result.repo}\` is already connected${result.how === "watching" ? " (watched)" : ""}.`);
+    if (result.outcome === "connected") return await reply(`Pull request activity from \`${result.repo}\` will appear here right away, even while I'm offline.`);
+    const lines = [
+      `Watching \`${result.repo}\`: new pull requests, merges, reviews and review comments show up here within a few minutes while I'm running, and I catch up on what I missed after a restart.`,
+      `-# Not instant because ${result.reason.replace(/^GitHub said no: /, "").replace(/\.$/, "")}.`,
+    ];
+    // The payload URL can post into this channel, so it only ever goes to the owner, privately.
+    if (result.manual)
+      lines.push(
+        "",
+        `For instant alerts, an admin of \`${result.repo}\` can add a webhook at ${result.manual.settingsUrl}: payload URL below, content type \`application/json\`, events **Pull requests**, **Pull request reviews**, **Pull request review comments**. Then disconnect and connect again here, so nothing is posted twice.`,
+        "```",
+        result.manual.payloadUrl,
+        "```",
+      );
+    return await reply(lines.join("\n"));
+  } catch (error) {
+    if (!(error instanceof AlertError)) throw error;
+    return await reply(error.message);
   }
 }

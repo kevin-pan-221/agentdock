@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PermissionFlagsBits } from "discord.js";
 import { applicationIdFrom, BOT_PERMISSIONS, inviteLink } from "../src/cli.js";
-import { onboarding } from "../src/discord/hub-commands.js";
+import { GET_AGENTDOCK, help } from "../src/discord/commands.js";
 
 test("the invite link comes from the token alone and asks for nothing administrative", () => {
   const id = "123456789012345678";
@@ -14,9 +14,9 @@ test("the invite link comes from the token alone and asks for nothing administra
     assert.equal(BOT_PERMISSIONS & flag, 0n);
 });
 
-test("onboarding gives the commands to run and keeps the token out of Discord", () => {
-  const text = onboarding("npx @you/agentdock");
-  assert.match(text, /npx @you\/agentdock setup/);
-  assert.match(text, /npx @you\/agentdock start/);
-  assert.match(text, /don't paste it here or anywhere in Discord/);
+test("every bot's /help tells people how to get their own, keeping the token out of Discord", () => {
+  const text = help("<@1>");
+  assert.match(text, new RegExp(`${GET_AGENTDOCK} setup`));
+  assert.match(text, new RegExp(`${GET_AGENTDOCK} start`));
+  assert.match(text, /never paste it in Discord/);
 });

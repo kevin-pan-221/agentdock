@@ -10,6 +10,8 @@ import { Store, type Agent } from "../src/store.js";
 
 const amysCodex: Agent = { id: "codex", ownerId: "amy", provider: "codex", name: "amy's Codex", permission: "ask", model: null };
 
+type Card = { data: { title?: string; description?: string; footer?: { text: string } } };
+
 function harness(projects: string[], options: { online?: boolean; allows?: "read" | "edits" | "full" } = {}) {
   const store = new Store(":memory:");
   store.saveAgent(amysCodex);
@@ -48,6 +50,8 @@ function harness(projects: string[], options: { online?: boolean; allows?: "read
     ["101", { id: "101", content: "Fixed it, see auth.ts", cleanContent: "Fixed it, see auth.ts", webhookId: "w", author: { username: "kevin.pan's Claude", displayName: "kevin.pan's Claude" }, createdTimestamp: 2 }],
   ]);
   const sent: { content: string }[] = [];
+  /** Each edit of the working card, latest last. */
+  const cardEdits: Card[] = [];
   const thread = {
     id: "thread1",
     name: "New task",
@@ -71,7 +75,7 @@ function harness(projects: string[], options: { online?: boolean; allows?: "read
         voiced.push(message.content);
         pinged.push(...(message.allowedMentions?.users ?? []));
       } else sent.push(message);
-      return { id: "picker", edit: async () => {} };
+      return { id: "picker", edit: async (update: { embeds?: unknown[] }) => void (update.embeds && cardEdits.push(update.embeds[0] as Card)) };
     },
     setName: async (name: string) => void (thread.name = name),
     sendTyping: async () => {},
@@ -97,7 +101,7 @@ function harness(projects: string[], options: { online?: boolean; allows?: "read
     });
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started };
+  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -124,7 +128,10 @@ test("a ping runs the agent in its only project, with the thread so far as conte
   assert.match(h.turns[1]!.prompt, /and add a test\n\nand update the docs$/);
   assert.equal(h.turns[1]?.sessionId, "s1");
   assert.match(h.voiced.join("\n"), /on it/);
-  assert.match(h.voiced.join("\n"), /-# amy's Codex in api · \d+s · mention me to continue/);
+  assert.match(h.card()?.data.description ?? "", /^\*\*amy's Codex\*\* · default model\nin `api`$/, "the card says who and where");
+  assert.equal(h.voiced.some((message) => message.includes("-#")), false, "the reply has no footer");
+  assert.equal(h.cardEdits.at(-1)?.data.title, "Done");
+  assert.match(h.cardEdits.at(-1)?.data.footer?.text ?? "", /^\d+s · mention me to continue$/);
 });
 
 test("only the owner and the roles and people they picked get an answer", async () => {
@@ -270,7 +277,7 @@ test("everyone the owner allows gets the owner's permission level, and can answe
   const signal = new AbortController().signal;
   const command = { title: "Run a command", kind: "command" as const, detail: "npm test" };
   assert.equal(await h.turns[0]!.handlers.approve(command, signal), "allow", "Full applies to Bob too");
-  assert.equal(h.sent.length, 0);
+  assert.equal(h.sent.length, 1, "only the working card, no approval");
 
   h.store.saveAgent({ ...amysCodex, permission: "ask" });
   void h.turns[0]!.handlers.approve(command, signal);
@@ -280,7 +287,7 @@ test("everyone the owner allows gets the owner's permission level, and can answe
   assert.equal(card.content, "<@amy> <@bob>", "the owner or Bob can answer");
 });
 
-test("an agent's model goes with each turn and shows in the footer", async () => {
+test("an agent's model goes with each turn and shows on its card", async () => {
   const h = harness(["api"]);
   h.store.saveAgent({ ...amysCodex, model: "gpt-6" });
   await h.ping("amy", "go");
@@ -288,7 +295,7 @@ test("an agent's model goes with each turn and shows in the footer", async () =>
   assert.equal(h.turns[0]?.model, "gpt-6");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   await h.settle();
-  assert.match(h.voiced.join("\n"), /-# amy's Codex in api · gpt-6 · /);
+  assert.match(h.card()?.data.description ?? "", /amy's Codex\*\* · gpt-6/);
 });
 
 test("an agent's status shows its settings and what it's working on", async () => {
@@ -388,12 +395,12 @@ test("a new thread carries on in the agent's last directory and says so", async 
   h.store.saveSession({ threadId: "900", agentId: amysCodex.id, project: "web", sessionId: "old", status: "done", seenMessageId: null });
   await h.ping("amy", "next task");
   await h.settle();
-  assert.equal(h.sent.length, 0, "no picker");
+  assert.equal(h.sent.filter((message) => !(message as { embeds?: unknown[] }).embeds).length, 0, "no picker");
   assert.equal(h.turns[0]?.project, "web");
   assert.equal(h.turns[0]?.sessionId, null, "a new thread still gets a fresh session");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   await h.settle();
-  assert.match(h.voiced.join("\n"), /In `web`, where amy's Codex worked last\. Say "<@999> work in …" to switch\./);
+  assert.match(h.card()?.data.description ?? "", /in `web`\n-# Where amy's Codex worked last\. Say "<@999> work in …" to switch\./);
 });
 
 test("an agent can mention anyone in the server, and they get pinged", async () => {

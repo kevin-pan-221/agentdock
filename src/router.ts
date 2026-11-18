@@ -22,8 +22,10 @@ export interface Requester {
 }
 import { CEILING_NAMES, clip } from "./agents/types.js";
 import type { Prompts } from "./discord/prompts.js";
+import { WorkingCard } from "./discord/card.js";
 import { ChatReply } from "./discord/render.js";
-import type { StatusTag } from "./discord/setup.js";
+/** Tags a forum post can carry, when an agent works in one. */
+type StatusTag = "New" | "Working" | "Needs you" | "Done" | "Stopped" | "Failed";
 import { threadSink } from "./discord/voices.js";
 import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
@@ -281,6 +283,11 @@ export class Router {
     });
   }
 
+  /** The name of the model an agent uses when its owner hasn't picked one, as far as it's known. */
+  private defaultModelName(agent: Agent): string {
+    return this.modelCache.get(agent.id)?.models.find((model) => model.isDefault)?.label ?? "default model";
+  }
+
   /** The models an agent's machine offers, cached briefly since listing them starts the CLI. */
   async models(agent: Agent): Promise<ModelOption[]> {
     const cached = this.modelCache.get(agent.id);
@@ -481,23 +488,30 @@ export class Router {
     const typing = () => void (waitingForPerson ? undefined : thread.sendTyping().catch(() => {}));
     const typingTimer = setInterval(typing, 8_000);
     typingTimer.unref();
-    if (ping.carriedOver)
-      reply.note(`In \`${session.project}\`, where ${agent.name} worked last. Say "${this.me()} work in …" to switch.`);
+    // Read fresh, so a model change applies from the next turn on.
+    const model = this.store.agent(agent.id)?.model ?? null;
+    const card = new WorkingCard(thread, {
+      agent: agent.name,
+      model: model ?? this.defaultModelName(agent),
+      project: session.project,
+      ...(ping.carriedOver ? { note: `Where ${agent.name} worked last. Say "${this.me()} work in …" to switch.` } : {}),
+    });
+    await card.start();
     const audience = (userIds: string[]) => ({ agentName: agent.name, userIds: [...new Set(userIds)] });
     const waitForPerson = async <T>(ask: () => Promise<T>): Promise<T> => {
       await reply.flush();
       await save("waiting");
       waitingForPerson = true;
+      card.waiting(true);
       try {
         return await ask();
       } finally {
         waitingForPerson = false;
+        card.waiting(false);
         if (!turn.abort.signal.aborted) await save("working");
       }
     };
 
-    // Read fresh, so a model change applies from the next turn on.
-    const model = this.store.agent(agent.id)?.model ?? null;
     const result = await host.runTurn(agent.provider, {
       project: session.project,
       model,
@@ -505,6 +519,7 @@ export class Router {
       prompt,
       signal: turn.abort.signal,
       handlers: {
+        onModel: (name) => card.model(name),
         onText: (delta) => {
           firstWords ??= Date.now();
           reply.append(delta);
@@ -513,6 +528,7 @@ export class Router {
         onActivity: (summary) => {
           turn.steps = ++steps;
           turn.lastStep = describeStep(summary);
+          card.stepped(turn.lastStep);
         },
         approve: (request, signal) => {
           // Read the level fresh, so changing it takes effect mid-turn.
@@ -531,13 +547,10 @@ export class Router {
     clearInterval(typingTimer);
     console.log(timingLine(agent.name, ping.messageId, started, firstWords));
     const took = formatDuration(Date.now() - started);
-    const where = `in ${session.project}${model ? ` · ${model}` : ""}`;
-    // After a long task, whoever asked is mentioned in the last message, so they hear it's done.
+    // After a long task, whoever asked is mentioned under the reply, so they hear it's done.
     const long = Date.now() - started >= DONE_PING_AFTER_MS;
-    const asker = long ? `<@${ping.userId}> · ` : "";
-    const who = `${agent.name} ${where}`;
-    if (result.status === "completed") await reply.finish(`${asker}${who} · ${took} · mention me to continue`);
-    else if (result.status === "interrupted") await reply.finish(`${who} · stopped after ${took}`);
+    if (result.status === "completed") await reply.finish(long ? `<@${ping.userId}> done` : undefined);
+    else if (result.status === "interrupted") await reply.finish();
     else {
       await reply.flush();
       await thread.send({
@@ -545,6 +558,7 @@ export class Router {
         allowedMentions: { parse: [], users: long ? [ping.userId] : [] },
       });
     }
+    await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took);
     this.active.delete(key);
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
     seen = thread.lastMessageId ?? seen;

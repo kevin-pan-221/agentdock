@@ -261,6 +261,8 @@ export class AntigravityRunner implements AgentRunner {
   private connection: Promise<AcpConnection> | undefined;
   /** Sessions already open in each runtime process; a new process starts with none. */
   private readonly open = new WeakMap<AcpConnection, Set<string>>();
+  /** The model each session is on, for when a turn doesn't name one. */
+  private readonly sessionModels = new Map<string, string>();
 
   constructor(
     private readonly runtime: AntigravityRuntime | undefined,
@@ -321,8 +323,15 @@ export class AntigravityRunner implements AgentRunner {
           session = null;
         }
       }
-      if (!session) session = (await connection.request<{ sessionId: string }>("session/new", { cwd, mcpServers: [] })).sessionId;
+      if (!session) {
+        const created = await connection.request<{ sessionId: string; models?: { currentModelId?: string } }>("session/new", { cwd, mcpServers: [] });
+        session = created.sessionId;
+        if (created.models?.currentModelId) this.sessionModels.set(session, created.models.currentModelId);
+      }
       open.add(session);
+      const using = model ?? this.sessionModels.get(session);
+      if (model) this.sessionModels.set(session, model);
+      if (using) handlers.onModel?.(using);
       if (model)
         await connection
           .request("session/set_config_option", { sessionId: session, configId: "model", value: model })

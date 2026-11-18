@@ -91,8 +91,8 @@ export class Store {
     if (columns.some((column) => column.name === "device_id")) this.db.exec("DROP TABLE agents; DROP TABLE IF EXISTS sessions;");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS alert_hooks (repo TEXT PRIMARY KEY, hook_id INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS alert_watches (repo TEXT PRIMARY KEY, last_event_id TEXT);
+      CREATE TABLE IF NOT EXISTS alert_hooks (repo TEXT PRIMARY KEY, hook_id INTEGER NOT NULL, channel_id TEXT);
+      CREATE TABLE IF NOT EXISTS alert_watches (repo TEXT PRIMARY KEY, last_event_id TEXT, channel_id TEXT);
       CREATE TABLE IF NOT EXISTS agents (
         id TEXT PRIMARY KEY,
         owner_id TEXT NOT NULL,
@@ -112,6 +112,11 @@ export class Store {
         PRIMARY KEY (thread_id, agent_id)
       );
     `);
+    // Alerts used to go to one #alerts channel; now each remembers the channel it was set up in.
+    for (const table of ["alert_hooks", "alert_watches"]) {
+      const columns = this.db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[];
+      if (!columns.some((column) => column.name === "channel_id")) this.db.exec(`ALTER TABLE ${table} ADD COLUMN channel_id TEXT`);
+    }
   }
 
   close() {
@@ -199,10 +204,12 @@ export class Store {
     );
   }
 
-  setAlertHook(repo: string, hookId: number) {
+  setAlertHook(repo: string, hookId: number, channelId: string) {
     this.db
-      .prepare("INSERT INTO alert_hooks (repo, hook_id) VALUES (?, ?) ON CONFLICT(repo) DO UPDATE SET hook_id = excluded.hook_id")
-      .run(repo, hookId);
+      .prepare(
+        "INSERT INTO alert_hooks (repo, hook_id, channel_id) VALUES (?, ?, ?) ON CONFLICT(repo) DO UPDATE SET hook_id = excluded.hook_id, channel_id = excluded.channel_id",
+      )
+      .run(repo, hookId, channelId);
   }
 
   alertHook(repo: string): number | undefined {
@@ -214,24 +221,38 @@ export class Store {
     this.db.prepare("DELETE FROM alert_hooks WHERE repo = ?").run(repo);
   }
 
-  /** Repos AgentDock polls because it couldn't add a webhook; the cursor is the newest event already posted. */
-  watchRepo(repo: string, lastEventId: string | null) {
+  /**
+   * Repos the bot polls because it couldn't add a webhook; the cursor is the newest event already
+   * posted. Leaving out `channelId` keeps the channel it already has.
+   */
+  watchRepo(repo: string, lastEventId: string | null, channelId?: string) {
     this.db
-      .prepare("INSERT INTO alert_watches (repo, last_event_id) VALUES (?, ?) ON CONFLICT(repo) DO UPDATE SET last_event_id = excluded.last_event_id")
-      .run(repo, lastEventId);
+      .prepare(
+        `INSERT INTO alert_watches (repo, last_event_id, channel_id) VALUES (?, ?, ?)
+         ON CONFLICT(repo) DO UPDATE SET last_event_id = excluded.last_event_id, channel_id = COALESCE(excluded.channel_id, channel_id)`,
+      )
+      .run(repo, lastEventId, channelId ?? null);
   }
 
-  watchedRepos(): { repo: string; lastEventId: string | null }[] {
-    return (this.db.prepare("SELECT repo, last_event_id FROM alert_watches ORDER BY repo").all() as { repo: string; last_event_id: string | null }[]).map(
-      (row) => ({ repo: row.repo, lastEventId: row.last_event_id }),
-    );
+  watchedRepos(): { repo: string; lastEventId: string | null; channelId: string | null }[] {
+    return (
+      this.db.prepare("SELECT repo, last_event_id, channel_id FROM alert_watches ORDER BY repo").all() as {
+        repo: string;
+        last_event_id: string | null;
+        channel_id: string | null;
+      }[]
+    ).map((row) => ({ repo: row.repo, lastEventId: row.last_event_id, channelId: row.channel_id }));
   }
 
   unwatchRepo(repo: string): boolean {
     return this.db.prepare("DELETE FROM alert_watches WHERE repo = ?").run(repo).changes > 0;
   }
 
-  alertRepos(): string[] {
-    return (this.db.prepare("SELECT repo FROM alert_hooks ORDER BY repo").all() as { repo: string }[]).map((row) => row.repo);
+  alertRepos(): { repo: string; channelId: string | null }[] {
+    return (this.db.prepare("SELECT repo, channel_id FROM alert_hooks ORDER BY repo").all() as { repo: string; channel_id: string | null }[]).map((row) => ({
+      repo: row.repo,
+      channelId: row.channel_id,
+    }));
   }
+
 }

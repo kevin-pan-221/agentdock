@@ -147,6 +147,8 @@ interface CodexQuestion {
 export class CodexRunner implements AgentRunner {
   /** Threads already open in the running Codex, by the generation that opened them. */
   private readonly open = new Map<string, number>();
+  /** The model each thread was opened with, for when a turn doesn't name one. */
+  private readonly threadModels = new Map<string, string>();
 
   constructor(
     private readonly server: CodexAppServer,
@@ -206,17 +208,21 @@ export class CodexRunner implements AgentRunner {
     // Re-opening a thread Codex already has open only costs time.
     if (threadId && this.open.get(threadId) !== this.server.generation) {
       try {
-        await this.server.request("thread/resume", { threadId, ...threadSettings });
+        const resumed = await this.server.request<{ model?: string }>("thread/resume", { threadId, ...threadSettings });
+        if (resumed.model) this.threadModels.set(threadId, resumed.model);
       } catch {
         // The saved thread is gone; carry on in a new one rather than failing the task.
         threadId = null;
       }
     }
     if (!threadId) {
-      const started = await this.server.request<{ thread: { id: string } }>("thread/start", threadSettings);
+      const started = await this.server.request<{ thread: { id: string }; model?: string }>("thread/start", threadSettings);
+      if (started.model) this.threadModels.set(started.thread.id, started.model);
       threadId = started.thread.id;
     }
     const thread = threadId;
+    const using = model ?? this.threadModels.get(thread);
+    if (using) handlers.onModel?.(using);
     this.open.set(thread, this.server.generation);
 
     return new Promise<TurnResult>((resolve) => {

@@ -5,7 +5,8 @@ import { antigravitySignedIn, AntigravityRunner, findAntigravity } from "./agent
 import { ClaudeRunner } from "./agents/claude.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
 import { clip, PROVIDER_NAMES, type AgentRunner, type Ceiling, type Provider } from "./agents/types.js";
-import { COMMANDS, handleCommand, type CommandContext } from "./discord/commands.js";
+import { Alerts, RepoWatcher } from "./alerts.js";
+import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
 import { Prompts } from "./discord/prompts.js";
@@ -69,7 +70,13 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const me = () => (client.user ? `<@${client.user.id}>` : "me");
   const prompts = new Prompts();
   const router = new Router(store, host, prompts, access, me);
-  const context: CommandContext = { store, router, access, ownerId: () => ownerId, me };
+  const alerts = new Alerts(store);
+  // Watched repos post as this bot, in the channel each was connected in.
+  const watcher = new RepoWatcher(store, async (channelId, embeds) => {
+    const channel = await client.channels.fetch(channelId).catch(() => null);
+    if (channel && "send" in channel && typeof channel.send === "function") await channel.send({ embeds, allowedMentions: { parse: [] } });
+  });
+  const context: CommandContext = { store, router, access, alerts, ownerId: () => ownerId, me };
   const panel = new AgentsPanel(context);
   const handoffs = new Map<string, number>();
 
@@ -96,6 +103,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       const thread = await client.channels.fetch(session.threadId).catch(() => null);
       if (thread?.isThread()) await thread.send("-# I restarted while working here. Mention me to continue.").catch(() => {});
     }
+    watcher.start();
     // Listing models can mean starting an agent's CLI, so have them ready for /agents.
     for (const agent of store.agents()) void router.models(agent).catch(() => {});
     const guilds = [...ready.guilds.cache.values()].map((guild) => guild.name);
@@ -113,7 +121,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   client.on(Events.InteractionCreate, async (interaction) => {
     try {
       if ((await prompts.handle(interaction)) || (await panel.handle(interaction)) || (await router.handlePicker(interaction))) return;
-      if (interaction.isChatInputCommand()) await handleCommand(interaction, context, panel);
+      if (interaction.isAutocomplete()) await handleAutocomplete(interaction, context);
+      else if (interaction.isChatInputCommand()) await handleCommand(interaction, context, panel);
     } catch (error) {
       console.error("Interaction failed", error);
     }
@@ -231,6 +240,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     if (stopping) return;
     stopping = true;
     router.shutdown();
+    watcher.stop();
     await host.close().catch(() => {});
     await client.destroy();
     store.close();
