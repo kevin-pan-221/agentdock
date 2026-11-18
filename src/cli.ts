@@ -200,6 +200,7 @@ async function setup(values: {
       "",
       `Then run it:  ${agentdock("start")}`,
       "Only you can use it at first. In Discord, /agents lets you pick the roles and people who can.",
+      "For instant GitHub alerts (/alerts), also give your bot Discord's Manage Webhooks permission in the channels you'll connect repos from; without it, alerts are checked every ~2 minutes instead.",
     ].join("\n"),
   );
 }

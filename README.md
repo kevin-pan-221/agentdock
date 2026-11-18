@@ -85,10 +85,14 @@ While an agent works, the bot shows a small card: the agent, its model, the dire
 
 ## GitHub alerts
 
-`/alerts connect repo:<GitHub link>` posts a repository's pull request activity (opened, merged, closed, reviews, review comments) in the channel where you run it. It uses your `gh` login on your machine, so only you, the bot's owner, can set it up.
+`/alerts connect repo:<GitHub link>` posts a repository's pull request activity (opened, merged, closed, reviews, review comments) in the channel or thread where you run it. It uses your `gh` login on your machine, so only you, the bot's owner, can set it up.
 
-- If your bot may manage webhooks in that channel and your login is an admin of the repo, AgentDock adds a webhook: alerts arrive instantly, even while your bot is offline. GitHub may first need `gh auth refresh -s admin:repo_hook`.
-- Otherwise, including other people's public repos, your bot checks the repo every couple of minutes while it runs and catches up on what it missed after a restart.
+Instant alerts need two separate things, one on each side:
+
+- **Discord:** your bot needs the **Manage Webhooks** permission in that channel (for a thread, in the channel it's in). The invite doesn't ask for it, since it lets a bot post under any name; a server admin can grant it to your bot's role in Server Settings → Roles, or for one channel in its Edit Channel → Permissions. Being an admin of the repo on GitHub doesn't grant it.
+- **GitHub:** your `gh` login must be an admin of the repo, with the webhook scope (`gh auth refresh -s admin:repo_hook`).
+
+With both, GitHub posts straight to Discord: alerts arrive instantly, even while your bot is offline. Otherwise, including other people's public repos, your bot checks the repo every couple of minutes while it runs and catches up on what it missed after a restart, and `/alerts connect` says which side is missing what. Run it again once that's fixed to switch to instant alerts; nothing is posted twice.
 
 `/alerts list` shows which is which; `/alerts disconnect` stops either.
 

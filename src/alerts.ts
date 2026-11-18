@@ -57,20 +57,36 @@ export const gh: GhRunner = async (args) => {
   }
 };
 
+/** What keeps alerts from being instant: Discord (where they'd be posted) or GitHub (the repo). */
+export type Blocker = { side: "discord" | "github"; reason: string };
+
 export type ConnectResult =
-  | { outcome: "connected"; repo: string }
-  | { outcome: "already"; repo: string; how: "webhook" | "watching" }
+  | { outcome: "connected"; repo: string; inThread: boolean }
+  /** `blocker` is why a watched repo still isn't instant, when connecting again didn't change that. */
+  | { outcome: "already"; repo: string; how: "webhook" | "watching"; blocker?: Blocker }
   /**
    * No webhook possible, so the bot polls the repo instead. `manual` is there when this channel
    * could take a webhook an admin of the repo adds by hand, for instant alerts.
    */
-  | { outcome: "watching"; repo: string; reason: string; manual?: { payloadUrl: string; settingsUrl: string } };
+  | { outcome: "watching"; repo: string; blocker: Blocker; manual?: { payloadUrl: string; settingsUrl: string } };
 
 /** A channel alerts can go to: any text channel or thread the bot can post in. */
 export interface AlertChannel {
   id: string;
-  /** Set when the bot may create webhooks here, for instant alerts that need no running bot. */
-  webhooks?: { fetch(): Promise<Map<string, Webhook>>; create(): Promise<Webhook> };
+  /**
+   * Set when alerts go to a thread. Webhooks belong to channels, so GitHub posts through the
+   * parent channel's webhook with Discord's `thread_id`, which delivers into the thread.
+   */
+  threadId?: string;
+  /** Set when the bot may create webhooks for this destination, for instant alerts that need no running bot. */
+  webhooks?: { channelId: string; fetch(): Promise<Map<string, Webhook>>; create(): Promise<Webhook> };
+  /** Why there are no webhooks for it, when there aren't: a Discord permission, or a kind of channel without them. */
+  noWebhooks?: string;
+}
+
+/** The URL GitHub posts to: Discord's GitHub-compatible endpoint, into the thread when there is one. */
+export function githubHookUrl(webhookUrl: string, threadId?: string): string {
+  return `${webhookUrl}/github${threadId ? `?thread_id=${threadId}` : ""}`;
 }
 
 /**
@@ -91,24 +107,27 @@ export class Alerts {
     if (this.store.alertHook(repo) !== undefined) return { outcome: "already", repo, how: "webhook" };
     const watching = this.store.watchedRepos().some((watched) => watched.repo === repo);
     if (channel.webhooks) {
-      const url = (await this.webhook(channel.id, channel.webhooks)).url;
-      const manual = { payloadUrl: `${url}/github`, settingsUrl: `https://github.com/${repo}/settings/hooks/new` };
+      const url = githubHookUrl((await this.webhook(channel.webhooks)).url, channel.threadId);
+      const manual = { payloadUrl: url, settingsUrl: `https://github.com/${repo}/settings/hooks/new` };
       try {
         await this.addHook(repo, url, channel.id);
-        // Connecting again once you're an admin upgrades a watched repo to an instant one.
+        // Connecting again once that's possible upgrades a watched repo; the watcher stops, so
+        // nothing is posted twice.
         this.store.unwatchRepo(repo);
-        return { outcome: "connected", repo };
+        return { outcome: "connected", repo, inThread: Boolean(channel.threadId) };
       } catch (error) {
         if (!(error instanceof AlertError)) throw error;
         if (error.kind === "no-gh") throw new AlertError("Alerts need the GitHub CLI on my owner's machine: install `gh` there and run `gh auth login`.");
-        if (watching) return { outcome: "already", repo, how: "watching" };
+        const blocker: Blocker = { side: "github", reason: error.message };
+        if (watching) return { outcome: "already", repo, how: "watching", blocker };
         await this.startWatching(repo, channel.id);
-        return { outcome: "watching", repo, reason: error.message, manual };
+        return { outcome: "watching", repo, blocker, manual };
       }
     }
-    if (watching) return { outcome: "already", repo, how: "watching" };
+    const blocker: Blocker = { side: "discord", reason: channel.noWebhooks ?? "I can't create webhooks here." };
+    if (watching) return { outcome: "already", repo, how: "watching", blocker };
     await this.startWatching(repo, channel.id);
-    return { outcome: "watching", repo, reason: "I can't create webhooks in this channel (that needs the Manage Webhooks permission here)." };
+    return { outcome: "watching", repo, blocker };
   }
 
   async disconnect(input: string): Promise<boolean> {
@@ -134,9 +153,9 @@ export class Alerts {
     ].sort((a, b) => a.repo.localeCompare(b.repo));
   }
 
-  /** The bot's webhook in a channel, made the first time. */
-  private async webhook(channelId: string, webhooks: NonNullable<AlertChannel["webhooks"]>): Promise<Webhook> {
-    const key = `alertsWebhook:${channelId}`;
+  /** The bot's webhook in a channel (a thread's parent, for a thread), made the first time. */
+  private async webhook(webhooks: NonNullable<AlertChannel["webhooks"]>): Promise<Webhook> {
+    const key = `alertsWebhook:${webhooks.channelId}`;
     const savedId = this.store.setting(key);
     const existing = savedId ? (await webhooks.fetch()).get(savedId) : undefined;
     if (existing?.token) return existing;
@@ -156,7 +175,7 @@ export class Alerts {
       "-F",
       "active=true",
       "-f",
-      `config[url]=${url}/github`,
+      `config[url]=${url}`,
       "-f",
       "config[content_type]=json",
       ...ALERT_EVENTS.flatMap((event) => ["-f", `events[]=${event}`]),
