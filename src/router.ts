@@ -56,7 +56,7 @@ interface ActiveTurn {
   abort: AbortController;
   /** Who pinged the agent this turn; they may stop it and answer its questions. */
   userId: string;
-  queue: { text: string; userId: string; messageId: string }[];
+  queue: WaitingForProject[];
   /** For "@agent status" while it works. */
   started: number;
   steps: number;
@@ -68,6 +68,8 @@ interface WaitingForProject {
   text: string;
   userId: string;
   messageId: string;
+  /** The messages this turn answers, which get a ✅ when it starts (a merged queue has several). */
+  messages?: Message[];
   /** Set when the directory was carried over from the agent's last thread rather than picked. */
   carriedOver?: boolean;
 }
@@ -167,6 +169,10 @@ export class Router {
   private async control(message: Message, agent: Agent, intent: Intent, thread: AnyThreadChannel | undefined, requester: Requester): Promise<boolean> {
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
     const userId = requester.id;
+    if (intent.kind === "thanks") {
+      await message.react("❤️").catch(() => {});
+      return true;
+    }
     if (intent.kind === "stop") {
       const stopped = this.stopAgent(agent, userId, thread?.id);
       await reply(stopped ? `Stopping **${agent.name}**.` : `**${agent.name}** isn't working on anything you can stop${thread ? " here" : ""}.`);
@@ -350,7 +356,7 @@ export class Router {
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
     const refusal = this.refusal(agent, requester);
     if (refusal) return reply(refusal);
-    const ping = { text, userId: requester.id, messageId: message.id };
+    const ping = { text, userId: requester.id, messageId: message.id, messages: [message] };
     await this.begin(thread, agent, ping, reply, () => message.react("⏳").catch(() => {}));
   }
 
@@ -444,6 +450,7 @@ export class Router {
     const session = this.session(thread.id, agent);
     if (!host || !session.project) return;
     const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], started: Date.now(), steps: 0 };
+    void acknowledge(ping.messages);
     this.active.set(key, turn);
     // What the agent has seen of the thread: the request at first, then its own reply too, so the
     // next turn's context is only what others said since.
@@ -560,7 +567,12 @@ export class Router {
     save(status, result.sessionId ?? session.sessionId);
     // Pings that came in while the agent worked go to it together, in order.
     const last = turn.queue.at(-1);
-    if (last) void this.run(thread, agent, { ...last, text: turn.queue.map((queued) => queued.text).join("\n\n") });
+    if (last)
+      void this.run(thread, agent, {
+        ...last,
+        text: turn.queue.map((queued) => queued.text).join("\n\n"),
+        messages: turn.queue.flatMap((queued) => queued.messages ?? []),
+      });
   }
 
   /**
@@ -611,6 +623,16 @@ export class Router {
         wanted = latest === wanted ? undefined : latest;
       }
     })();
+  }
+}
+
+/** ✅ on each message a turn is answering, replacing the ⏳ it got while it waited in the queue. */
+async function acknowledge(messages: Message[] | undefined) {
+  for (const message of messages ?? []) {
+    const waiting = message.reactions?.cache.get("⏳");
+    const me = message.client?.user?.id;
+    if (waiting?.me && me) await waiting.users.remove(me).catch(() => {});
+    await message.react("✅").catch(() => {});
   }
 }
 

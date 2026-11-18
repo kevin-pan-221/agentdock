@@ -55,6 +55,7 @@ export function help(me: string): string {
     "",
     "**Things you can say** (after mentioning me)",
     "- `stop`: stop what I'm doing",
+    "- `thanks`: I'll react ❤️ (I react ✅ when I start on a request, ⏳ when it's queued behind another)",
     "- `status` or `what are you doing?`: progress, while I'm working",
     "- `use codex`, or `codex: fix the test`: pick which agent answers in this thread (Claude Code, Codex or Antigravity)",
     "- `work in shieldy`, `new directory my-app`, `switch directory`: choose where I work in this thread",

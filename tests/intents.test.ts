@@ -34,3 +34,8 @@ test("an agent can be picked for a thread, alone or with the request", async () 
   assert.deepEqual(parseAgentChoice("Codex, fix the test\nit fails on CI"), { provider: "codex", rest: "fix the test\nit fails on CI" });
   for (const text of ["use codex style naming in this file", "claude code is failing to start", "fix the codex config"]) assert.equal(parseAgentChoice(text), undefined, text);
 });
+
+test("appreciation is recognized; requests that mention it aren't", () => {
+  for (const text of ["thanks", "Thank you!", "ty", "nice work", "great job!!", "lgtm", "looks good to me", "👍", "❤️"]) assert.deepEqual(parseIntent(text), { kind: "thanks" }, text);
+  for (const text of ["thanks, now add tests", "nice, can you also fix the CI", "looks good but rename the file"]) assert.equal(parseIntent(text), undefined, text);
+});
