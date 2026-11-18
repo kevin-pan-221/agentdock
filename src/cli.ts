@@ -7,8 +7,10 @@ import { parseArgs } from "node:util";
 import { PermissionFlagsBits, REST, Routes } from "discord.js";
 import { antigravitySignedIn, findAntigravity, signInToAntigravity } from "./agents/antigravity.js";
 import { installAntigravity } from "./agents/antigravity-install.js";
+import { ClaudeRunner } from "./agents/claude.js";
 import { CEILING_NAMES, CEILINGS, PROVIDER_NAMES, PROVIDERS, type Ceiling, type Provider } from "./agents/types.js";
 import { runBot, type BotSettings } from "./bot.js";
+import { Projects } from "./projects.js";
 
 const USAGE = `AgentDock: your own Discord bot for the Claude Code, Codex and Antigravity on this machine.
 
@@ -22,6 +24,7 @@ Options for setup:
   --projects <dir>          Folder holding your repos; each folder in it is a directory agents can work in (default: here)
   --agents <list>           Any of claude, codex, antigravity, comma-separated (default: ask)
   --allow <level>           The most agents may do on this machine: read, edits, or full (default: ask)
+                            (start also takes --projects and --allow, to change them)
   --codex-path <path>       The Codex CLI, if it isn't on your PATH
   --antigravity-path <dir>  Antigravity's runtime folder, if it isn't found on its own`;
 
@@ -90,9 +93,11 @@ async function main() {
     const saved = load();
     if (!saved) return fail("Set up your bot first: agentdock setup");
     const allows = values.allow ? parseCeiling(values.allow) : (saved.allows ?? "full");
-    if (allows !== (saved.allows ?? "full")) save({ ...saved, allows });
+    const projectsDir = values.projects ? resolve(values.projects) : saved.projectsDir;
+    if (allows !== (saved.allows ?? "full") || projectsDir !== saved.projectsDir) save({ ...saved, allows, projectsDir });
+    console.log(`Agents work in the folders inside ${projectsDir}.`);
     console.log(`Agents on this machine are allowed: ${CEILING_NAMES[allows]}.`);
-    return runBot({ ...saved, allows }, HOME);
+    return runBot({ ...saved, allows, projectsDir }, HOME);
   }
 
   if (command === "setup") return setup(values);
@@ -137,8 +142,10 @@ async function setup(values: { projects?: string; agents?: string; allow?: strin
   const antigravityPath = values["antigravity-path"] ?? previous?.antigravityPath;
   const agents = await chooseAgents(values.agents, codexPath, antigravityPath);
   if (!agents.length) return fail("No agents found. Install and sign in to Claude Code (`claude`), Codex (`codex`) or Antigravity (`agentdock install antigravity`) first.");
+  if (agents.includes("claude") && !(await new ClaudeRunner(undefined).signedIn().catch(() => true)))
+    console.log("\nClaude Code isn't signed in on this machine yet. Run `claude` in a terminal and type /login; your bot can use it right after.");
   if (agents.includes("antigravity") && !antigravitySignedIn()) await login(antigravityPath);
-  const projectsDir = resolve(values.projects ?? previous?.projectsDir ?? process.cwd());
+  const projectsDir = await chooseProjects(values.projects, previous?.projectsDir);
   const allows = await chooseCeiling(values.allow);
   save({ token, projectsDir, agents, codexPath, allows, ...(antigravityPath ? { antigravityPath } : {}) });
 
@@ -176,6 +183,30 @@ async function chooseAgents(flag: string | undefined, codexPath: string, antigra
   }
   prompt.close();
   return chosen;
+}
+
+/**
+ * The folder whose subfolders agents may work in. Asked rather than assumed, since it's the
+ * boundary of what people in Discord can point the agents at.
+ */
+async function chooseProjects(flag: string | undefined, previous: string | undefined): Promise<string> {
+  const suggested = resolve(flag ?? previous ?? process.cwd());
+  let folder = suggested;
+  if (!flag && process.stdin.isTTY) {
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    console.log("\nWhich folder holds your repos? Agents can work in the folders inside it, and nowhere else.");
+    const answer = (await prompt.question(`Folder [${suggested}]: `)).trim();
+    prompt.close();
+    if (answer) folder = resolve(answer.replace(/^~(?=$|\/)/, homedir()));
+  }
+  const found = existsSync(folder) ? new Projects(folder).list().map((project) => project.name) : undefined;
+  if (!found) return fail(`There's no folder at ${folder}.`);
+  console.log(
+    found.length
+      ? `Agents can work in ${found.length} folder${found.length === 1 ? "" : "s"}: ${found.slice(0, 8).join(", ")}${found.length > 8 ? ", …" : ""}`
+      : `${folder} has no folders inside yet; agents can create one when asked ("new directory my-app").`,
+  );
+  return folder;
 }
 
 function parseCeiling(value: string): Ceiling {

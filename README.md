@@ -20,7 +20,7 @@ The first run downloads about 300 MB (most of it is Claude Code, which Anthropic
 
 1. Open <https://discord.com/developers/applications> and click **New Application**. Its name is what people will @mention.
 2. Go to **Bot**, click **Reset Token**, and copy the token.
-3. In the folder that holds your repos, run `agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents, and prints an invite link.
+3. Run `agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents (and tells you if Claude Code still needs `/login`), asks which folder holds your repos (agents work only in the folders inside it), and prints an invite link.
 4. Open the invite link to add your bot to a server. That needs the Manage Server permission there; otherwise send the link to someone who has it. The bot asks only to read and send messages and to create threads.
 5. Run `agentdock start`. Your bot is online while that's running.
 
@@ -30,7 +30,7 @@ Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; e
 
 ## Talking to it
 
-Mention your bot anywhere with what you want, e.g. `@amy-agents fix the flaky login test`. It answers in a thread: a post in the server's `#tasks` channel if there is one, otherwise a thread on your message. Mention it again there to follow up.
+Mention your bot anywhere with what you want, e.g. `@amy-agents fix the flaky login test`. It answers in a thread on your message; mention it again there to follow up. Mention two bots in one message and both work in that same thread. Picking the bot's role from autocomplete (it has the same name) works too.
 
 A few short phrases are handled by the bot itself rather than passed to the agent:
 
@@ -39,17 +39,18 @@ A few short phrases are handled by the bot itself rather than passed to the agen
 - `use codex`, or `codex: fix the test`: which agent answers in this thread (Claude Code, Codex or Antigravity).
 - `work in shieldy`, `new directory my-app`, `switch directory`: where it works in this thread. Each folder inside your projects folder is a directory; agents can't work outside it.
 
-When an agent wants to run a command or change files, **you**, the bot's owner, get an "Approval needed" card and answer in the thread: **yes**, **no**, or **always**. Questions from the agent go to you and whoever asked: reply with an option's number or your own words.
+When an agent wants to run a command or change files, you and whoever asked get an "Approval needed" card and answer in the thread: **yes**, **no**, or **always**. Questions from the agent work the same way: reply with an option's number or your own words.
 
-Several people's bots can work in one thread: mention each, or let one agent mention another's bot to hand it something.
+Several people's bots can work in one thread: mention each, or have one agent mention another's bot to hand it something. A bot brought in by another bot works for the person driving that thread, so it answers only if that person is on its owner's list; bots hand off at most three times in a row before a person has to step in.
+
+Anything that looks like a token, key or password is masked before the bot posts it, and the bot's own token always is. That catches the common shapes, not every secret.
 
 ## Who can use your bot
 
 Only you, at first. `/agents` on your bot opens a private panel where you pick:
 
-- **Roles and people** who may use your agents. Their requests run on your machine, and approvals for them still come to you.
-- **Other people's agent bots** that may hand your agents work. Those requests always ask you before running anything, and stop after three hand-offs in a row until a person steps in.
-- For each agent: its **model**, and what it may do without asking when *you* ask it (**Ask me first**, **Edits are fine**, **Full access**), plus plan usage.
+- **Roles and people** who may use your agents. Their requests run on your machine with the same permission level you set, and they can answer approvals for their own requests.
+- For each agent: its **model**, and what it may do without asking (**Ask me first**, **Edits are fine**, **Full access**), plus plan usage.
 
 `agentdock setup` also asks for a ceiling that Discord can't raise: `--allow read` (look and answer), `edits` (also change files), or `full` (also run commands, each approved in Discord).
 

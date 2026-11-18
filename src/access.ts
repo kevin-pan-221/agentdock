@@ -5,8 +5,8 @@ export type Member = GuildMember | APIInteractionGuildMember | null | undefined;
 
 /**
  * Who may use this bot's agents. They run on the owner's machine, so the owner decides: the
- * roles and people picked in /agents, and the other bots allowed to hand work over. Nobody
- * else gets an answer.
+ * roles and people picked in /agents. Another agent's bot that brings this one in acts for the
+ * person driving that thread, so the same list applies. Nobody else gets an answer.
  */
 export class Access {
   constructor(
@@ -27,17 +27,12 @@ export class Access {
     return this.list("allowedUsers");
   }
 
-  /** Other agents' bots that may mention this one to hand it work. */
-  get bots(): string[] {
-    return this.list("allowedBots");
-  }
-
-  set(kind: "allowedRoles" | "allowedUsers" | "allowedBots", ids: string[]) {
+  set(kind: "allowedRoles" | "allowedUsers", ids: string[]) {
     this.store.setSetting(kind, JSON.stringify([...new Set(ids)]));
   }
 
   canUse(userId: string, member: Member): boolean {
-    if (this.isOwner(userId) || this.users.includes(userId) || this.bots.includes(userId)) return true;
+    if (this.isOwner(userId) || this.users.includes(userId)) return true;
     if (!member) return false;
     const allowed = this.roles;
     // Interactions can carry raw member data, where roles are a plain ID list.

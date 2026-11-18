@@ -39,6 +39,14 @@ export class ClaudeRunner implements AgentRunner {
     private readonly query: QueryFn = sdkQuery,
   ) {}
 
+  /** Whether Claude Code on this machine has a login to work with. */
+  async signedIn(): Promise<boolean> {
+    const account = await withIdleClaude((query) => query.accountInfo());
+    // Other providers (Bedrock, Vertex, gateways) authenticate outside Claude Code.
+    if (account.apiProvider && account.apiProvider !== "firstParty") return true;
+    return Boolean(account.email || account.apiKeySource || account.tokenSource || account.subscriptionType);
+  }
+
   async models(): Promise<ModelOption[]> {
     const models = await withIdleClaude((query) => query.supportedModels());
     return models.map((model) => ({ value: model.value, label: model.displayName, isDefault: model.value === "default" }));
@@ -115,7 +123,7 @@ export class ClaudeRunner implements AgentRunner {
           if (signal.aborted) return { status: "interrupted", sessionId: session };
           if (message.subtype === "success" && !message.is_error) return { status: "completed", sessionId: session };
           const error = message.subtype === "success" ? message.result : message.errors.join("\n");
-          return { status: "failed", sessionId: session, error: error || message.subtype };
+          return { status: "failed", sessionId: session, error: explainError(error || message.subtype) };
         }
       }
       return signal.aborted
@@ -202,4 +210,11 @@ function activity(tool: string, input: Record<string, unknown>): string {
   if (typeof input.file_path === "string") return `${tool} \`${clip(input.file_path, 80)}\``;
   if (typeof input.pattern === "string") return `${tool} \`${clip(input.pattern, 60)}\``;
   return tool;
+}
+
+/** Claude Code's own wording for a missing or expired login means nothing in Discord. */
+export function explainError(error: string): string {
+  if (/not logged in|please run \/login|invalid api key|oauth token (has )?expired|authentication_failed|credit balance is too low/i.test(error))
+    return "Claude Code isn't signed in on this machine. Its owner needs to run `claude` in a terminal there, type /login, and then mention me again.";
+  return error;
 }

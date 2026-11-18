@@ -24,7 +24,7 @@ const NONE = { parse: [] } as { parse: [] };
 const LEVELS: Record<PermissionLevel, { label: string; description: string }> = {
   ask: { label: "Ask me first", description: "Approve every command and file change" },
   edits: { label: "Edits are fine", description: "File changes go ahead; commands ask" },
-  full: { label: "Full access", description: "Never asks (only for your own requests)" },
+  full: { label: "Full access", description: "Never asks, for anyone you let use it" },
 };
 
 export function formatUsage(name: string, usage: Usage | undefined): string {
@@ -66,8 +66,6 @@ export class AgentsPanel {
     else if (action === "people" && interaction.isUserSelectMenu())
       // Bots are picked in their own menu, where it's clear what allowing one means.
       access.set("allowedUsers", interaction.values.filter((id) => !interaction.users.get(id)?.bot));
-    else if (action === "bots" && interaction.isUserSelectMenu())
-      access.set("allowedBots", interaction.values.filter((id) => interaction.users.get(id)?.bot && id !== interaction.client.user.id));
     else if (action === "home" && interaction.isButton()) {
       // Falls through to redraw the first view.
     } else if (action === "usage" && interaction.isButton()) {
@@ -142,8 +140,7 @@ export class AgentsPanel {
       "**Who can use them** (besides you)",
       `Roles: ${list(access.roles, (id) => `<@&${id}>`, "none")}`,
       `People: ${list(access.users, (id) => `<@${id}>`, "none")}`,
-      `Bots that can hand them work: ${list(access.bots, (id) => `<@${id}>`, "none")}`,
-      "-# Anyone you add can have your agents work on this machine. Approvals for their requests still come to you.",
+      "-# Anyone you add gets the same permission level you set for each agent, and can approve its requests. Other people's agent bots can bring yours in for anyone on this list.",
     ].join("\n");
     const rows: Row[] = [];
     if (agents.length)
@@ -158,7 +155,6 @@ export class AgentsPanel {
     rows.push(
       row(new RoleSelectMenuBuilder().setCustomId("panel:roles").setPlaceholder("Roles that can use your agents").setMinValues(0).setMaxValues(25).setDefaultRoles(access.roles.slice(0, 25))),
       row(new UserSelectMenuBuilder().setCustomId("panel:people").setPlaceholder("People who can use your agents").setMinValues(0).setMaxValues(25).setDefaultUsers(access.users.slice(0, 25))),
-      row(new UserSelectMenuBuilder().setCustomId("panel:bots").setPlaceholder("Other people's agent bots that can hand yours work").setMinValues(0).setMaxValues(25).setDefaultUsers(access.bots.slice(0, 25))),
     );
     if (agents.length) rows.push(row(new ButtonBuilder().setCustomId("panel:usage").setLabel("Usage").setStyle(ButtonStyle.Secondary)));
     return { content: content.slice(0, 1900), components: rows };

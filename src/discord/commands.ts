@@ -30,7 +30,7 @@ export function help(me: string): string {
     "- `use codex`, or `codex: fix the test`: pick which agent answers in this thread (Claude Code, Codex or Antigravity)",
     "- `work in shieldy`, `new directory my-app`, `switch directory`: choose where I work in this thread",
     "- Answer my questions and approvals by replying in the thread: `yes`, `no`, `always`, an option's number, or your own words",
-    "- Mention another person's agent bot in the same thread to bring it in; I can mention one too, to hand it something",
+    "- Mention several bots in one message and we all work in the same thread; I can mention another bot too, to hand it something",
     "",
     "**Commands**: `/agents` (settings and who can use me), `/status`, `/stop`",
   ]

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Interaction, Message, TextChannel } from "discord.js";
+import type { Interaction, Message } from "discord.js";
 import { Access } from "../src/access.js";
 import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
@@ -77,20 +77,8 @@ function harness(projects: string[], options: { online?: boolean; allows?: "read
     sendTyping: async () => {},
     members: { add: async () => {} },
   };
-  const opened: string[] = [];
-  const tasks = {
-    id: "tasks",
-    threads: {
-      create: async ({ name }: { name: string }) => {
-        opened.push(name);
-        thread.name = name;
-        return thread;
-      },
-    },
-  } as unknown as TextChannel;
   const general = { id: "general", isThread: () => false };
   let nextId = 200;
-  let noTasks = false;
   const started: string[] = [];
   const ping = async (userId: string, text: string, roles = ["role"], channel: unknown = thread) => {
     const message = {
@@ -103,10 +91,13 @@ function harness(projects: string[], options: { online?: boolean; allows?: "read
       react: async () => {},
       startThread: async ({ name }: { name: string }) => (started.push(name), thread),
     } as unknown as Message;
-    await router.handle(message, store.agent(amysCodex.id)!, text, noTasks ? undefined : tasks);
+    await router.handle(message, store.agent(amysCodex.id)!, text, { id: userId, member: { roles } as never }, async () => {
+      started.push(text.split("\n")[0]!);
+      return thread as never;
+    });
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, opened, general, says, pinged, access, started, withoutTasks: () => void (noTasks = true) };
+  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -186,31 +177,20 @@ test("with several projects, the agent asks which one and starts once it's picke
   assert.equal(h.store.session("thread1", amysCodex.id)?.project, "web");
 });
 
-test("a ping outside #tasks opens a #tasks post for it and links there", async () => {
+test("a request outside a thread runs in the one thread opened for it", async () => {
   const h = harness(["api"]);
   await h.ping("amy", "Fix the flaky login test\nit fails on CI", ["role"], h.general);
   await h.settle();
-  assert.deepEqual(h.opened, ["Fix the flaky login test"]);
-  assert.match(h.sent[0]?.content ?? "", /<@amy> asked in .*:\nFix the flaky login test/);
-  assert.match(h.replies[0] ?? "", /^Started in /);
+  assert.deepEqual(h.started, ["Fix the flaky login test"]);
   assert.equal(h.turns[0]?.project, "api");
+  assert.equal(h.store.thread("thread1")?.ownerId, "amy");
 });
 
-test("a ping outside #tasks that can't run doesn't open a post", async () => {
+test("a request that can't run doesn't open a thread", async () => {
   const h = harness(["api"]);
   await h.ping("bob", "run the migrations", [], h.general);
-  assert.deepEqual(h.opened, []);
+  assert.deepEqual(h.started, []);
   assert.match(h.replies[0] ?? "", /not on their list/);
-});
-
-test("without a #tasks channel, the request gets a thread on the message", async () => {
-  const h = harness(["api"]);
-  h.withoutTasks();
-  await h.ping("amy", "Fix the flaky login test", ["role"], h.general);
-  await h.settle();
-  assert.deepEqual(h.started, ["Fix the flaky login test"]);
-  assert.deepEqual(h.opened, []);
-  assert.equal(h.turns[0]?.project, "api");
 });
 
 test("a project picked after a restart is saved, and the agent asks to be pinged again", async () => {
@@ -281,25 +261,23 @@ test("permission levels: full lets everything through, edits only file changes",
   assert.equal(autoApproves("full", { kind: "command" }), true);
 });
 
-test("full access skips approvals for the owner's pings but not for people it's shared with", async () => {
+test("everyone the owner allows gets the owner's permission level, and can answer approvals", async () => {
   const h = harness(["api"]);
+  h.access.set("allowedUsers", ["bob"]);
   h.store.saveAgent({ ...amysCodex, permission: "full" });
-  await h.ping("amy", "run the tests");
+  await h.ping("bob", "run the tests", []);
   await h.settle();
   const signal = new AbortController().signal;
-  assert.equal(await h.turns[0]!.handlers.approve({ title: "Run a command", kind: "command", detail: "npm test" }, signal), "allow");
-  assert.equal(h.sent.length, 0, "no approval prompt for the owner");
+  const command = { title: "Run a command", kind: "command" as const, detail: "npm test" };
+  assert.equal(await h.turns[0]!.handlers.approve(command, signal), "allow", "Full applies to Bob too");
+  assert.equal(h.sent.length, 0);
 
-  await h.ping("bob", "and deploy", ["role"]);
-  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  h.store.saveAgent({ ...amysCodex, permission: "ask" });
+  void h.turns[0]!.handlers.approve(command, signal);
   await h.settle();
-  await h.settle();
-  void h.turns.at(-1)!.handlers.approve({ title: "Run a command", kind: "command", detail: "./deploy.sh" }, signal);
-  await h.settle();
-  const card = h.sent.at(-1) as unknown as { content: string; embeds: { data: { title?: string; description?: string } }[] };
-  assert.equal(card.content, "<@amy>", "Bob's request still asks Amy");
+  const card = h.sent.at(-1) as unknown as { content: string; embeds: { data: { title?: string } }[] };
   assert.equal(card.embeds[0]?.data.title, "Approval needed");
-  assert.match(card.embeds[0]?.data.description ?? "", /amy's Codex\*\* wants to: \*\*Run a command/);
+  assert.equal(card.content, "<@amy> <@bob>", "the owner or Bob can answer");
 });
 
 test("an agent's model goes with each turn and shows in the footer", async () => {
