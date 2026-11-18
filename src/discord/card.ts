@@ -1,4 +1,5 @@
 import { EmbedBuilder, type Message } from "discord.js";
+import { NO_DIRECTORY } from "../directories.js";
 
 export interface CardChannel {
   send(options: { embeds: EmbedBuilder[]; allowedMentions: { parse: [] } }): Promise<Message>;
@@ -39,7 +40,7 @@ export class WorkingCard {
 
   private describe() {
     const { agent, model, project, note } = this.details;
-    this.embed.setDescription([`**${agent}** · ${model}`, `in \`${project}\``, ...(note ? [`-# ${note}`] : [])].join("\n"));
+    this.embed.setDescription([`**${agent}** · ${model}`, project === NO_DIRECTORY ? "not in a directory" : `in \`${project}\``, ...(note ? [`-# ${note}`] : [])].join("\n"));
   }
 
   async start() {

@@ -26,7 +26,7 @@ import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
 import type { Agent, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
-import { directoryQuestion, namedDirectory, readDirectoryAnswer, recentDirectory } from "./directories.js";
+import { directoryLabel, directoryQuestion, meansNoDirectory, namedDirectory, NO_DIRECTORY, readDirectoryAnswer, recentDirectory } from "./directories.js";
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
@@ -179,7 +179,7 @@ export class Router {
     const made = "create" in answer ? "a new directory, " : "";
     // A waiting request starts now, and its card shows where; without one, say so.
     if (waiting.some(({ entry }) => entry.ping)) await message.react("✅").catch(() => {});
-    else await reply(`${names} will work in ${made}\`${project}\` here.`);
+    else await reply(`${names} will work in ${made}${directoryLabel(project)} here.`);
     for (const { agent, entry } of waiting) if (entry.ping) void this.run(thread, agent, entry.ping);
     return true;
   }
@@ -234,7 +234,7 @@ export class Router {
     if (intent.kind === "switch" && !intent.directory) {
       const current = this.store.session(thread.id, agent.id)?.project;
       this.asking.set(key, { userId, ping: this.asking.get(key)?.ping });
-      await reply(`${current ? `**${agent.name}** works in \`${current}\` here. ` : ""}${directoryQuestion(agent.name, await host.projects(), this.me())}`);
+      await reply(`${current ? `**${agent.name}** works in ${directoryLabel(current)} here. ` : ""}${directoryQuestion(agent.name, await host.projects(), this.me())}`);
       return true;
     }
     let directory: string;
@@ -248,7 +248,7 @@ export class Router {
     } else {
       const projects = await host.projects();
       const wanted = intent.directory!.toLowerCase();
-      const match = projects.find((project) => project.toLowerCase() === wanted);
+      const match = meansNoDirectory(wanted) ? NO_DIRECTORY : projects.find((project) => project.toLowerCase() === wanted);
       if (!match) {
         await reply(`There's no \`${intent.directory}\` on ${agent.name}'s machine. Say "${this.me()} new directory ${intent.directory}" to make one.`);
         return true;
@@ -256,7 +256,7 @@ export class Router {
       directory = match;
     }
     await this.setDirectory(thread.id, agent, directory, userId, thread);
-    await reply(`**${agent.name}** will work in ${intent.kind === "create" ? "a new directory, " : ""}\`${directory}\` here from now on.`);
+    await reply(`**${agent.name}** will work in ${intent.kind === "create" ? "a new directory, " : ""}${directoryLabel(directory)} here from now on.`);
     // A request that was waiting for this answer goes ahead.
     const waiting = this.asking.get(key)?.ping;
     this.asking.delete(key);
@@ -273,7 +273,7 @@ export class Router {
     this.store.saveSession({ ...session, project, ...(moved ? { sessionId: null, seenMessageId: null } : {}) });
     if (moved && thread)
       await thread
-        .send({ content: `-# **${agent.name}** moved from \`${session.project}\` to \`${project}\` (<@${byUserId}>).`, allowedMentions: NO_MENTIONS })
+        .send({ content: `-# **${agent.name}** moved from ${directoryLabel(session.project!)} to ${directoryLabel(project)} (<@${byUserId}>).`, allowedMentions: NO_MENTIONS })
         .catch(() => {});
   }
 
@@ -313,7 +313,7 @@ export class Router {
       const running = this.active.has(`${threadId}:${agent.id}`);
       const status = (session.status === "working" || session.status === "waiting") && !running ? "stopped" : session.status;
       const offline = this.host.online ? "" : " · its machine is offline";
-      return [`**${agent.name}**${session.project ? ` in \`${session.project}\`` : ""} · ${status}${offline}`];
+      return [`**${agent.name}**${session.project ? ` in ${directoryLabel(session.project)}` : ""} · ${status}${offline}`];
     });
   }
 
@@ -346,12 +346,12 @@ export class Router {
     const busy = sessions.filter((session) => this.active.has(`${session.threadId}:${agent.id}`));
     const now = busy.map((session) => {
       const state = session.status === "waiting" ? "needs you" : "working";
-      return `- <#${session.threadId}> · ${state}${session.project ? ` in \`${session.project}\`` : ""}`;
+      return `- <#${session.threadId}> · ${state}${session.project ? ` in ${directoryLabel(session.project)}` : ""}`;
     });
     const recent = sessions
       .filter((session) => !busy.includes(session))
       .slice(0, 5)
-      .map((session) => `- <#${session.threadId}>${session.project ? ` · \`${session.project}\`` : ""} · ${session.status === "working" || session.status === "waiting" ? "stopped" : session.status}`);
+      .map((session) => `- <#${session.threadId}>${session.project ? ` · ${directoryLabel(session.project)}` : ""} · ${session.status === "working" || session.status === "waiting" ? "stopped" : session.status}`);
     return [
       `**${agent.name}** · model: ${agent.model ? `\`${agent.model}\`` : "its default"} · ${LEVEL_NAMES[level].label.toLowerCase()}`,
       busy.length ? `**Working now**\n${now.join("\n")}` : "Not working on anything right now.",
@@ -407,7 +407,7 @@ export class Router {
 
     const session = this.session(thread.id, agent);
     const projects = await host.projects();
-    if (session.project && projects.includes(session.project)) return void this.run(thread, agent, ping);
+    if (session.project && (session.project === NO_DIRECTORY || projects.includes(session.project))) return void this.run(thread, agent, ping);
     if (session.project) await reply(`The directory \`${session.project}\` is gone from ${agent.name}'s machine.`);
     // Where to work: the directory the request names, the only one there is, or (in a new
     // thread) the one the agent's latest threads all used, which the card points out.
@@ -424,13 +424,21 @@ export class Router {
       this.store.saveSession({ ...session, project });
       return void this.run(thread, agent, project === named || project === only ? ping : { ...ping, carriedOver: true });
     }
-    // Otherwise ask, once per thread: one answer serves every agent waiting there.
+    // Otherwise ask, once per thread: one answer serves every agent waiting there. Anything said
+    // while it waits joins the request, and gets a reply saying what's still needed.
+    const waiting = this.asking.get(key);
     const askedAlready = [...this.asking.keys()].some((other) => other.startsWith(`${thread.id}:`));
-    this.asking.set(key, { userId: ping.userId, ping });
+    const still = "Reply with a directory's name, `none` if this doesn't need one, or `new my-app`.";
+    if (waiting?.ping) {
+      waiting.ping = { ...ping, text: `${waiting.ping.text}\n\n${ping.text}`, messages: [...(waiting.ping.messages ?? []), ...(ping.messages ?? [])] };
+      return void (await reply(`I'll start once I know where **${agent.name}** should work. ${still}`));
+    }
+    this.asking.set(key, { userId: waiting?.userId ?? ping.userId, ping });
     if (!askedAlready) await thread.send({ content: directoryQuestion(agent.name, projects, this.me()), allowedMentions: NO_MENTIONS });
+    else await reply(`**${agent.name}** will start too, once you say where. ${still}`);
   }
 
-  private briefing(agent: Agent, guildId: string): string {
+  private briefing(agent: Agent, guildId: string, project: string): string {
     const allows = this.host.allows;
     const handle = (other: Agent) => this.aliases?.role(guildId, other.id)?.name ?? other.name;
     const own = this.aliases?.role(guildId, agent.id);
@@ -438,6 +446,7 @@ export class Router {
       `[AgentDock: you are ${agent.name}${own ? ` (people mention you as @${own.name})` : ""}, working for people in a Discord thread, where your replies are posted.`,
       "Discord can't show Markdown tables or links to local files: use short lists, and paths relative to the repository.",
       "To notify someone in the server, write @ and their name in plain text, like @amy (not <@...>).",
+      ...(project === NO_DIRECTORY ? ["This thread isn't about any repository: you're in an empty scratch folder."] : []),
       ...(allows === "read" ? ["You can only read here: you can't run commands or change files, so say so rather than trying."] : []),
       ...(this.siblings(agent).length
         ? [`Other agents on this bot can work in this thread too: ${this.siblings(agent).map((other) => `@${handle(other)}`).join(", ")}. Mention one by that name to hand it something; it gets your whole reply.`]
@@ -542,12 +551,12 @@ export class Router {
     ]);
     people.list.push(...known);
     // A new session learns once where its replies go, so it writes for Discord from the start.
-    const prompt = session.sessionId ? asked : `${this.briefing(agent, thread.guildId)}\n\n${asked}`;
+    const prompt = session.sessionId ? asked : `${this.briefing(agent, thread.guildId, session.project)}\n\n${asked}`;
     const reply = new ChatReply(
       sink,
       1000,
       // With several of this bot's agents in the thread, each message says whose it is.
-      (text) => `${this.store.sessions(thread.id).length > 1 ? `-# ${agent.name}\n` : ""}${toDiscord(text, { project: session.project, mentions: people.list })}`,
+      (text) => `${this.store.sessions(thread.id).length > 1 ? `-# ${agent.name}\n` : ""}${toDiscord(text, { project: session.project === NO_DIRECTORY ? undefined : session.project, mentions: people.list })}`,
       async (text) => {
         people.scan(text);
         await people.settle();
@@ -609,7 +618,7 @@ export class Router {
           // Everyone the owner lets use the bot gets the level the owner set, Full included.
           if (autoApproves(level, request)) return Promise.resolve("allow");
           // The card must show what will run, but paths start at the directory, as in replies.
-          const shown = { ...request, detail: toDiscord(request.detail, { project: session.project }) };
+          const shown = { ...request, detail: toDiscord(request.detail, { project: session.project === NO_DIRECTORY ? undefined : session.project }) };
           return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId, ping.userId]), shown, signal));
         },
         ask: (questions, signal) =>
