@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { resolveCommand } from "./locate.js";
 
 /**
  * The Claude Agent SDK, installed on demand rather than with AgentDock. The SDK lists a full
@@ -22,20 +23,9 @@ function entry(home: string): string {
   return join(runtimeDir(home), "node_modules", ...PACKAGE.split("/"), "sdk.mjs");
 }
 
-/** The `claude` command: the path given, else the first on PATH. */
+/** The `claude` command: the path given, else wherever Claude Code is installed. */
 export function findClaude(override?: string): string | undefined {
-  const candidates = override
-    ? [override]
-    : (process.env.PATH ?? "").split(delimiter).flatMap((dir) => (process.platform === "win32" ? ["claude.exe", "claude.cmd"] : ["claude"]).map((name) => join(dir, name)));
-  for (const candidate of candidates) {
-    try {
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // Not here; keep looking.
-    }
-  }
-  return undefined;
+  return resolveCommand(override, "claude");
 }
 
 export function claudeSdkInstalled(home: string): boolean {

@@ -14,6 +14,7 @@ import { Access } from "./access.js";
 import { antigravitySignedIn, AntigravityRunner, findAntigravity } from "./agents/antigravity.js";
 import { ClaudeRunner } from "./agents/claude.js";
 import { findClaude, installClaudeSdk, loadClaudeSdk, type ClaudeSdk } from "./agents/claudeSdk.js";
+import { resolveCommand } from "./agents/locate.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
 import { clip, PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./agents/types.js";
 import { Alerts, RepoWatcher } from "./alerts.js";
@@ -82,7 +83,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       executable: executable ?? settings.claudePath ?? "claude",
     });
   }
-  if (settings.agents.includes("codex")) runners.codex = new CodexRunner(new CodexAppServer(settings.codexPath), undefined);
+  if (settings.agents.includes("codex"))
+    runners.codex = new CodexRunner(new CodexAppServer(resolveCommand(settings.codexPath, "codex") ?? settings.codexPath), undefined);
   if (settings.agents.includes("antigravity")) {
     const runtime = findAntigravity(settings.antigravityPath);
     if (!runtime) console.warn("Antigravity isn't installed here. Run `agentdock install antigravity`.");
