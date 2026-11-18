@@ -51,6 +51,27 @@ test("@names become mentions, longest name first, and code is left alone", () =>
   assert.equal(toDiscord("```\n| a | b |\n|---|---|\n@bub\n```", { mentions }), "```\n| a | b |\n|---|---|\n@bub\n```");
 });
 
+test("remote URLs survive project path shortening in plain text, Markdown and autolinks", () => {
+  for (const [project, url] of [
+    ["agentdock", "https://github.com/kevin-pan-221/agentdock/issues/4"],
+    ["shieldy", "https://github.com/OpiusCorp/shieldy/pull/4"],
+    ["agentdock", "http://example.com/owner/agentdock/issues/4?next=/owner/agentdock/file#L3"],
+    ["agentdock", "HTTPS://example.com/owner/agentdock/issues/4"],
+  ]) {
+    for (const link of [url!, `[issue](${url})`, `<${url}>`, `\`${url}\``]) {
+      assert.equal(toDiscord(`${link} and /home/amy/code/${project}/src/a.ts`, { project }),
+        `${link} and ${project}/src/a.ts`);
+    }
+  }
+});
+
+test("URLs keep @names and local-file links still shorten beside them", () => {
+  const url = "https://example.com/@nic/agentdock/issues/4";
+  assert.equal(toDiscord(`${url} [file](/home/amy/agentdock/src/a.ts#L3) @nic`, {
+    project: "agentdock", mentions: [{ name: "nic", mention: "<@1>" }],
+  }), `${url} \`agentdock/src/a.ts:3\` <@1>`);
+});
+
 test("a known @name never catches the start of a longer one, like @nic in @nic-agents", () => {
   const mentions = [{ name: "nic", mention: "<@1>" }];
   assert.equal(toDiscord("@nic-agents can you review? cc @nic", { mentions }), "@nic-agents can you review? cc <@1>");
