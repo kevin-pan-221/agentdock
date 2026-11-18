@@ -80,7 +80,7 @@ function harness(
         voiced.push(message.content);
         pinged.push(...(message.allowedMentions?.users ?? []), ...(message.allowedMentions?.roles ?? []).map((id) => `&${id}`));
       } else sent.push(message);
-      return { id: "picker", edit: async (update: { embeds?: unknown[] }) => void (update.embeds && cardEdits.push(update.embeds[0] as Card)) };
+      return { id: "picker", edit: async (update: { embeds?: unknown[] }) => void (update.embeds && cardEdits.push(update.embeds[0] as Card)), delete: async () => {} };
     },
     setName: async (name: string) => void (thread.name = name),
     sendTyping: async () => {},
@@ -154,8 +154,11 @@ test("a ping runs the agent in its only project, with the thread so far as conte
   assert.match(h.voiced.join("\n"), /on it/);
   assert.match(h.card()?.data.description ?? "", /^\*\*amy's Codex\*\* · default model\nin `api`$/, "the card says who and where");
   assert.equal(h.voiced.some((message) => message.includes("-#")), false, "the reply has no footer");
-  assert.equal(h.cardEdits.at(-1)?.data.title, "Done");
-  assert.match(h.cardEdits.at(-1)?.data.footer?.text ?? "", /^\d+s · mention me to continue$/);
+  // The first turn's outcome is a card of its own, posted after its reply (then the next turn's card).
+  const cards = (h.sent as { embeds?: Card[] }[]).flatMap((message) => message.embeds ?? []).map((card) => card.data.title);
+  assert.deepEqual(cards, ["Working", "Done", "Working"]);
+  const done = (h.sent as { embeds?: Card[] }[]).flatMap((message) => message.embeds ?? []).find((card) => card.data.title === "Done");
+  assert.match(done?.data.footer?.text ?? "", /^\d+s · mention me to continue$/);
 });
 
 test("only the owner and the roles and people they picked get an answer", async () => {

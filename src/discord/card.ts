@@ -26,7 +26,8 @@ function formatElapsed(ms: number): string {
 
 /**
  * The card that opens each turn: which agent, which model, where, and (in plain words) what it's
- * doing now. It ends as Done, Stopped or Couldn't finish, so the reply itself needs no footer.
+ * doing now. A new card after the reply says Done, Stopped or Couldn't finish, replacing it, so
+ * the reply itself needs no footer.
  */
 export class WorkingCard {
   private message: Message | undefined;
@@ -85,8 +86,15 @@ export class WorkingCard {
     if (this.ticker) clearInterval(this.ticker);
     const title = { done: "Done", stopped: "Stopped", failed: "Couldn't finish" }[outcome];
     const steps = this.steps ? ` · ${this.steps} step${this.steps === 1 ? "" : "s"}` : "";
-    this.embed.setColor(COLORS[outcome]).setTitle(title).setFooter({ text: `${took}${steps}${outcome === "done" ? " · mention me to continue" : ""}` });
-    await this.message?.edit({ embeds: [this.embed] }).catch(() => {});
+    const outcomeCard = new EmbedBuilder(this.embed.toJSON())
+      .setColor(COLORS[outcome])
+      .setTitle(title)
+      .setFooter({ text: `${took}${steps}${outcome === "done" ? " · mention me to continue" : ""}` });
+    // The outcome goes below the reply, where people are reading, and the working card above it
+    // goes away. If posting fails, the working card shows the outcome instead.
+    const finished = await this.channel.send({ embeds: [outcomeCard], allowedMentions: { parse: [] } }).catch(() => undefined);
+    if (finished) await this.message?.delete().catch(() => {});
+    else await this.message?.edit({ embeds: [outcomeCard] }).catch(() => {});
   }
 
   private schedule(now = false) {
