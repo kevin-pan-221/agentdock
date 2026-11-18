@@ -271,8 +271,8 @@ test("'status' while idle goes to the agent itself", async () => {
 test("'work in' and 'new directory' change the directory for the thread", async () => {
   const h = harness(["api", "web"]);
   h.store.createThread({ threadId: "thread1", ownerId: "amy" });
-  await h.ping("amy", "work in nowhere");
-  assert.match(h.replies.at(-1) ?? "", /There's no `nowhere`.*new directory nowhere/);
+  await h.ping("amy", "work in missing-app");
+  assert.match(h.replies.at(-1) ?? "", /There's no `missing-app`.*new directory missing-app/);
   await h.ping("amy", "work in WEB");
   assert.match(h.replies.at(-1) ?? "", /will work in `web` here/);
   assert.equal(h.store.session("thread1", amysCodex.id)?.project, "web");
@@ -426,7 +426,7 @@ test("with several directories, the agent asks in chat and starts when someone r
   const h = harness(["api", "web"]);
   await h.ping("amy", "tidy the styles");
   assert.equal(h.turns.length, 0);
-  assert.match(h.sent[0]?.content ?? "", /Which directory should \*\*amy's Codex\*\* work in\? Reply with its name, or `new my-app`/);
+  assert.match(h.sent[0]?.content ?? "", /Which directory should \*\*amy's Codex\*\* work in\? Reply with its name, `none` if this doesn't need one, or `new my-app`/);
   assert.match(h.sent[0]?.content ?? "", /Recently changed: `api`, `web`\./);
   assert.equal((h.sent[0] as { components?: unknown[] }).components, undefined, "no menu");
 
@@ -499,4 +499,27 @@ test("a new thread carries on only when the agent's latest threads agree on a di
   await mixed.ping("amy", "next task");
   assert.equal(mixed.turns.length, 0);
   assert.match(mixed.sent[0]?.content ?? "", /Which directory should/, "switching between repos lately, so it asks");
+});
+
+test("'none' runs a request that needs no directory in a scratch folder", async () => {
+  const h = harness(["api", "web"]);
+  await h.ping("amy", "can you ask @bubby some os questions");
+  assert.equal(h.turns.length, 0);
+  await h.ping("amy", "none");
+  await h.settle();
+  assert.equal(h.turns[0]?.project, ".none");
+  assert.match(h.turns[0]!.prompt, /you're in an empty scratch folder/);
+  assert.match(h.turns[0]!.prompt, /can you ask @bubby some os questions$/, "the original request runs");
+  assert.match(h.card()?.data.description ?? "", /\nnot in a directory$/);
+});
+
+test("a mention that isn't an answer while the agent asks gets a reply and joins the request", async () => {
+  const h = harness(["api", "web"]);
+  await h.ping("amy", "ask bubby some os questions");
+  await h.ping("amy", "about scheduling");
+  assert.match(h.replies.at(-1) ?? "", /I'll start once I know where \*\*amy's Codex\*\* should work\. Reply with a directory's name, `none`/);
+  assert.equal(h.sent.filter((message) => /Which directory/.test(message.content)).length, 1, "asked once");
+  assert.equal(await h.say("amy", "none"), true);
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /ask bubby some os questions\n\nabout scheduling$/);
 });

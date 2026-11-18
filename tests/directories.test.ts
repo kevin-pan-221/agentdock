@@ -33,6 +33,7 @@ test("an answer is a name, a sentence naming one, or 'new …'", () => {
   assert.deepEqual(readDirectoryAnswer("new my-app", projects), { create: "my-app" });
   assert.deepEqual(readDirectoryAnswer("new directory called scratch", projects), { create: "scratch" });
   assert.equal(readDirectoryAnswer("the one with the css", projects), undefined);
+  for (const none of ["none", "None.", "no repo", "doesn't matter", "n/a"]) assert.deepEqual(readDirectoryAnswer(none, projects, false), { project: ".none" }, none);
   assert.equal(readDirectoryAnswer("the web one", projects, false), undefined, "strictly, only a bare name counts");
   assert.equal(readDirectoryAnswer("fix the bug in web", projects, false), undefined, "a mention naming a directory may be a new request");
 });
@@ -48,7 +49,7 @@ test("a new thread goes where the agent's latest threads agree, and nowhere if t
 test("the question lists the directories most recently changed first, and how to skip it next time", () => {
   const many = Array.from({ length: 15 }, (_, index) => `repo${index}`);
   const text = directoryQuestion("Codex", many, "@kpan");
-  assert.match(text, /^Which directory should \*\*Codex\*\* work in\? Reply with its name, or `new my-app` for a new one\./);
+  assert.match(text, /^Which directory should \*\*Codex\*\* work in\? Reply with its name, `none` if this doesn't need one, or `new my-app` for a new one\./);
   assert.match(text, /`repo0`, .*`repo11`, and 3 more\./);
   assert.match(text, /"@kpan fix the login bug in repo0"/);
   assert.match(directoryQuestion("Codex", [], "@kpan"), /There are no directories yet\./);

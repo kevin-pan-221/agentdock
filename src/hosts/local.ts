@@ -1,4 +1,6 @@
 import type { AgentRunner, Ceiling, Level, ModelOption, Provider, TurnResult, Usage } from "../agents/types.js";
+import { mkdirSync } from "node:fs";
+import { NO_DIRECTORY } from "../directories.js";
 import type { Projects } from "../projects.js";
 import type { AgentHost, HostTurn } from "./types.js";
 
@@ -11,6 +13,8 @@ export class LocalHost implements AgentHost {
     private readonly folders: Projects,
     /** The bot's level, read at each turn so a change in /agents applies from the next one. */
     private readonly level: () => Level = () => "ask",
+    /** Where agents work when a thread needs no directory. */
+    private readonly scratch?: string,
   ) {}
 
   /** Read only withholds every tool that changes anything; other levels work through approvals. */
@@ -43,7 +47,8 @@ export class LocalHost implements AgentHost {
   async runTurn(provider: Provider, { project, sessionId, prompt, model, handlers, signal }: HostTurn): Promise<TurnResult> {
     const runner = this.runners[provider];
     if (!runner) return { status: "failed", sessionId, error: `This machine doesn't share ${provider}.` };
-    const folder = this.folders.get(project);
+    if (project === NO_DIRECTORY && this.scratch) mkdirSync(this.scratch, { recursive: true });
+    const folder = project === NO_DIRECTORY && this.scratch ? { path: this.scratch } : this.folders.get(project);
     if (!folder) return { status: "failed", sessionId, error: `There's no project folder called \`${project}\` here.` };
     const ceiling = this.allows;
     return runner.runTurn({

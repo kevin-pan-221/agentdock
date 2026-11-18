@@ -5,6 +5,23 @@ const MIN_IMPLICIT_LENGTH = 4;
 /** How many of an agent's latest directories must agree before a new thread goes there unasked. */
 const RECENT = 3;
 
+/**
+ * The directory for work that needs no repo, like a question or a conversation: a private
+ * scratch folder. Folder names starting with "." are never directories, so this can't clash.
+ */
+export const NO_DIRECTORY = ".none";
+
+/** How a directory is named in messages. */
+export function directoryLabel(project: string): string {
+  return project === NO_DIRECTORY ? "no directory" : `\`${project}\``;
+}
+
+/** "none", "no repo", "doesn't matter": the work needs no directory. */
+export function meansNoDirectory(text: string): boolean {
+  const reply = text.trim().toLowerCase().replace(/[.!]+$/, "");
+  return /^(?:none|no|nope|nah|nowhere|n\/?a|skip|no (?:directory|folder|dir|repo|project|need)|not needed|doesn'?t matter|does not matter|it doesn'?t need one|just chat(?:ting)?|anywhere|any)$/.test(reply);
+}
+
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Whether `name` appears whole in `text`: not as part of "shieldy-v2" or "api.ts". */
@@ -42,6 +59,7 @@ export function namedDirectory(text: string, projects: string[]): string | undef
  */
 export function readDirectoryAnswer(text: string, projects: string[], loose = true): { project: string } | { create: string } | undefined {
   const reply = text.trim().replace(/[.!]+$/, "").replace(/^`|`$/g, "");
+  if (meansNoDirectory(reply)) return { project: NO_DIRECTORY };
   const created = /^new(?: (?:directory|folder|dir|repo|project))?(?: called| named)? [`"']?([\w][\w.-]*)[`"']?$/i.exec(reply);
   if (created) return { create: created[1]! };
   const intent = parseIntent(reply);
@@ -70,7 +88,7 @@ export function directoryQuestion(agentName: string, projects: string[], mention
   const shown = projects.slice(0, 12).map((project) => `\`${project}\``);
   const more = projects.length > shown.length ? `, and ${projects.length - shown.length} more` : "";
   return [
-    `Which directory should **${agentName}** work in? Reply with its name, or \`new my-app\` for a new one.`,
+    `Which directory should **${agentName}** work in? Reply with its name, \`none\` if this doesn't need one, or \`new my-app\` for a new one.`,
     `-# ${projects.length ? `Recently changed: ${shown.join(", ")}${more}.` : "There are no directories yet."} Next time you can name it in your request ("${mention} fix the login bug in ${projects[0] ?? "my-app"}").`,
   ].join("\n");
 }

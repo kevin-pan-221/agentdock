@@ -92,7 +92,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     else if (!antigravitySignedIn()) console.warn(`Antigravity isn't signed in here. Run \`${agentdock("login antigravity")}\`.`);
     runners.antigravity = new AntigravityRunner(runtime);
   }
-  const host = new LocalHost(runners, new Projects(settings.projectsDir), () => access.level);
+  const host = new LocalHost(runners, new Projects(settings.projectsDir), () => access.level, join(home, "scratch"));
 
   const client = new Client({
     // Message content lets the bot read replies to its questions and the thread it's asked about.
