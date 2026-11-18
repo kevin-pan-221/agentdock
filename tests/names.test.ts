@@ -64,3 +64,21 @@ test("someone's agent by its @name is its role, without searching members", asyn
   assert.deepEqual(searches, ["bub"]);
   assert.deepEqual(names.list.map((entry) => `${entry.name}=${entry.mention}`), ["bub-codex=<@&50>", "bub=<@1>"]);
 });
+
+test("@nic-agents is looked up whole, never as @nic", async () => {
+  const searches: string[] = [];
+  const names = new MemberNames(
+    guild(
+      [
+        { id: "1", username: "nic", displayName: "Nic" },
+        { id: "2", username: "nic-agents", displayName: "nic-agents", bot: true },
+      ],
+      searches,
+    ),
+    [],
+  );
+  names.scan("@nic-agents can you review this?");
+  await names.settle();
+  assert.deepEqual(searches, ["nic-agents"]);
+  assert.deepEqual(names.list, [{ name: "nic-agents", mention: "<@2>" }]);
+});

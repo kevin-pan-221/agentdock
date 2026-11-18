@@ -50,3 +50,13 @@ test("@names become mentions, longest name first, and code is left alone", () =>
   assert.equal(toDiscord("<@bubby> and <@!kevin.pan> and <@123>", { mentions }), "<@&2> and <@9> and <@123>", "raw mentions with names resolve; real ones stay");
   assert.equal(toDiscord("```\n| a | b |\n|---|---|\n@bub\n```", { mentions }), "```\n| a | b |\n|---|---|\n@bub\n```");
 });
+
+test("a known @name never catches the start of a longer one, like @nic in @nic-agents", () => {
+  const mentions = [{ name: "nic", mention: "<@1>" }];
+  assert.equal(toDiscord("@nic-agents can you review? cc @nic", { mentions }), "@nic-agents can you review? cc <@1>");
+  assert.equal(toDiscord("thanks @nic.pan and @nic.", { mentions }), "thanks @nic.pan and <@1>.");
+  assert.equal(
+    toDiscord("@nic-agents can you review? cc @nic", { mentions: [...mentions, { name: "nic-agents", mention: "<@2>" }] }),
+    "<@2> can you review? cc <@1>",
+  );
+});
