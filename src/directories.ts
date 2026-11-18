@@ -2,8 +2,6 @@ import { parseIntent } from "./intents.js";
 
 /** Directory names that are also everyday words need saying explicitly ("in api"), not just mentioning. */
 const MIN_IMPLICIT_LENGTH = 4;
-/** How many of an agent's latest directories must agree before a new thread goes there unasked. */
-const RECENT = 3;
 
 /**
  * The directory for work that needs no repo, like a question or a conversation: a private
@@ -72,23 +70,12 @@ export function readDirectoryAnswer(text: string, projects: string[], loose = tr
   return named ? { project: named } : undefined;
 }
 
-/**
- * Where a new thread can go unasked: the directory of the agent's latest threads, when they all
- * agree. Someone switching between repos gets asked instead of landing in the wrong one.
- * `latest` is the agent's directories, newest thread first.
- */
-export function recentDirectory(latest: (string | null)[], projects: string[]): string | undefined {
-  const recent = latest.filter((project): project is string => Boolean(project)).slice(0, RECENT);
-  const [first] = recent;
-  return first && projects.includes(first) && recent.every((project) => project === first) ? first : undefined;
-}
-
-/** The question asked in a thread when it isn't clear where an agent should work. */
-export function directoryQuestion(agentName: string, projects: string[], mention: string): string {
+/** The question asked in a task thread when its request doesn't name a directory. */
+export function directoryQuestion(projects: string[], mention: string): string {
   const shown = projects.slice(0, 12).map((project) => `\`${project}\``);
   const more = projects.length > shown.length ? `, and ${projects.length - shown.length} more` : "";
   return [
-    `Which directory should **${agentName}** work in? Reply with its name, \`none\` if this doesn't need one, or \`new my-app\` for a new one.`,
+    `Which directory is this task in? Every agent in this thread works there. Reply with its name, \`none\` if this doesn't need one, or \`new my-app\` for a new one.`,
     `-# ${projects.length ? `Recently changed: ${shown.join(", ")}${more}.` : "There are no directories yet."} Next time you can name it in your request ("${mention} fix the login bug in ${projects[0] ?? "my-app"}").`,
   ].join("\n");
 }
