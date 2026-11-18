@@ -130,6 +130,16 @@ export class Store {
     this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
   }
 
+  /** Whether the owner turned this agent off. It keeps its setup, sessions and @name meanwhile. */
+  agentOff(agentId: string): boolean {
+    return this.setting(`off:${agentId}`) === "1";
+  }
+
+  setAgentOff(agentId: string, off: boolean) {
+    if (off) this.setSetting(`off:${agentId}`, "1");
+    else this.deleteSetting(`off:${agentId}`);
+  }
+
   setSetting(key: string, value: string) {
     this.db
       .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")

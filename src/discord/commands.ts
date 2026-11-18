@@ -11,13 +11,29 @@ import {
 import type { Access } from "../access.js";
 import { NPX_AGENTDOCK } from "../command.js";
 import { AlertError, type AlertChannel, type Alerts, type Blocker } from "../alerts.js";
+import { aliasBot } from "./aliases.js";
 import type { Router } from "../router.js";
-import type { Store } from "../store.js";
+import type { Agent, Store } from "../store.js";
 import type { Aliases } from "./aliases.js";
 import type { AgentsPanel } from "./panel.js";
 
 export const COMMANDS = [
-  new SlashCommandBuilder().setName("agents").setDescription("This bot's agents: what they're doing, who can use them, and their settings"),
+  new SlashCommandBuilder()
+    .setName("agents")
+    .setDescription("This bot's agents: what they're doing, who can use them, and their settings")
+    .addSubcommand((sub) => sub.setName("settings").setDescription("What the agents are doing, who can use them, and their models"))
+    .addSubcommand((sub) =>
+      sub
+        .setName("disable")
+        .setDescription("Turn one agent off, keeping its setup (bot owner only)")
+        .addMentionableOption((option) => option.setName("agent").setDescription("The agent's @name, like @kpan-codex").setRequired(true)),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("enable")
+        .setDescription("Turn an agent back on (bot owner only)")
+        .addMentionableOption((option) => option.setName("agent").setDescription("The agent's @name, like @kpan-codex").setRequired(true)),
+    ),
   new SlashCommandBuilder().setName("status").setDescription("What this bot's agents are doing, here or anywhere"),
   new SlashCommandBuilder().setName("stop").setDescription("Stop this bot's agents in this thread"),
   new SlashCommandBuilder().setName("help").setDescription("How to talk to this bot's agents, and how to get your own"),
@@ -72,7 +88,7 @@ export function help(me: string, agents: string[] = []): string {
     "- Answer my questions and approvals by replying in the thread: `yes`, `no`, `always`, an option's number, or your own words",
     "- Mention several bots in one message and we all work in the same thread; I can mention another bot too, to hand it something",
     "",
-    "**Commands**: `/agents` (settings and who can use me), `/status`, `/stop`, `/alerts` (GitHub pull requests, for my owner)",
+    "**Commands**: `/agents settings` (who can use me, models), `/agents disable` and `/agents enable` with an agent's @name (my owner turns one agent off or back on), `/status`, `/stop`, `/alerts` (GitHub pull requests, for my owner)",
     "",
     "**Want your own agent bot?** It runs on your machine with the Claude Code, Codex or Antigravity you're signed in to there:",
     "1. At <https://discord.com/developers/applications>, click **New Application** (its name is what people will @mention), then on **Bot**, **Reset Token** and copy it. Keep it secret: never paste it in Discord.",
@@ -81,6 +97,45 @@ export function help(me: string, agents: string[] = []): string {
   ]
     .join("\n")
     .replaceAll("@me", me);
+}
+
+/**
+ * The agent an `/agents enable|disable` mention means: one of this bot's agents by its @name
+ * role. Anything else (a person, the bot itself, another bot's agent, an unrelated role) is
+ * explained rather than guessed at.
+ */
+export function agentFromMention(
+  context: Pick<CommandContext, "store" | "aliases">,
+  interaction: Pick<ChatInputCommandInteraction, "guild" | "guildId" | "client" | "options">,
+): { agent: Agent } | { problem: string } {
+  const option = interaction.options.get("agent", true);
+  const mine = agentNames(context, interaction.guildId).join(", ");
+  const pick = mine ? ` Pick one of mine: ${mine}.` : "";
+  if (option.user) {
+    if (option.user.id === interaction.client.user.id) return { problem: `That's me, the whole bot.${pick}` };
+    return { problem: `${option.user} is ${option.user.bot ? "another bot" : "a person"}, not one of my agents.${pick}` };
+  }
+  const role = option.role;
+  const agentId = role && interaction.guildId ? context.aliases.agentFor(interaction.guildId, role.id) : undefined;
+  const agent = agentId ? context.store.agent(agentId) : undefined;
+  if (agent) return { agent };
+  // A cached role names its bot as `botId`; one straight from Discord's API, as `bot_id`.
+  const tags = (role && "tags" in role ? role.tags : undefined) as { botId?: string; bot_id?: string } | null | undefined;
+  const botId = tags?.botId ?? tags?.bot_id;
+  if (botId === interaction.client.user.id) return { problem: `That's my own role, for the whole bot.${pick}` };
+  const owner = role && interaction.guild ? aliasBot(interaction.guild, { name: role.name, tags: botId ? { botId } : null }) : undefined;
+  if (owner) return { problem: `${role} is one of <@${owner}>'s agents, not mine.${pick}` };
+  return { problem: `${role ?? "That"} isn't one of my agents.${pick}` };
+}
+
+/** Turns an agent on or off, and says where it stands; doing it twice is harmless. */
+export function setAgentOn(context: Pick<CommandContext, "store">, agent: Agent, on: boolean): string {
+  const was = !context.store.agentOff(agent.id);
+  context.store.setAgentOff(agent.id, !on);
+  if (was === on) return `**${agent.name}** is already ${on ? "on" : "off"}.`;
+  return on
+    ? `**${agent.name}** is on again: same model, sessions and threads as before.`
+    : `**${agent.name}** is off. Its setup, sessions and @name stay; anything it's already working on or has queued still finishes, and new requests for it get told it's off. \`/agents enable\` turns it back on.`;
 }
 
 /** Each agent's @name role in a server, as mentions. */
@@ -97,13 +152,20 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
   const say = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
   try {
     if (interaction.commandName === "help") return await say(help(context.me(), agentNames(context, interaction.guildId)));
-    if (interaction.commandName === "agents") return await panel.open(interaction);
+    if (interaction.commandName === "agents") {
+      const sub = interaction.options.getSubcommand(false) ?? "settings";
+      if (sub === "settings") return await panel.open(interaction);
+      if (!context.access.isOwner(userId)) return await say("Only my owner can turn agents on or off.");
+      const found = agentFromMention(context, interaction);
+      if ("problem" in found) return await say(found.problem);
+      return await say(setAgentOn(context, found.agent, sub === "enable"));
+    }
     if (interaction.commandName === "alerts") {
       if (!context.access.isOwner(userId)) return await say("Alerts use my owner's GitHub login, so only they can set them up. You can get your own bot: see /help.");
       return await alertsCommand(interaction, context);
     }
     if (!context.access.canUse(userId, interaction.member))
-      return await say(`These are <@${context.ownerId()}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents.`);
+      return await say(`These are <@${context.ownerId()}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents settings.`);
     if (interaction.commandName === "stop") {
       const stopped = context.router.stop(interaction.channelId, userId);
       if (!stopped.length) return await say("Nothing you can stop is running here.");

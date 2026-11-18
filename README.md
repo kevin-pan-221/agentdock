@@ -66,7 +66,7 @@ Anything that looks like a token, key or password is masked before the bot posts
 
 ## Who can use your bot, and what its agents may do
 
-`/agents` on your bot (and setup) asks two things, which apply to everyone alike, you included:
+`/agents settings` on your bot (and setup) asks two things, which apply to everyone alike, you included:
 
 - **Who can use it:** just you, everyone in the server, or roles and people you pick.
 - **What agents may do:**
@@ -76,6 +76,8 @@ Anything that looks like a token, key or password is masked before the bot posts
   - **Full:** never asks.
 
 When something needs approval, you or whoever asked answers in the thread. The same panel picks each agent's model and which one answers by default, and shows plan usage.
+
+To turn one agent off without removing it, use `/agents disable agent:@kpan-codex`; `/agents enable agent:@kpan-codex` turns it back on. Only you, the owner, can do this. It stays off across restarts and keeps its model, sessions and @name. While it's off, requests that name it are told so, requests that name no agent go to one that's on, and other agents can't hand it work; anything it was already working on, or had queued, still finishes.
 
 As a safety net in case your Discord account is ever taken over, `npx github:kevin-pan-221/agentdock start --max edits` (or `read`, `ask`) caps the level on your machine, so nothing set in Discord goes beyond it. `--max full` removes the cap.
 

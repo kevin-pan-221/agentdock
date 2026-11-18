@@ -547,3 +547,22 @@ test("people the request mentions can be pinged by name or by the ID an agent co
   assert.match(h.voiced.join("\n"), /^<@298637267046760450> Question 1/);
   assert.ok(h.pinged.includes("298637267046760450"));
 });
+
+test("an agent its owner turned off says so, while stop still works and hand-offs to it are refused", async () => {
+  const h = harness(["api"]);
+  h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
+  h.store.setAgentOff("claude", true);
+  h.says.push("Done. @Claude can you review it?");
+  await h.ping("amy", "refactor auth");
+  await h.settle();
+  assert.doesNotMatch(h.turns[0]!.prompt, /Other agents on this bot can work in this thread too/, "an agent that's off isn't offered for hand-offs");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.equal(h.turns.length, 1);
+  assert.ok(h.sent.some((message) => message.content === "-# Not passing this to **Claude Code**: it's turned off."));
+
+  h.store.setAgentOff("codex", true);
+  await h.ping("amy", "and add a test");
+  assert.match(h.replies.at(-1) ?? "", /^\*\*amy's Codex\*\* is turned off on this bot right now\. <@amy> can turn it back on with `\/agents enable`\.$/);
+  assert.equal(h.turns.length, 1, "no new turn");
+});
