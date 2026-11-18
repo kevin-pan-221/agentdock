@@ -8,7 +8,9 @@ import { PermissionFlagsBits, REST, Routes } from "discord.js";
 import { antigravitySignedIn, findAntigravity, signInToAntigravity } from "./agents/antigravity.js";
 import { installAntigravity } from "./agents/antigravity-install.js";
 import { ClaudeRunner } from "./agents/claude.js";
-import { CEILING_NAMES, CEILINGS, PROVIDER_NAMES, PROVIDERS, type Ceiling, type Provider } from "./agents/types.js";
+import { LEVEL_NAMES, LEVELS, PROVIDER_NAMES, PROVIDERS, type Level, type Provider } from "./agents/types.js";
+import type { Audience } from "./access.js";
+import { Store } from "./store.js";
 import { runBot, type BotSettings } from "./bot.js";
 import { Projects } from "./projects.js";
 
@@ -23,8 +25,13 @@ const USAGE = `AgentDock: your own Discord bot for the Claude Code, Codex and An
 Options for setup:
   --projects <dir>          Folder holding your repos; each folder in it is a directory agents can work in (default: here)
   --agents <list>           Any of claude, codex, antigravity, comma-separated (default: ask)
-  --allow <level>           The most agents may do on this machine: read, edits, or full (default: ask)
-                            (start also takes --projects and --allow, to change them)
+  --who <me|everyone|picked> Who can use your bot (default: ask; pick roles and people in /agents)
+  --level <level>           What agents may do: read, ask, edits or full (default: ask)
+
+Options for start:
+  --projects <dir>          Change the folder agents work in
+  --max <level>             Cap the level on this machine, so nothing in Discord can raise it
+                            (read, ask, edits; full removes the cap)
   --codex-path <path>       The Codex CLI, if it isn't on your PATH
   --antigravity-path <dir>  Antigravity's runtime folder, if it isn't found on its own`;
 
@@ -66,7 +73,9 @@ async function main() {
     options: {
       projects: { type: "string" },
       agents: { type: "string" },
-      allow: { type: "string" },
+      who: { type: "string" },
+      level: { type: "string" },
+      max: { type: "string" },
       "codex-path": { type: "string" },
       "antigravity-path": { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -92,19 +101,19 @@ async function main() {
   if (command === "start") {
     const saved = load();
     if (!saved) return fail("Set up your bot first: agentdock setup");
-    const allows = values.allow ? parseCeiling(values.allow) : (saved.allows ?? "full");
+    const max = values.max ? parseLevel(values.max, "--max") : saved.max;
     const projectsDir = values.projects ? resolve(values.projects) : saved.projectsDir;
-    if (allows !== (saved.allows ?? "full") || projectsDir !== saved.projectsDir) save({ ...saved, allows, projectsDir });
+    if (max !== saved.max || projectsDir !== saved.projectsDir) save({ ...saved, projectsDir, ...(max && max !== "full" ? { max } : { max: undefined }) });
     console.log(`Agents work in the folders inside ${projectsDir}.`);
-    console.log(`Agents on this machine are allowed: ${CEILING_NAMES[allows]}.`);
-    return runBot({ ...saved, allows, projectsDir }, HOME);
+    if (max && max !== "full") console.log(`Capped on this machine at ${LEVEL_NAMES[max].label}: nothing set in Discord goes beyond that.`);
+    return runBot({ ...saved, projectsDir, ...(max && max !== "full" ? { max } : { max: undefined }) }, HOME);
   }
 
   if (command === "setup") return setup(values);
   fail(`Unknown command "${command}".\n\n${USAGE}`);
 }
 
-async function setup(values: { projects?: string; agents?: string; allow?: string; "codex-path"?: string; "antigravity-path"?: string }) {
+async function setup(values: { projects?: string; agents?: string; who?: string; level?: string; "codex-path"?: string; "antigravity-path"?: string }) {
   const previous = load();
   console.log(
     [
@@ -146,8 +155,14 @@ async function setup(values: { projects?: string; agents?: string; allow?: strin
     console.log("\nClaude Code isn't signed in on this machine yet. Run `claude` in a terminal and type /login; your bot can use it right after.");
   if (agents.includes("antigravity") && !antigravitySignedIn()) await login(antigravityPath);
   const projectsDir = await chooseProjects(values.projects, previous?.projectsDir);
-  const allows = await chooseCeiling(values.allow);
-  save({ token, projectsDir, agents, codexPath, allows, ...(antigravityPath ? { antigravityPath } : {}) });
+  const audience = await chooseAudience(values.who);
+  const level = await chooseLevel(values.level);
+  save({ token, projectsDir, agents, codexPath, ...(previous?.max ? { max: previous.max } : {}), ...(antigravityPath ? { antigravityPath } : {}) });
+  // Who and what level are the same settings /agents changes, so they live in the bot's state.
+  const state = new Store(join(HOME, "state.sqlite"));
+  state.setSetting("audience", audience);
+  state.setSetting("level", level);
+  state.close();
 
   console.log(
     [
@@ -209,23 +224,44 @@ async function chooseProjects(flag: string | undefined, previous: string | undef
   return folder;
 }
 
-function parseCeiling(value: string): Ceiling {
-  if ((CEILINGS as readonly string[]).includes(value)) return value as Ceiling;
-  return fail(`Unknown --allow level "${value}". Use read, edits or full.`);
+function parseLevel(value: string, flag: string): Level {
+  if ((LEVELS as readonly string[]).includes(value)) return value as Level;
+  return fail(`Unknown ${flag} level "${value}". Use read, ask, edits or full.`);
 }
 
-/** Decided on this machine; nothing sent from Discord can raise it. */
-async function chooseCeiling(flag: string | undefined): Promise<Ceiling> {
-  if (flag) return parseCeiling(flag);
-  if (!process.stdin.isTTY) return "full";
+async function choose<T extends string>(question: string, options: [T, string][], fallback: T): Promise<T> {
+  if (!process.stdin.isTTY) return fallback;
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
-  console.log("\nWhat may agents do on this machine? Nothing sent from Discord can go beyond this.");
-  console.log("  1. Read only: look at files and answer");
-  console.log("  2. Read and edit files, never run commands");
-  console.log("  3. Everything, with your approval in Discord (default)");
-  const answer = (await prompt.question("Choose 1, 2 or 3: ")).trim();
+  console.log(`\n${question}`);
+  options.forEach(([value, label], index) => console.log(`  ${index + 1}. ${label}${value === fallback ? " (default)" : ""}`));
+  const answer = Number((await prompt.question(`Choose 1-${options.length}: `)).trim());
   prompt.close();
-  return answer === "1" ? "read" : answer === "2" ? "edits" : "full";
+  return options[answer - 1]?.[0] ?? fallback;
+}
+
+/** The same choice as "Who can use it" in /agents. */
+async function chooseAudience(flag: string | undefined): Promise<Audience> {
+  if (flag === "me" || flag === "everyone" || flag === "picked") return flag;
+  if (flag) return fail(`Unknown --who "${flag}". Use me, everyone or picked.`);
+  return choose(
+    "Who can use your bot? (Change it any time in /agents.)",
+    [
+      ["me", "Just me"],
+      ["everyone", "Everyone in the server"],
+      ["picked", "Roles and people I pick in /agents"],
+    ],
+    "me",
+  );
+}
+
+/** The same choice as "What agents may do" in /agents. */
+async function chooseLevel(flag: string | undefined): Promise<Level> {
+  if (flag) return parseLevel(flag, "--level");
+  return choose(
+    "What may your agents do, for everyone who can use them? (Change it any time in /agents.)",
+    LEVELS.map((level) => [level, `${LEVEL_NAMES[level].label}: ${LEVEL_NAMES[level].description}`]),
+    "ask",
+  );
 }
 
 /** Reads a line without showing it, so the token doesn't end up on screen or in scrollback. */

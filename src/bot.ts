@@ -1,10 +1,20 @@
 import { join } from "node:path";
-import { Client, Events, GatewayIntentBits, type AnyThreadChannel, type Guild, type Message } from "discord.js";
+import {
+  ChannelType,
+  Client,
+  Events,
+  GatewayIntentBits,
+  PermissionFlagsBits,
+  type AnyThreadChannel,
+  type Guild,
+  type Message,
+  type TextChannel,
+} from "discord.js";
 import { Access } from "./access.js";
 import { antigravitySignedIn, AntigravityRunner, findAntigravity } from "./agents/antigravity.js";
 import { ClaudeRunner } from "./agents/claude.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
-import { clip, PROVIDER_NAMES, type AgentRunner, type Ceiling, type Provider } from "./agents/types.js";
+import { clip, PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./agents/types.js";
 import { Alerts, RepoWatcher } from "./alerts.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
@@ -25,8 +35,10 @@ export interface BotSettings {
   agents: Provider[];
   codexPath: string;
   antigravityPath?: string;
-  /** The most agents may do on this machine, whatever is approved in Discord. */
-  allows?: Ceiling;
+  /** A cap on the level, set on this machine; nothing in Discord can raise it. */
+  max?: Level;
+  /** From before levels: the old machine limit. "read" carries over as Read only. */
+  allows?: "read" | "edits" | "full";
 }
 
 /** Other bots may hand work over this many times in a row before a person has to step in. */
@@ -49,7 +61,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   registerSecret(settings.token);
   const store = new Store(join(home, "state.sqlite"));
   let ownerId = "";
-  const access = new Access(() => ownerId, store);
+  const access = new Access(() => ownerId, store, settings.max);
+  if (settings.allows === "read" && !store.setting("level")) access.chosenLevel = "read";
 
   const runners: Partial<Record<Provider, AgentRunner>> = {};
   if (settings.agents.includes("claude")) runners.claude = new ClaudeRunner(undefined);
@@ -60,7 +73,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     else if (!antigravitySignedIn()) console.warn("Antigravity isn't signed in here. Run `agentdock login antigravity`.");
     runners.antigravity = new AntigravityRunner(runtime);
   }
-  const host = new LocalHost(runners, new Projects(settings.projectsDir), settings.allows ?? "full");
+  const host = new LocalHost(runners, new Projects(settings.projectsDir), () => access.level);
 
   const client = new Client({
     // Message content lets the bot read replies to its questions and the thread it's asked about.
@@ -91,7 +104,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     for (const agent of store.agents()) if (!host.providers.includes(agent.provider)) store.removeAgent(agent.id);
     for (const provider of host.providers) {
       const existing = store.agent(provider);
-      store.saveAgent({ id: provider, ownerId, provider, name: PROVIDER_NAMES[provider], permission: existing?.permission ?? "ask", model: existing?.model ?? null });
+      store.saveAgent({ id: provider, ownerId, provider, name: PROVIDER_NAMES[provider], model: existing?.model ?? null });
     }
     // Commands registered per server show up at once; global ones can take a while to reach
     // everyone, which looked like the bot having no commands at all.
@@ -193,14 +206,33 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   }
 
   /**
-   * The thread for a request made outside one. Discord allows one thread per message, so when
-   * several bots are mentioned, whichever creates it first wins and the rest join it; its ID is
-   * the message's.
+   * The thread for a request made outside one. With a #tasks channel, every task is a thread
+   * there: asked in #tasks, the thread starts on the message; asked anywhere else, it opens in
+   * #tasks from a note linking back. Without one, the thread starts on the message. Several bots
+   * mentioned at once share it: a thread on a message is unique, and for #tasks one bot (the
+   * lowest ID mentioned) opens it while the rest find it by its link back.
    */
   async function threadFor(message: Message, text: string): Promise<AnyThreadChannel> {
+    const name = clip(text.split("\n")[0] || "New task", 90);
+    const tasks = tasksChannel(message);
+    if (!tasks || message.channelId === tasks.id) return threadOn(message, name);
+    const opener = mentionedBots(message)[0];
+    if (opener && opener !== client.user!.id) {
+      const found = await findTaskThread(tasks, message.url);
+      if (found) return found;
+    }
+    const note = await tasks.send({ content: `<@${message.author.id}> asked in ${message.url}:\n${text}`.slice(0, 2000), allowedMentions: { parse: [] } });
+    const thread = await note.startThread({ name });
+    await thread.members.add(message.author.id).catch(() => {});
+    await message.reply({ content: `Started in ${thread}.`, allowedMentions: { parse: [] } }).catch(() => {});
+    return thread;
+  }
+
+  async function threadOn(message: Message, name: string): Promise<AnyThreadChannel> {
     try {
-      return await message.startThread({ name: clip(text.split("\n")[0] || "New task", 90) });
+      return await message.startThread({ name });
     } catch (error) {
+      // Another bot mentioned in the same message got there first; its thread has the message's ID.
       for (let attempt = 0; attempt < 5; attempt++) {
         const existing = await message.guild!.channels.fetch(message.id).catch(() => null);
         if (existing?.isThread()) return existing;
@@ -208,6 +240,46 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       }
       throw error;
     }
+  }
+
+  /** Waits briefly for the bot opening the #tasks thread for this request, and returns it. */
+  async function findTaskThread(tasks: TextChannel, link: string): Promise<AnyThreadChannel | undefined> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      const recent = await tasks.messages.fetch({ limit: 25 }).catch(() => null);
+      const note = [...(recent?.values() ?? [])].find((candidate) => candidate.content.includes(link));
+      const thread = note && (await threadOf(note));
+      if (thread) return thread;
+    }
+    return undefined;
+  }
+
+  async function threadOf(note: Message): Promise<AnyThreadChannel | undefined> {
+    if (note.thread) return note.thread;
+    const channel = await note.guild!.channels.fetch(note.id).catch(() => null);
+    return channel?.isThread() ? channel : undefined;
+  }
+
+  /** The bots a message mentions, by user or by their role, lowest ID first. */
+  function mentionedBots(message: Message): string[] {
+    const ids = new Set([...message.mentions.users.values()].filter((user) => user.bot).map((user) => user.id));
+    for (const role of message.mentions.roles.values()) if (role.tags?.botId) ids.add(role.tags.botId);
+    return [...ids].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+  }
+
+  /** The server's #tasks text channel, when this bot can open threads in it. */
+  function tasksChannel(message: Message): TextChannel | undefined {
+    const me = message.guild?.members.me;
+    const channel = message.guild?.channels.cache.find((candidate): candidate is TextChannel => candidate.type === ChannelType.GuildText && candidate.name === "tasks");
+    if (!channel || !me) return undefined;
+    const needed = [
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.CreatePublicThreads,
+      PermissionFlagsBits.SendMessagesInThreads,
+      PermissionFlagsBits.ReadMessageHistory,
+    ];
+    return channel.permissionsFor(me).has(needed) ? channel : undefined;
   }
 
   /** The most recent person (not bot) to write in this thread; agents here work for them. */

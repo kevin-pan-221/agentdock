@@ -10,8 +10,9 @@ import {
   type Interaction,
   type MessageActionRowComponentBuilder,
 } from "discord.js";
-import type { Usage } from "../agents/types.js";
-import type { Agent, PermissionLevel } from "../store.js";
+import type { Audience } from "../access.js";
+import { LEVEL_NAMES, LEVELS, type Level, type Usage } from "../agents/types.js";
+import type { Agent } from "../store.js";
 import type { CommandContext } from "./commands.js";
 
 type Row = ActionRowBuilder<MessageActionRowComponentBuilder>;
@@ -21,10 +22,10 @@ interface View {
 }
 
 const NONE = { parse: [] } as { parse: [] };
-const LEVELS: Record<PermissionLevel, { label: string; description: string }> = {
-  ask: { label: "Ask me first", description: "Approve every command and file change" },
-  edits: { label: "Edits are fine", description: "File changes go ahead; commands ask" },
-  full: { label: "Full access", description: "Never asks, for anyone you let use it" },
+const AUDIENCES: Record<Audience, { label: string; description: string }> = {
+  me: { label: "Just me", description: "Nobody else gets an answer" },
+  everyone: { label: "Everyone in the server", description: "Anyone who can see the channel" },
+  picked: { label: "Roles and people I pick", description: "Choose them below" },
 };
 
 export function formatUsage(name: string, usage: Usage | undefined): string {
@@ -40,8 +41,8 @@ export function formatUsage(name: string, usage: Usage | undefined): string {
 }
 
 /**
- * `/agents`: for the owner, one private panel to choose who may use the bot and how each agent
- * behaves; for everyone else, what the bot offers and whether they may use it.
+ * `/agents`: for the owner, one private screen for who may use the bot and what its agents may
+ * do, with models on a second; for everyone else, what the bot offers and whether they may use it.
  */
 export class AgentsPanel {
   constructor(private readonly context: CommandContext) {}
@@ -62,12 +63,16 @@ export class AgentsPanel {
     }
     const [, action, agentId] = interaction.customId.split(":");
 
-    if (action === "roles" && interaction.isRoleSelectMenu()) access.set("allowedRoles", interaction.values);
+    if (action === "audience" && interaction.isStringSelectMenu()) access.audience = interaction.values[0] as Audience;
+    else if (action === "level" && interaction.isStringSelectMenu()) access.chosenLevel = interaction.values[0] as Level;
+    else if (action === "roles" && interaction.isRoleSelectMenu()) access.set("allowedRoles", interaction.values);
     else if (action === "people" && interaction.isUserSelectMenu())
-      // Bots are picked in their own menu, where it's clear what allowing one means.
       access.set("allowedUsers", interaction.values.filter((id) => !interaction.users.get(id)?.bot));
     else if (action === "home" && interaction.isButton()) {
-      // Falls through to redraw the first view.
+      // Falls through to redraw the first screen.
+    } else if (action === "models" && interaction.isButton()) {
+      await interaction.update({ ...this.modelsView(), allowedMentions: NONE });
+      return true;
     } else if (action === "usage" && interaction.isButton()) {
       // Reading usage starts each agent's CLI, which takes a few seconds.
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -94,10 +99,6 @@ export class AgentsPanel {
         const model = interaction.values[0] === "default" ? null : (interaction.values[0] ?? null);
         store.saveAgent({ ...agent, model });
         note = model ? `Uses \`${model}\` from its next turn.` : "Uses its default model from its next turn.";
-      } else if (action === "permission" && interaction.isStringSelectMenu()) {
-        const permission = interaction.values[0] as PermissionLevel;
-        store.saveAgent({ ...agent, permission });
-        note = `Permissions: ${LEVELS[permission].label.toLowerCase()}.`;
       } else if (action === "default" && interaction.isButton()) {
         store.setSetting("defaultAgent", agent.id);
         note = "Answers by default from now on.";
@@ -118,8 +119,8 @@ export class AgentsPanel {
     return [
       `These are <@${this.context.ownerId()}>'s agents: ${store.agents().map((agent) => agent.name).join(", ") || "none set up"}.`,
       allowed
-        ? `You can use them: mention ${this.context.me()} with what you'd like done. /help shows what else you can say.`
-        : "You're not on the list to use them yet. Their owner can add you, or one of your roles, here.",
+        ? `You can use them (${LEVEL_NAMES[access.level].label.toLowerCase()}): mention ${this.context.me()} with what you'd like done. /help shows what else you can say.`
+        : "You're not on the list to use them. Their owner can add you, or one of your roles, here.",
     ].join("\n");
   }
 
@@ -127,37 +128,61 @@ export class AgentsPanel {
     const { store, access, router } = this.context;
     const agents = store.agents();
     const chosen = defaultAgent(store.setting("defaultAgent"), agents);
-    const line = (agent: Agent) => {
-      const busy = router.busyIn(agent).length;
-      const state = busy ? `🟡 working in ${busy} thread${busy === 1 ? "" : "s"}` : "🟢 ready";
-      return `**${agent.name}**${agent.id === chosen?.id ? " (default)" : ""} · ${state}${agent.model ? ` · \`${agent.model}\`` : ""} · ${LEVELS[agent.permission].label.toLowerCase()}`;
-    };
-    const list = (ids: string[], mention: (id: string) => string, none: string) => (ids.length ? ids.map(mention).join(", ") : none);
+    const busy = agents.reduce((count, agent) => count + router.busyIn(agent).length, 0);
+    const level = access.level;
+    const capped = access.chosenLevel !== level;
     const content = [
-      "**Your agents**",
-      agents.length ? agents.map(line).join("\n") : "None found on this machine. Run `agentdock setup` again after installing one.",
+      `${this.context.me()} · ${agents.map((agent) => `${agent.name}${agent.id === chosen?.id ? " (default)" : ""}`).join(", ") || "no agents found on this machine"} · ${busy ? `🟡 working in ${busy} thread${busy === 1 ? "" : "s"}` : "🟢 ready"}`,
       "",
-      "**Who can use them** (besides you)",
-      `Roles: ${list(access.roles, (id) => `<@&${id}>`, "none")}`,
-      `People: ${list(access.users, (id) => `<@${id}>`, "none")}`,
-      "-# Anyone you add gets the same permission level you set for each agent, and can approve its requests. Other people's agent bots can bring yours in for anyone on this list.",
+      `**Who can use it:** ${AUDIENCES[access.audience].label}`,
+      `**What agents may do:** ${LEVEL_NAMES[level].label}${capped ? ` (capped on your machine; ${LEVEL_NAMES[access.chosenLevel].label} is set here)` : ""}`,
+      "-# The same for everyone who can use it, you included. When something needs approval, you or whoever asked can answer.",
     ].join("\n");
-    const rows: Row[] = [];
-    if (agents.length)
+    const rows: Row[] = [
+      row(
+        new StringSelectMenuBuilder()
+          .setCustomId("panel:audience")
+          .addOptions(Object.entries(AUDIENCES).map(([value, option]) => ({ ...option, value, default: value === access.audience }))),
+      ),
+    ];
+    if (access.audience === "picked")
       rows.push(
+        row(new RoleSelectMenuBuilder().setCustomId("panel:roles").setPlaceholder("Roles that can use it").setMinValues(0).setMaxValues(25).setDefaultRoles(access.roles.slice(0, 25))),
+        row(new UserSelectMenuBuilder().setCustomId("panel:people").setPlaceholder("People who can use it").setMinValues(0).setMaxValues(25).setDefaultUsers(access.users.slice(0, 25))),
+      );
+    rows.push(
+      row(
+        new StringSelectMenuBuilder()
+          .setCustomId("panel:level")
+          .addOptions(LEVELS.map((value) => ({ ...LEVEL_NAMES[value], value, default: value === access.chosenLevel }))),
+      ),
+      row(
+        new ButtonBuilder().setCustomId("panel:models").setLabel("Models & default agent…").setStyle(ButtonStyle.Secondary).setDisabled(!agents.length),
+        new ButtonBuilder().setCustomId("panel:usage").setLabel("Usage").setStyle(ButtonStyle.Secondary).setDisabled(!agents.length),
+      ),
+    );
+    return { content: content.slice(0, 1900), components: rows };
+  }
+
+  private modelsView(): View {
+    const { store } = this.context;
+    const agents = store.agents();
+    const chosen = defaultAgent(store.setting("defaultAgent"), agents);
+    return {
+      content: [
+        "**Models & default agent**",
+        ...agents.map((agent) => `**${agent.name}**${agent.id === chosen?.id ? " (default)" : ""} · ${agent.model ? `\`${agent.model}\`` : "its default model"}`),
+      ].join("\n"),
+      components: [
         row(
           new StringSelectMenuBuilder()
             .setCustomId("panel:open")
-            .setPlaceholder("Change an agent's model or permissions…")
+            .setPlaceholder("Change an agent…")
             .addOptions(agents.map((agent) => ({ label: agent.name, value: agent.id }))),
         ),
-      );
-    rows.push(
-      row(new RoleSelectMenuBuilder().setCustomId("panel:roles").setPlaceholder("Roles that can use your agents").setMinValues(0).setMaxValues(25).setDefaultRoles(access.roles.slice(0, 25))),
-      row(new UserSelectMenuBuilder().setCustomId("panel:people").setPlaceholder("People who can use your agents").setMinValues(0).setMaxValues(25).setDefaultUsers(access.users.slice(0, 25))),
-    );
-    if (agents.length) rows.push(row(new ButtonBuilder().setCustomId("panel:usage").setLabel("Usage").setStyle(ButtonStyle.Secondary)));
-    return { content: content.slice(0, 1900), components: rows };
+        row(new ButtonBuilder().setCustomId("panel:home").setLabel("Back").setStyle(ButtonStyle.Secondary)),
+      ],
+    };
   }
 
   private async agentView(agent: Agent, note?: string): Promise<View> {
@@ -179,12 +204,7 @@ export class AgentsPanel {
             .addOptions(options.map((option) => ({ ...option, default: option.value === (agent.model ?? "default") }))),
         ),
         row(
-          new StringSelectMenuBuilder()
-            .setCustomId(`panel:permission:${agent.id}`)
-            .addOptions(Object.entries(LEVELS).map(([value, level]) => ({ ...level, value, default: value === agent.permission }))),
-        ),
-        row(
-          new ButtonBuilder().setCustomId("panel:home").setLabel("Back").setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId("panel:models").setLabel("Back").setStyle(ButtonStyle.Secondary),
           new ButtonBuilder().setCustomId(`panel:default:${agent.id}`).setLabel(isDefault ? "Answers by default" : "Make default").setStyle(ButtonStyle.Secondary).setDisabled(isDefault),
         ),
       ],

@@ -1,4 +1,4 @@
-import { withinCeiling, type AgentRunner, type Ceiling, type ModelOption, type Provider, type TurnResult, type Usage } from "../agents/types.js";
+import type { AgentRunner, Ceiling, Level, ModelOption, Provider, TurnResult, Usage } from "../agents/types.js";
 import type { Projects } from "../projects.js";
 import type { AgentHost, HostTurn } from "./types.js";
 
@@ -9,9 +9,14 @@ export class LocalHost implements AgentHost {
   constructor(
     private readonly runners: Partial<Record<Provider, AgentRunner>>,
     private readonly folders: Projects,
-    /** Enforced here, on the machine that runs the agents, whatever AgentDock decides. */
-    readonly allows: Ceiling = "full",
+    /** The bot's level, read at each turn so a change in /agents applies from the next one. */
+    private readonly level: () => Level = () => "ask",
   ) {}
+
+  /** Read only withholds every tool that changes anything; other levels work through approvals. */
+  get allows(): Ceiling {
+    return this.level() === "read" ? "read" : "full";
+  }
 
   get providers(): Provider[] {
     return Object.keys(this.runners) as Provider[];
@@ -50,9 +55,9 @@ export class LocalHost implements AgentHost {
       signal,
       handlers: {
         ...handlers,
-        // Anything above the ceiling is refused here and never offered for approval.
+        // At read only, anything that would change something is refused, never offered for approval.
         approve: (request, approvalSignal) =>
-          withinCeiling(ceiling, request.kind) ? handlers.approve(request, approvalSignal) : Promise.resolve("deny"),
+          ceiling === "read" ? Promise.resolve("deny") : handlers.approve(request, approvalSignal),
       },
     });
   }

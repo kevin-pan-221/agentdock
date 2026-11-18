@@ -46,24 +46,26 @@ export interface TurnResult {
 }
 
 /**
- * The most a machine lets agents do, set by whoever runs it and enforced there, whatever
- * AgentDock approves: `read` (look and answer), `edits` (also change files), `full` (also run
- * commands and other tools).
+ * What a bot's agents may do, for everyone who can use it: `read` withholds every tool that
+ * changes anything; the rest decide which actions need approval in the thread.
  */
-export const CEILINGS = ["read", "edits", "full"] as const;
-export type Ceiling = (typeof CEILINGS)[number];
+export const LEVELS = ["read", "ask", "edits", "full"] as const;
+export type Level = (typeof LEVELS)[number];
 
-export const CEILING_NAMES: Record<Ceiling, string> = {
-  read: "reading only",
-  edits: "reading and editing files, no commands",
-  full: "everything, with approval",
+export const LEVEL_NAMES: Record<Level, { label: string; description: string }> = {
+  read: { label: "Read only", description: "Look at files and answer; nothing that changes anything" },
+  ask: { label: "Ask first", description: "Every command and file change needs approval" },
+  edits: { label: "Edits OK", description: "File changes go ahead; commands still ask" },
+  full: { label: "Full", description: "Never asks" },
 };
 
-/** Whether a machine with this ceiling lets a request go on to be approved at all. */
-export function withinCeiling(ceiling: Ceiling, kind: ApprovalRequest["kind"]): boolean {
-  if (ceiling === "full") return true;
-  return ceiling === "edits" && kind === "edit";
+/** The lower of two levels: what's set in Discord, held to the cap set on the machine. */
+export function capLevel(level: Level, max: Level | undefined): Level {
+  return max && LEVELS.indexOf(max) < LEVELS.indexOf(level) ? max : level;
 }
+
+/** What a runner's CLI is started with: everything, or only tools that read. */
+export type Ceiling = "read" | "edits" | "full";
 
 export interface ModelOption {
   /** What the agent's CLI takes as its model. */

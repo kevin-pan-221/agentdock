@@ -20,7 +20,7 @@ export interface Requester {
   id: string;
   member: Member;
 }
-import { CEILING_NAMES, clip } from "./agents/types.js";
+import { clip, LEVEL_NAMES, type Level } from "./agents/types.js";
 import type { Prompts } from "./discord/prompts.js";
 import { WorkingCard } from "./discord/card.js";
 import { ChatReply } from "./discord/render.js";
@@ -29,7 +29,7 @@ type StatusTag = "New" | "Working" | "Needs you" | "Done" | "Stopped" | "Failed"
 import { threadSink } from "./discord/voices.js";
 import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
-import type { Agent, PermissionLevel, Session, SessionStatus, Store } from "./store.js";
+import type { Agent, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
@@ -307,8 +307,7 @@ export class Router {
 
   /** One agent at a glance: where it runs, its settings, and what it's doing. */
   agentStatus(agent: Agent): string {
-    const allows = this.host.allows;
-    const level = { ask: "asks before commands and edits", edits: "edits without asking", full: "never asks" }[agent.permission];
+    const level = this.access.level;
     const sessions = this.store.sessionsForAgent(agent.id);
     const busy = sessions.filter((session) => this.active.has(`${session.threadId}:${agent.id}`));
     const now = busy.map((session) => {
@@ -320,7 +319,7 @@ export class Router {
       .slice(0, 5)
       .map((session) => `- <#${session.threadId}>${session.project ? ` · \`${session.project}\`` : ""} · ${session.status === "working" || session.status === "waiting" ? "stopped" : session.status}`);
     return [
-      `**${agent.name}** · model: ${agent.model ? `\`${agent.model}\`` : "its default"} · ${level}${allows !== "full" ? ` · this machine allows ${CEILING_NAMES[allows]}` : ""}`,
+      `**${agent.name}** · model: ${agent.model ? `\`${agent.model}\`` : "its default"} · ${LEVEL_NAMES[level].label.toLowerCase()}`,
       busy.length ? `**Working now**\n${now.join("\n")}` : "Not working on anything right now.",
       ...(recent.length ? [`**Recent threads**\n${recent.join("\n")}`] : []),
     ].join("\n");
@@ -396,11 +395,7 @@ export class Router {
       `[AgentDock: you are ${agent.name}, working for people in a Discord thread, where your replies are posted.`,
       "Discord can't show Markdown tables or links to local files: use short lists, and paths relative to the repository.",
       "To notify someone in the server, write @ and their name in plain text, like @amy (not <@...>).",
-      ...(allows === "read"
-        ? ["This machine only allows reading: you can't run commands or change files here, so say so rather than trying."]
-        : allows === "edits"
-          ? ["This machine allows changing files but not running commands: say so rather than trying to run one."]
-          : []),
+      ...(allows === "read" ? ["You can only read here: you can't run commands or change files, so say so rather than trying."] : []),
       "Other people's agents are bots in the server too: mention one the same way to hand it something.]",
     ].join(" ");
   }
@@ -532,7 +527,7 @@ export class Router {
         },
         approve: (request, signal) => {
           // Read the level fresh, so changing it takes effect mid-turn.
-          const level = this.store.agent(agent.id)?.permission ?? "ask";
+          const level = this.access.level;
           // Everyone the owner lets use the bot gets the level the owner set, Full included.
           if (autoApproves(level, request)) return Promise.resolve("allow");
           // The card must show what will run, but paths start at the directory, as in replies.
@@ -619,11 +614,8 @@ export class Router {
   }
 }
 
-/**
- * Whether an owner's own agent may go ahead without asking. Only ever for the owner's pings:
- * someone the agent is shared with still needs the owner to approve what runs on their machine.
- */
-export function autoApproves(level: PermissionLevel, request: Pick<ApprovalRequest, "kind">): boolean {
+/** Whether an action goes ahead without asking, at the bot's level. Read only never gets this far. */
+export function autoApproves(level: Level, request: Pick<ApprovalRequest, "kind">): boolean {
   return level === "full" || (level === "edits" && request.kind === "edit");
 }
 
