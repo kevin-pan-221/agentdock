@@ -21,7 +21,7 @@ The first run downloads about 35 MB; after that it starts in a second. Every com
 1. Open <https://discord.com/developers/applications> and click **New Application**. Its name is what people will @mention.
 2. Go to **Bot**, click **Reset Token**, and copy the token.
 3. Run `npx github:kevin-pan-221/agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents (and tells you if Claude Code still needs `/login`), asks which folder holds your repos (it suggests `~/code`, `~/Projects` or similar if you have one; each folder inside it is a directory agents can work in, and if you pick a single repo, that repo is the only one), who may use your bot and what its agents may do, and prints an invite link.
-4. Open the invite link to add your bot to a server. That needs the Manage Server permission there; otherwise send the link to someone who has it. The bot asks to read and send messages, create threads, and manage roles (only to give each of its agents an @name role, below).
+4. Open the invite link to add your bot to a server. That needs the Manage Server permission there; otherwise send the link to someone who has it. The bot asks to read and send messages, create threads, manage roles (only to give each of its agents an @name role, below) and manage channels (only to create the shared `#tasks` and `#alerts` when the server has none).
 5. Run `npx github:kevin-pan-221/agentdock start`. Your bot is online while that's running; stop it with Ctrl+C.
 
 Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; everything after is automatic. Every AgentDock bot's `/help` shows these steps, so anyone in the server can follow them.
@@ -36,7 +36,7 @@ Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; e
 
 Mention your bot anywhere with what you want, e.g. `@amy-agents fix the flaky login test`. It answers in a thread, and every task gets its own:
 
-- Every AgentDock bot in a server shares one `#tasks` and one `#alerts` channel, found by name. When a bot starts or joins a server and one is missing, it creates it if it has the Manage Channels permission (the invite doesn't ask for it); otherwise its owner sees what's missing in the bot's log and in `/agents settings`. When several channels share the name, every bot uses the oldest.
+- Every AgentDock bot in a server shares one `#tasks` and one `#alerts` channel, found by name. When a bot starts or joins a server and one is missing, it creates it with the Manage Channels permission the invite asks for. A bot added before the invite asked for it needs that permission granted to its role once (Server Settings → Roles); without it, its owner sees what's missing in the bot's log and in `/agents settings`. When several channels share the name, every bot uses the oldest.
 - With a `#tasks` channel, tasks are threads there. Ask in `#tasks` and the thread starts on your message; ask anywhere else and the thread opens in `#tasks` with a link back. Without one, the thread starts on your message.
 - Without one, the thread starts on your message.
 
