@@ -26,7 +26,7 @@ Each start fetches the latest version. Antigravity also needs `npx github:kevin-
 
 - **Ask:** mention the bot with a request, like `@kpan-agents fix the flaky login test`. Each task gets a thread in the shared `#tasks` channel; mention it again there to follow up.
 - **Pick an agent:** each agent has its own @name, like `@kpan-codex`. Start a message with two (`@kpan-codex @kpan-antigravity review this`) and both work in the thread. An agent named later in the message (`@kpan-codex work with @kpan-antigravity`) is only referred to: the first leads and brings the other in.
-- **Directory:** each thread works in one directory, a folder in your repos folder. Name it in the first request ("fix the login bug in shieldy") or the bot asks; reply with a name, `new my-app`, or `none` for work that needs no repo.
+- **Directory:** each thread works in one directory, a folder in your repos folder. Unless there's only one, the bot asks in the thread: reply with a number from its list, a directory's exact name, `none` for work that needs no repo, or `new my-app`.
 - **Approvals and questions:** answer in the thread with `yes`, `no` or `always`, an option's number, or your own words.
 - **Phrases the bot handles itself:** `stop`, `status`, `thanks`, `work in shieldy`, `switch directory`.
 - **Other people's bots** work the same way, in the same threads. Agents can hand work to each other by mentioning them, three times in a row at most before a person steps in.

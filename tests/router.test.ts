@@ -424,31 +424,30 @@ test("with @name roles, agents know each other by them and a mention of one show
   assert.equal(h.turns[1]?.provider, "claude");
 });
 
-test("with several directories, the agent asks in chat and starts when someone replies with a name", async () => {
+test("with several directories, the agent asks in chat, listing them by number, and starts on an exact answer", async () => {
   const h = harness(["api", "web"]);
   await h.ping("amy", "tidy the styles");
   assert.equal(h.turns.length, 0);
-  assert.match(h.sent[0]?.content ?? "", /Which directory is this task in\? Every agent in this thread works there\. Reply with its name, `none` if this doesn't need one, or `new my-app`/);
-  assert.match(h.sent[0]?.content ?? "", /Recently changed: `api`, `web`\./);
+  assert.match(h.sent[0]?.content ?? "", /^Which directory is this task in\?.*\n- `none`: .*\n- `new my-app`: .*\n1\. `api`\n2\. `web`$/);
   assert.equal((h.sent[0] as { components?: unknown[] }).components, undefined, "no menu");
 
-  assert.equal(await h.say("bob", "web"), false, "someone else's reply isn't an answer");
-  assert.equal(await h.say("amy", "hmm, the one with the css"), true);
-  assert.match(h.replies.at(-1) ?? "", /I don't have a directory by that name\. Reply with one of `api`, `web`/);
+  assert.equal(await h.say("bob", "2"), false, "someone else's reply isn't an answer");
   assert.equal(await h.say("amy", "the WEB one"), true);
+  assert.match(h.replies.at(-1) ?? "", /That isn't one of the directories\. Reply with a number from the list, a directory's exact name, `none`/);
+  assert.equal(h.turns.length, 0, "no guess");
+  assert.equal(await h.say("amy", "2"), true);
   await h.settle();
   assert.equal(h.turns[0]?.project, "web");
   assert.match(h.turns[0]!.prompt, /tidy the styles$/);
   assert.equal(await h.say("amy", "web"), false, "nothing is waiting any more");
 });
 
-test("a request that names a directory goes straight there", async () => {
+test("a request that mentions a directory still asks: the wording never picks one", async () => {
   const h = harness(["api", "shieldy", "web"]);
   await h.ping("amy", "fix the login bug in shieldy");
   await h.settle();
-  assert.equal(h.turns[0]?.project, "shieldy");
-  assert.equal(h.sent.filter((message) => !(message as { embeds?: unknown[] }).embeds).length, 0, "no question");
-  assert.doesNotMatch(h.card()?.data.description ?? "", /lately/, "named, so no carried-over note");
+  assert.equal(h.turns.length, 0);
+  assert.equal(h.sent.filter((message) => /Which directory/.test(message.content)).length, 1);
 });
 
 test("'new my-app' in reply to the question makes the directory and starts there", async () => {
@@ -495,7 +494,8 @@ test("a new thread asks, even when the agent has worked in one directory lately"
 test("every agent in a thread works in the thread's directory, however it joins", async () => {
   const h = harness(["api", "shieldy", "web"]);
   h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
-  await h.ping("amy", "review the PRs in shieldy");
+  await h.ping("amy", "review the PRs");
+  await h.say("amy", "shieldy");
   await h.settle();
   assert.equal(h.turns[0]?.project, "shieldy");
 
@@ -511,7 +511,7 @@ test("every agent in a thread works in the thread's directory, however it joins"
   await h.settle();
   assert.equal(h.turns[1]?.provider, "claude");
   assert.equal(h.turns[1]?.project, "shieldy");
-  assert.equal(h.sent.filter((message) => /Which directory/.test(message.content)).length, 0, "never asked");
+  assert.equal(h.sent.filter((message) => /Which directory/.test(message.content)).length, 1, "asked only for the first");
 });
 
 test("'none' runs a request that needs no directory in a scratch folder", async () => {
@@ -530,7 +530,7 @@ test("a mention that isn't an answer while the agent asks gets a reply and joins
   const h = harness(["api", "web"]);
   await h.ping("amy", "ask bubby some os questions");
   await h.ping("amy", "about scheduling");
-  assert.match(h.replies.at(-1) ?? "", /I'll start once I know where \*\*amy's Codex\*\* should work\. Reply with a directory's name, `none`/);
+  assert.match(h.replies.at(-1) ?? "", /I'll start once I know where \*\*amy's Codex\*\* should work\. Reply with a number from the list or a directory's name, `none`/);
   assert.equal(h.sent.filter((message) => /Which directory/.test(message.content)).length, 1, "asked once");
   assert.equal(await h.say("amy", "none"), true);
   await h.settle();
