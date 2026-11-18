@@ -11,6 +11,7 @@ import {
   type TextChannel,
 } from "discord.js";
 import { Access } from "./access.js";
+import { agentdock } from "./command.js";
 import { antigravitySignedIn, AntigravityRunner, findAntigravity } from "./agents/antigravity.js";
 import { ClaudeRunner } from "./agents/claude.js";
 import { findClaude, installClaudeSdk, loadClaudeSdk, type ClaudeSdk } from "./agents/claudeSdk.js";
@@ -87,8 +88,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     runners.codex = new CodexRunner(new CodexAppServer(resolveCommand(settings.codexPath, "codex") ?? settings.codexPath), undefined);
   if (settings.agents.includes("antigravity")) {
     const runtime = findAntigravity(settings.antigravityPath);
-    if (!runtime) console.warn("Antigravity isn't installed here. Run `agentdock install antigravity`.");
-    else if (!antigravitySignedIn()) console.warn("Antigravity isn't signed in here. Run `agentdock login antigravity`.");
+    if (!runtime) console.warn(`Antigravity isn't installed here. Run \`${agentdock("install antigravity")}\`.`);
+    else if (!antigravitySignedIn()) console.warn(`Antigravity isn't signed in here. Run \`${agentdock("login antigravity")}\`.`);
     runners.antigravity = new AntigravityRunner(runtime);
   }
   const host = new LocalHost(runners, new Projects(settings.projectsDir), () => access.level);
@@ -140,7 +141,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     for (const agent of store.agents()) void router.models(agent).catch(() => {});
     const guilds = [...ready.guilds.cache.values()].map((guild) => guild.name);
     console.log(
-      `Ready as ${ready.user.tag}: ${store.agents().map((agent) => agent.name).join(", ") || "no agents"}, in ${guilds.join(", ") || "no servers yet (use the invite link from `agentdock setup`)"}.`,
+      `Ready as ${ready.user.tag}: ${store.agents().map((agent) => agent.name).join(", ") || "no agents"}, in ${guilds.join(", ") || `no servers yet (use the invite link from \`${agentdock("invite")}\`)`}.`,
     );
   });
 
@@ -370,9 +371,9 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     const message = error instanceof Error ? error.message : String(error);
     console.error(
       /disallowed intents/i.test(message)
-        ? "Discord refused the Message Content setting. Run `agentdock setup` again, or turn on Message Content Intent on the bot's page in the developer portal."
+        ? `Discord refused the Message Content setting. Run \`${agentdock("setup")}\` again, or turn on Message Content Intent on the bot's page in the developer portal.`
         : /invalid token/i.test(message)
-          ? "Discord didn't accept the saved bot token. Run `agentdock setup` again with a new one."
+          ? `Discord didn't accept the saved bot token. Run \`${agentdock("setup")}\` again with a new one.`
           : `Couldn't log in to Discord: ${message}`,
     );
     await shutdown(1);

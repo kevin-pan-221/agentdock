@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { clip, type AgentRunner, type ApprovalDecision, type ModelOption, type TurnOptions, type TurnResult } from "./types.js";
+import { agentdock } from "../command.js";
 
 type Json = Record<string, unknown>;
 
@@ -213,7 +214,7 @@ async function connect(runtime: AntigravityRuntime, home: string, browser: "open
   try {
     await connection.request("initialize", CLIENT);
     await new Promise<void>((resolve, reject) => {
-      if (!onSignInUrl) signInNeeded = () => reject(new Error("Antigravity isn't signed in on this machine. Run `agentdock login antigravity` there."));
+      if (!onSignInUrl) signInNeeded = () => reject(new Error(`Antigravity isn't signed in on this machine. Run \`${agentdock("login antigravity")}\` there.`));
       connection.request("authenticate", { methodId: "oauth-personal" }).then(() => resolve(), reject);
     });
     return connection;
@@ -278,7 +279,7 @@ export class AntigravityRunner implements AgentRunner {
   private async start(): Promise<AcpConnection> {
     const current = await this.connection?.catch(() => undefined);
     if (current?.alive) return current;
-    if (!this.runtime) throw new Error("Antigravity isn't installed on this machine. Run `agentdock install antigravity` there.");
+    if (!this.runtime) throw new Error(`Antigravity isn't installed on this machine. Run \`${agentdock("install antigravity")}\` there.`);
     this.connection = connect(this.runtime, this.home, "never");
     this.connection.catch(() => (this.connection = undefined));
     return this.connection;
