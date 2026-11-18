@@ -71,6 +71,14 @@ function tableItem(header: string[], row: string[]): string {
 }
 
 function prose(line: string, options: FormatOptions): string {
+  // URL paths can contain the project's name too. Keep them out of local-path and
+  // mention rewriting, including URLs inside Markdown links and autolinks.
+  return line.split(/(https?:\/\/[^\s<>`]+)/gi)
+    .map((part, index) => index % 2 ? part : localProse(part, options))
+    .join("");
+}
+
+function localProse(line: string, options: FormatOptions): string {
   let text = line
     // [label](file:///abs/path#L3-L5) or [label](/abs/path) → `short/path:3-5`
     .replace(/\[([^\]\n]*)\]\(((?:file:\/\/)?\/[^)\s]+)\)/g, (_, _label: string, target: string) => `\`${shortPath(target, options.project)}\``)
