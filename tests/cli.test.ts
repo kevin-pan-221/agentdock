@@ -50,3 +50,13 @@ test("a typed folder may use ~, be relative, or be home-relative written like an
   assert.equal(resolveFolder("'~/Desktop/Projects'", home, "/"), projects, "quotes from a pasted path");
   assert.equal(resolveFolder("/nowhere/at/all", home, "/"), undefined);
 });
+
+test("/alerts connect requires the channel its alerts go to", async () => {
+  const { COMMANDS } = await import("../src/discord/commands.js");
+  const alerts = COMMANDS.find((command) => command.name === "alerts") as { options?: { name: string; options?: { name: string; type: number; required?: boolean }[] }[] };
+  const connect = alerts.options?.find((option) => option.name === "connect");
+  assert.deepEqual(connect?.options?.map(({ name, type, required }) => ({ name, type, required })), [
+    { name: "repo", type: 3, required: true },
+    { name: "channel", type: 7, required: true },
+  ]);
+});
