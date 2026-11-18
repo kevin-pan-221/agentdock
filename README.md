@@ -37,7 +37,11 @@ Mention your bot anywhere with what you want, e.g. `@amy-agents fix the flaky lo
 
 Mention it again in the thread to follow up. Mention two bots in one message and both work in that same thread. A bot's agents work in as many threads at once as you like: Claude in two, or Antigravity in one and Claude in another. Picking the bot's role from autocomplete (it has the same name) works too.
 
+Your request gets a ✅ when an agent starts on it, or ⏳ if the agent is still busy in that thread (it swaps to ✅ when your turn comes).
+
 A few short phrases are handled by the bot itself rather than passed to the agent:
+
+- `thanks`, `nice work`, `lgtm` and the like: a ❤️, without spending an agent turn on it.
 
 - `stop`: stops it.
 - `status` or `what are you doing?`: while it's working, how long and what it's doing.

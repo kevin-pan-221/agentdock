@@ -7,6 +7,8 @@ import type { Provider } from "./agents/types.js";
  */
 export type Intent =
   | { kind: "stop" }
+  /** Appreciation: answered with a heart, without spending an agent turn on it. */
+  | { kind: "thanks" }
   | { kind: "status" }
   /** No directory: show the picker. */
   | { kind: "switch"; directory?: string }
@@ -17,6 +19,10 @@ const FOLDER = String.raw`(?:directory|folder|dir|repo|project)`;
 
 const PATTERNS: [RegExp, (match: RegExpMatchArray) => Intent][] = [
   [/^(?:stop|cancel|abort|halt|never ?mind|stop (?:it|that|working))$/i, () => ({ kind: "stop" })],
+  [
+    /^(?:thanks?(?: you)?(?: so much)?|thx|ty|tysm|ty ?vm|cheers|nice(?: work| job| one)?|great(?: work| job)?|good (?:job|work|bot)|well done|awesome|amazing|perfect|love it|lgtm|looks good(?: to me)?|🙏|❤️|👍|🎉)(?: [!.]*)?$/iu,
+    () => ({ kind: "thanks" }),
+  ],
   [
     /^(?:status|progress|what(?:'s| is) (?:your|the) (?:status|progress)|what are you (?:doing|working on|up to)|how(?:'s| is) it going|how far along are you|are you done(?: yet)?)$/i,
     () => ({ kind: "status" }),

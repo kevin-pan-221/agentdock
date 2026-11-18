@@ -84,6 +84,8 @@ function harness(projects: string[], options: { online?: boolean; allows?: "read
   const general = { id: "general", isThread: () => false };
   let nextId = 200;
   const started: string[] = [];
+  /** Reactions the bot put on each request, as "text:emoji" ("-" for removed). */
+  const reactions: string[] = [];
   const ping = async (userId: string, text: string, roles = ["role"], channel: unknown = thread) => {
     const message = {
       id: String(nextId++),
@@ -92,7 +94,11 @@ function harness(projects: string[], options: { online?: boolean; allows?: "read
       member: { roles },
       channel,
       reply: async ({ content }: { content: string }) => void replies.push(content),
-      react: async () => {},
+      react: async (emoji: string) => void reactions.push(`${text}:${emoji}`),
+      client: { user: { id: "999" } },
+      reactions: {
+        cache: new Map([["⏳", { get me() { return reactions.includes(`${text}:⏳`); }, users: { remove: async () => void reactions.push(`${text}:-⏳`) } }]]),
+      },
       startThread: async ({ name }: { name: string }) => (started.push(name), thread),
     } as unknown as Message;
     await router.handle(message, store.agent(amysCodex.id)!, text, { id: userId, member: { roles } as never }, async () => {
@@ -101,7 +107,7 @@ function harness(projects: string[], options: { online?: boolean; allows?: "read
     });
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
+  return { store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -488,4 +494,21 @@ test("one bot's agents work in several threads at once: the same agent twice, or
   );
   assert.deepEqual(h.router.busyIn(h.store.agent("codex")!).sort(), ["thread1", "thread2"]);
   assert.deepEqual(h.router.busyIn(claude), ["thread3"]);
+});
+
+test("requests get ✅ when the agent starts, ⏳ while queued (then ✅), and thanks get ❤️ without a turn", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "fix the login test");
+  await h.settle();
+  await h.ping("amy", "and add a test");
+  await h.ping("amy", "thanks!");
+  await h.settle();
+  assert.deepEqual(h.reactions, ["fix the login test:✅", "and add a test:⏳", "thanks!:❤️"]);
+  assert.equal(h.turns.length, 1, "thanks didn't start a turn or join the queue");
+
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  await h.settle();
+  assert.equal(h.turns.length, 2);
+  assert.deepEqual(h.reactions.slice(3), ["and add a test:-⏳", "and add a test:✅"], "the queued request swaps ⏳ for ✅ when it starts");
 });
