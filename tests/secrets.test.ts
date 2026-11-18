@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { maskSecrets, registerSecret } from "../src/secrets.js";
 
 // Shaped like real ones, but made up.
-const botToken = ["MTU3MTI5Mjg3MDgxMDI3MTc4NA", "GkRGSf", "t4NsVLKXPMjZWzcwq_G5dwonlTJqOuyJunoPZw"].join(".");
+// Made up: a Discord token's shape (base64 app ID, timestamp, signature), never a real one.
+const botToken = ["MTIzNDU2Nzg5MDEyMzQ1Njc4", "AbCdEf", "fakeSignatureForTestsOnly_0123456789ab"].join(".");
 
 test("a bot token in an approval card is masked", () => {
   const command = `curl -i -X PUT -H "Authorization: Bot ${botToken}" https://discord.com/api/v10/channels/1/thread-members/2`;
