@@ -41,7 +41,7 @@ A card shows which agent and model is working, in which directory, and what it's
 - **What agents may do:** Read only, Ask first (the default), Edits OK, or Full.
 - Each agent's model, the default agent, and plan usage.
 
-`/agents disable agent:@kpan-codex` turns one agent off, keeping its setup; `/agents enable` turns it back on. `start --max edits` caps the level on your machine, so nothing set in Discord can go beyond it.
+`/agents disable agent:@kpan-codex` turns one agent off, keeping its setup; `/agents enable` turns it back on. `/agents rename name:orbit` makes the agents `@orbit-codex` and so on, and the bot `orbit-agents` in each server (the username itself only changes in the developer portal); renaming to the bot's own name undoes it. `start --max edits` caps the level on your machine, so nothing set in Discord can go beyond it.
 
 Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 
