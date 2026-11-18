@@ -1,109 +1,60 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
-
 # AgentDock
 
-Your own Discord bot for the coding agents on your machine. Mention it in a server with what you want done, and your Claude Code, Codex or Antigravity does it, answering in a thread like another person would.
+Your own Discord bot for the coding agents on your machine. Mention it with what you want done, and your Claude Code, Codex or Antigravity does it, answering in a thread like a teammate.
 
-Each person runs their own bot on their own machine, with their own agent logins. Nothing passes through a shared server: your bot talks to Discord directly, and your logins never leave your machine.
+Each person runs their own bot on their own machine, with their own agent logins. There's no shared server: your bot talks to Discord directly.
 
-## Getting your bot
+## Setup
 
-You need Node 22.13+ and at least one agent installed and signed in (`claude`, `codex`, or Antigravity).
+You need Node 22.13+ and at least one agent installed and signed in: `claude`, `codex`, or Antigravity.
 
-There's nothing to install first: `npx` fetches AgentDock and runs it.
+1. At <https://discord.com/developers/applications>, click **New Application** (its name is what people @mention), then under **Bot**, **Reset Token** and copy it.
+2. Run setup and paste the token. It stays on your machine, in `~/.agentdock/`.
+   ```sh
+   npx github:kevin-pan-221/agentdock setup
+   ```
+   Setup finds your agents, asks which folder holds your repos, who may use the bot and what its agents may do, and prints an invite link.
+3. Open the invite link to add the bot to a server (needs Manage Server there).
+4. Start it. It's online while this runs.
+   ```sh
+   npx github:kevin-pan-221/agentdock start
+   ```
 
-```sh
-npx github:kevin-pan-221/agentdock setup
-```
+Each start fetches the latest version. Antigravity also needs `npx github:kevin-pan-221/agentdock install antigravity` and `… login antigravity`. To type plain `agentdock` instead, run `npm install -g github:kevin-pan-221/agentdock` once.
 
-The first run downloads about 35 MB; after that it starts in a second. Every command below starts with `npx github:kevin-pan-221/agentdock`; AgentDock's own messages print the full command to copy.
+## Using it
 
-1. Open <https://discord.com/developers/applications> and click **New Application**. Its name is what people will @mention.
-2. Go to **Bot**, click **Reset Token**, and copy the token.
-3. Run `npx github:kevin-pan-221/agentdock setup` and paste the token when asked. It's saved only on your machine (`~/.agentdock/bot.json`, readable only by you). Setup checks the token, turns on the one Discord setting the bot needs, finds your agents (and tells you if Claude Code still needs `/login`), asks which folder holds your repos (it suggests `~/code`, `~/Projects` or similar if you have one; each folder inside it is a directory agents can work in, and if you pick a single repo, that repo is the only one), who may use your bot and what its agents may do, and prints an invite link.
-4. Open the invite link to add your bot to a server. That needs the Manage Server permission there; otherwise send the link to someone who has it. The bot asks to read and send messages, create threads, manage roles (only to give each of its agents an @name role, below) and manage channels (only to create the shared `#tasks` and `#alerts` when the server has none).
-5. Run `npx github:kevin-pan-221/agentdock start`. Your bot is online while that's running; stop it with Ctrl+C.
+- **Ask:** mention the bot with a request, like `@kpan-agents fix the flaky login test`. Each task gets a thread in the shared `#tasks` channel; mention it again there to follow up.
+- **Pick an agent:** each agent has its own @name, like `@kpan-codex`. Start a message with two (`@kpan-codex @kpan-antigravity review this`) and both work in the thread. An agent named later in the message (`@kpan-codex work with @kpan-antigravity`) is only referred to: the first leads and brings the other in.
+- **Directory:** each thread works in one directory, a folder in your repos folder. Name it in the first request ("fix the login bug in shieldy") or the bot asks; reply with a name, `new my-app`, or `none` for work that needs no repo.
+- **Approvals and questions:** answer in the thread with `yes`, `no` or `always`, an option's number, or your own words.
+- **Phrases the bot handles itself:** `stop`, `status`, `thanks`, `work in shieldy`, `switch directory`.
+- **Other people's bots** work the same way, in the same threads. Agents can hand work to each other by mentioning them, three times in a row at most before a person steps in.
 
-Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; everything after is automatic. Every AgentDock bot's `/help` shows these steps, so anyone in the server can follow them.
+A card shows which agent and model is working, in which directory, and what it's doing, never the raw commands. Anything that looks like a secret is masked before it's posted.
 
-**Claude Code** and **Codex** are used as you've installed them: AgentDock runs your own `claude` and `codex`, with their logins. Install them first if you want your bot to use them (AgentDock looks on your PATH and where installers and nvm put them; `--claude-path` and `--codex-path` point to them otherwise). For Claude, AgentDock also adds Anthropic's Agent SDK to `~/.agentdock` the first time (about 60 MB, a few seconds), without the copy of Claude Code it would otherwise bundle.
+## Settings
 
-**Antigravity** needs Google's runtime and sign-in: `npx github:kevin-pan-221/agentdock install antigravity` (about 110 MB; skipped if Agent Director already installed it) and `npx github:kevin-pan-221/agentdock login antigravity`.
+`/agents settings` sets, for everyone alike:
 
-**Shorter commands:** install AgentDock once with `npm install -g github:kevin-pan-221/agentdock`, and then `agentdock setup`, `agentdock start` and the rest work as plain commands.
+- **Who can use the bot:** just you, everyone, or roles and people you pick.
+- **What agents may do:** Read only, Ask first (the default), Edits OK, or Full.
+- Each agent's model, the default agent, and plan usage.
 
-## Talking to it
-
-Mention your bot anywhere with what you want, e.g. `@amy-agents fix the flaky login test`. It answers in a thread, and every task gets its own:
-
-- Every AgentDock bot in a server shares one `#tasks` and one `#alerts` channel, found by name. When a bot starts or joins a server and one is missing, it creates it with the Manage Channels permission the invite asks for. A bot added before the invite asked for it needs that permission granted to its role once (Server Settings → Roles); without it, its owner sees what's missing in the bot's log and in `/agents settings`. When several channels share the name, every bot uses the oldest.
-- With a `#tasks` channel, tasks are threads there. Ask in `#tasks` and the thread starts on your message; ask anywhere else and the thread opens in `#tasks` with a link back. Without one, the thread starts on your message.
-- Without one, the thread starts on your message.
-
-Mention it again in the thread to follow up. Mention two bots in one message and both work in that same thread. A bot's agents work in as many threads at once as you like: Claude in two, or Antigravity in one and Claude in another. Picking the bot's role from autocomplete (it has the same name) works too.
-
-Your request gets a ✅ when an agent starts on it, or ⏳ if the agent is still busy in that thread (it swaps to ✅ when your turn comes).
-
-A few short phrases are handled by the bot itself rather than passed to the agent:
-
-- `thanks`, `nice work`, `lgtm` and the like: a ❤️, without spending an agent turn on it.
-
-- `stop`: stops it.
-- `status` or `what are you doing?`: while it's working, how long and what it's doing.
-- `use codex`, or `codex: fix the test`: which agent answers in this thread (Claude Code, Codex or Antigravity). `codex and antigravity: compare approaches` gives the request to both, side by side in the same thread.
-- `work in shieldy`, `new directory my-app`, `switch directory`: where it works in this thread.
-
-Each folder inside your projects folder is a directory, and each task thread works in one: the one its first request names ("fix the login bug in shieldy"), or the only one there is. Otherwise the bot asks once in the thread, and you reply with a name, `new my-app`, or `none` for work that needs no repo (questions, conversations), which runs in an empty scratch folder. Every agent in the thread works in that directory, however many you bring in; only `work in …` moves the thread. Agents start in that directory; at the Full level an agent can still run commands that reach outside it, so pick a lower level if that matters.
-
-When an agent wants to run a command or change files, you and whoever asked get an "Approval needed" card and answer in the thread: **yes**, **no**, or **always**. Questions from the agent work the same way: reply with an option's number or your own words.
-
-Each agent also gets its own @name in the server, from the bot's name without "agents": `kpan-agents` brings `@kpan-claude`, `@kpan-codex` and `@kpan-antigravity`, one for each agent picked at setup. Mention one to go straight to that agent; start with two (`@kpan-codex @kpan-antigravity review this`) and both work in one thread. Agents named later in the message are only referred to: in `@kpan-codex work with @kpan-antigravity on the PRs`, Codex leads and brings Antigravity in by mentioning it. The same goes for other people's bots. These are roles nobody holds, so mentioning one notifies no one. A bot added before this needs the Manage Roles permission granted once (Server Settings → Roles → its role), then a restart.
-
-A bot's own agents work together too: each knows the others on its bot by their @names, and when one mentions another in a finished reply, the bot hands it the reply in the same thread. With more than one of a bot's agents in a thread, each message starts with the agent's name.
-
-Several people's bots can work in one thread: mention each, or have one agent mention another's bot to hand it something. A bot brought in by another bot works for the person driving that thread, so it answers only if that person is on its owner's list; bots hand off at most three times in a row before a person has to step in.
-
-Anything that looks like a token, key or password is masked before the bot posts it, and the bot's own token always is. That catches the common shapes, not every secret.
-
-## Who can use your bot, and what its agents may do
-
-`/agents settings` on your bot (and setup) asks two things, which apply to everyone alike, you included:
-
-- **Who can use it:** just you, everyone in the server, or roles and people you pick.
-- **What agents may do:**
-  - **Read only:** look at files and answer. Tools that change anything aren't given to the agent at all.
-  - **Ask first** (the default): every command and file change needs approval in the thread.
-  - **Edits OK:** file changes go ahead; commands still ask.
-  - **Full:** never asks.
-
-When something needs approval, you or whoever asked answers in the thread. The same panel picks each agent's model and which one answers by default, and shows plan usage.
-
-To turn one agent off without removing it, use `/agents disable agent:@kpan-codex`; `/agents enable agent:@kpan-codex` turns it back on. Only you, the owner, can do this. It stays off across restarts and keeps its model, sessions and @name. While it's off, requests that name it are told so, requests that name no agent go to one that's on, and other agents can't hand it work; anything it was already working on, or had queued, still finishes.
-
-As a safety net in case your Discord account is ever taken over, `npx github:kevin-pan-221/agentdock start --max edits` (or `read`, `ask`) caps the level on your machine, so nothing set in Discord goes beyond it. `--max full` removes the cap.
+`/agents disable agent:@kpan-codex` turns one agent off, keeping its setup; `/agents enable` turns it back on. `start --max edits` caps the level on your machine, so nothing set in Discord can go beyond it.
 
 Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 
-While an agent works, the bot shows a small card: the agent, its model, the directory, and what it's doing in plain words ("running tests"), never the command itself. It ends as Done, Stopped or Couldn't finish, with the time taken.
-
 ## GitHub alerts
 
-`/alerts connect repo:<GitHub link> channel:#alerts` posts a repository's pull request activity (opened, merged, closed, reviews, review comments) in the channel or thread you pick, usually the shared `#alerts`. A repo posts in one place: to move it, `/alerts disconnect` it and connect it again with the new channel. It uses your `gh` login on your machine, so only you, the bot's owner, can set it up.
+`/alerts connect repo:<link> channel:#alerts` posts a repo's pull request activity to the channel you pick, using your `gh` login. Alerts are instant when the bot has **Manage Webhooks** in that channel and your login is an admin of the repo (`gh auth refresh -s admin:repo_hook`); otherwise the bot checks every couple of minutes while it runs, and says which side is missing what. `/alerts list` and `/alerts disconnect` manage them.
 
-Instant alerts need two separate things, one on each side:
+## Good to know
 
-- **Discord:** your bot needs the **Manage Webhooks** permission in that channel (for a thread, in the channel it's in). The invite doesn't ask for it, since it lets a bot post under any name; a server admin can grant it to your bot's role in Server Settings → Roles, or for one channel in its Edit Channel → Permissions. Being an admin of the repo on GitHub doesn't grant it.
-- **GitHub:** your `gh` login must be an admin of the repo, with the webhook scope (`gh auth refresh -s admin:repo_hook`).
-
-With both, GitHub posts straight to Discord: alerts arrive instantly, even while your bot is offline. Otherwise, including other people's public repos, your bot checks the repo every couple of minutes while it runs and catches up on what it missed after a restart, and `/alerts connect` says which side is missing what. Run it again with the same channel once that's fixed to switch to instant alerts; nothing is posted twice.
-
-`/alerts list` shows which is which; `/alerts disconnect` stops either.
-
-## Notes
-
-- Agents run as you, on your machine. Only add people you'd let work in your repositories.
-- If your bot restarts mid-task, that turn is marked stopped; mention the bot to continue its session.
-- `~/.agentdock/` holds your bot token, settings, state and Antigravity sign-in. Set `AGENTDOCK_HOME` to run a second bot with its own.
+- Agents run as you, on your machine. Only let in people you'd trust in your repos, and at the Full level an agent can run commands outside its directory.
+- The invite asks for Manage Roles (for the agents' @names) and Manage Channels (to create `#tasks` and `#alerts` if missing). A bot added before then needs them granted to its role once.
+- Claude Code and Codex are used as you've installed them. For Claude, AgentDock adds Anthropic's Agent SDK to `~/.agentdock` the first time (about 60 MB).
+- Set `AGENTDOCK_HOME` to run a second bot with its own settings.
 
 ## Development
 
@@ -111,4 +62,4 @@ With both, GitHub posts straight to Discord: alerts arrive instantly, even while
 npm run check   # lint, typecheck and tests
 ```
 
-See [ADR 0004](docs/adr/0004-a-bot-per-person.md) for why each person runs their own bot.
+[ADR 0004](docs/adr/0004-a-bot-per-person.md) explains why each person runs their own bot.

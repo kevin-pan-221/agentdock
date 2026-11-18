@@ -17,4 +17,4 @@ The bot is a single Node process that runs on the machine with the agents. It co
 
 ## Consequences
 
-The bot only works while that machine is on and the process is running, and it serves one machine. If several machines or a hosted bot are needed later, ADR 0001 and the [connector protocol draft](../connector-protocol-v1.md) are the starting point: the provider runners (`src/agents`) already sit behind one interface and would move into the connector unchanged.
+The bot only works while that machine is on and the process is running, and it serves one machine. If several machines or a hosted bot are needed later, [ADR 0001](0001-local-discord-agents.md) is the starting point: the provider runners (`src/agents`) already sit behind one interface and would move into the connector unchanged.
