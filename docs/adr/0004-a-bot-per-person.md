@@ -14,8 +14,8 @@ Each person runs their own Discord bot on their own machine. It holds their bot 
 - **The owner is the authority.** Access is the roles and people the owner picks in the bot's own `/agents` panel. Everyone on that list gets the permission level the owner set, and may answer approvals for their own requests; nobody else can approve anything on the owner's machine.
 - **One bot, several agents.** A thread uses the bot's default agent until someone says `use codex` (or `codex: …`). Each agent keeps its own session per thread.
 - **Bots work together through Discord itself.** Several bots mentioned in one message share one thread: the thread on that message, which Discord allows only one of. An agent hands work to another person's agent by mentioning that bot; the receiving bot treats it as a request from the person driving the thread (the last person to write there), so its owner's list decides, and it stops after three hand-offs in a row.
-- **The central bot is optional and light.** It shows the setup steps, keeps the shared channels, and posts GitHub alerts. It carries no agent traffic.
+- **There is no central bot.** Every bot's `/help` shows the setup steps, and GitHub alerts belong to each bot: its owner connects repos with their own `gh` login, and alerts post in the channel they're set up in, through a webhook where the bot may make one (instant, no bot needed) or by polling while the bot runs.
 
 ## Consequences
 
-Every user needs a Discord application, and a server gains one bot per person, each with its own `/agents`, `/status`, `/stop` and `/help`. A person's agents are online only while their own machine runs the bot. Bots need only message and thread permissions; nothing administrative.
+Every user needs a Discord application, and a server gains one bot per person, each with its own `/agents`, `/status`, `/stop` and `/help`. A person's agents, and their polled alerts, are online only while their own machine runs the bot. Bots need only message and thread permissions; Manage Webhooks in a channel is optional, for instant alerts there.

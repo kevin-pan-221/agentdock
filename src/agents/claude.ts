@@ -111,6 +111,7 @@ export class ClaudeRunner implements AgentRunner {
       });
       for await (const message of messages) {
         if ("session_id" in message && typeof message.session_id === "string") session = message.session_id;
+        if (message.type === "system" && message.subtype === "init") handlers.onModel?.(message.model);
         if (message.type === "stream_event" && message.parent_tool_use_id === null) {
           const event = message.event;
           if (event.type === "content_block_delta" && event.delta.type === "text_delta") handlers.onText(event.delta.text);

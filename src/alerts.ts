@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { APIEmbed, TextChannel, Webhook } from "discord.js";
+import type { APIEmbed, Webhook } from "discord.js";
 import type { Store } from "./store.js";
 
 const run = promisify(execFile);
@@ -60,15 +60,24 @@ export const gh: GhRunner = async (args) => {
 export type ConnectResult =
   | { outcome: "connected"; repo: string }
   | { outcome: "already"; repo: string; how: "webhook" | "watching" }
-  /** No webhook allowed, so AgentDock polls the repo instead; `payloadUrl` lets an admin make it instant. */
-  | { outcome: "watching"; repo: string; reason: string; payloadUrl: string; settingsUrl: string }
-  /** No GitHub CLI at all: only an admin pasting the webhook can work. */
-  | { outcome: "manual"; repo: string; reason: string; payloadUrl: string; settingsUrl: string };
+  /**
+   * No webhook possible, so the bot polls the repo instead. `manual` is there when this channel
+   * could take a webhook an admin of the repo adds by hand, for instant alerts.
+   */
+  | { outcome: "watching"; repo: string; reason: string; manual?: { payloadUrl: string; settingsUrl: string } };
+
+/** A channel alerts can go to: any text channel or thread the bot can post in. */
+export interface AlertChannel {
+  id: string;
+  /** Set when the bot may create webhooks here, for instant alerts that need no running bot. */
+  webhooks?: { fetch(): Promise<Map<string, Webhook>>; create(): Promise<Webhook> };
+}
 
 /**
- * Sends a repository's pull request activity to #alerts. Where AgentDock's GitHub login may add a
- * webhook, GitHub posts straight to a Discord channel webhook's `/github` endpoint. Elsewhere,
- * including public repos it doesn't administer, the RepoWatcher polls instead.
+ * Posts a repository's pull request activity to a channel. Where the owner's GitHub login may
+ * add a webhook and the bot may create one in the channel, GitHub posts straight to Discord and
+ * no bot needs to be running. Elsewhere, including public repos the owner doesn't administer,
+ * the RepoWatcher polls while the bot runs.
  */
 export class Alerts {
   constructor(
@@ -76,24 +85,30 @@ export class Alerts {
     private readonly runGh: GhRunner = gh,
   ) {}
 
-  async connect(input: string, channel: TextChannel): Promise<ConnectResult> {
+  async connect(input: string, channel: AlertChannel): Promise<ConnectResult> {
     const repo = parseRepo(input);
     if (!repo) throw new AlertError("Paste the repository's GitHub link, or write it as `owner/name`.");
     if (this.store.alertHook(repo) !== undefined) return { outcome: "already", repo, how: "webhook" };
-    const url = (await this.webhook(channel)).url;
-    const manual = { payloadUrl: `${url}/github`, settingsUrl: `https://github.com/${repo}/settings/hooks/new` };
-    try {
-      await this.addHook(repo, url);
-      // Connecting again once you're an admin upgrades a watched repo to an instant one.
-      this.store.unwatchRepo(repo);
-      return { outcome: "connected", repo };
-    } catch (error) {
-      if (!(error instanceof AlertError)) throw error;
-      if (error.kind === "no-gh") return { outcome: "manual", repo, reason: error.message, ...manual };
-      if (this.store.watchedRepos().some((watched) => watched.repo === repo)) return { outcome: "already", repo, how: "watching" };
-      await this.startWatching(repo);
-      return { outcome: "watching", repo, reason: error.message, ...manual };
+    const watching = this.store.watchedRepos().some((watched) => watched.repo === repo);
+    if (channel.webhooks) {
+      const url = (await this.webhook(channel.id, channel.webhooks)).url;
+      const manual = { payloadUrl: `${url}/github`, settingsUrl: `https://github.com/${repo}/settings/hooks/new` };
+      try {
+        await this.addHook(repo, url, channel.id);
+        // Connecting again once you're an admin upgrades a watched repo to an instant one.
+        this.store.unwatchRepo(repo);
+        return { outcome: "connected", repo };
+      } catch (error) {
+        if (!(error instanceof AlertError)) throw error;
+        if (error.kind === "no-gh") throw new AlertError("Alerts need the GitHub CLI on my owner's machine: install `gh` there and run `gh auth login`.");
+        if (watching) return { outcome: "already", repo, how: "watching" };
+        await this.startWatching(repo, channel.id);
+        return { outcome: "watching", repo, reason: error.message, manual };
+      }
     }
+    if (watching) return { outcome: "already", repo, how: "watching" };
+    await this.startWatching(repo, channel.id);
+    return { outcome: "watching", repo, reason: "I can't create webhooks in this channel (that needs the Manage Webhooks permission here)." };
   }
 
   async disconnect(input: string): Promise<boolean> {
@@ -111,25 +126,26 @@ export class Alerts {
     return true;
   }
 
-  /** Every connected repo and how its alerts arrive. */
-  repos(): { repo: string; how: "webhook" | "watching" }[] {
+  /** Every connected repo, where its alerts go, and how they arrive. */
+  repos(): { repo: string; channelId: string | null; how: "webhook" | "watching" }[] {
     return [
-      ...this.store.alertRepos().map((repo) => ({ repo, how: "webhook" as const })),
-      ...this.store.watchedRepos().map(({ repo }) => ({ repo, how: "watching" as const })),
+      ...this.store.alertRepos().map(({ repo, channelId }) => ({ repo, channelId, how: "webhook" as const })),
+      ...this.store.watchedRepos().map(({ repo, channelId }) => ({ repo, channelId, how: "watching" as const })),
     ].sort((a, b) => a.repo.localeCompare(b.repo));
   }
 
-  /** The bot's webhook on #alerts, made the first time; watched repos post through it too. */
-  async webhook(channel: TextChannel): Promise<Webhook> {
-    const savedId = this.store.setting("alertsWebhookId");
-    const existing = savedId ? (await channel.fetchWebhooks()).get(savedId) : undefined;
+  /** The bot's webhook in a channel, made the first time. */
+  private async webhook(channelId: string, webhooks: NonNullable<AlertChannel["webhooks"]>): Promise<Webhook> {
+    const key = `alertsWebhook:${channelId}`;
+    const savedId = this.store.setting(key);
+    const existing = savedId ? (await webhooks.fetch()).get(savedId) : undefined;
     if (existing?.token) return existing;
-    const created = await channel.createWebhook({ name: "GitHub", reason: "Pull request alerts" });
-    this.store.setSetting("alertsWebhookId", created.id);
+    const created = await webhooks.create();
+    this.store.setSetting(key, created.id);
     return created;
   }
 
-  private async addHook(repo: string, url: string) {
+  private async addHook(repo: string, url: string, channelId: string) {
     const args = [
       "api",
       "--method",
@@ -147,11 +163,11 @@ export class Alerts {
     ];
     const created = JSON.parse(await this.runGh(args)) as { id?: number };
     if (typeof created.id !== "number") throw new AlertError("GitHub didn't return a webhook ID.");
-    this.store.setAlertHook(repo, created.id);
+    this.store.setAlertHook(repo, created.id, channelId);
   }
 
   /** Starts from the repo's newest event, so connecting doesn't replay old activity. */
-  private async startWatching(repo: string) {
+  private async startWatching(repo: string, channelId: string) {
     try {
       await this.runGh(["api", `repos/${repo}`, "--jq", ".full_name"]);
     } catch (error) {
@@ -160,7 +176,7 @@ export class Alerts {
       throw error;
     }
     const events = JSON.parse(await this.runGh(["api", `repos/${repo}/events?per_page=1`])) as GitHubEvent[];
-    this.store.watchRepo(repo, events[0]?.id ?? null);
+    this.store.watchRepo(repo, events[0]?.id ?? null, channelId);
   }
 }
 
@@ -247,7 +263,8 @@ export class RepoWatcher {
 
   constructor(
     private readonly store: Store,
-    private readonly post: (embeds: APIEmbed[]) => Promise<void>,
+    /** Posts to the channel the repo was connected in. */
+    private readonly post: (channelId: string, embeds: APIEmbed[]) => Promise<void>,
     private readonly runGh: GhRunner = gh,
     private readonly intervalMs = 120_000,
   ) {}
@@ -267,7 +284,7 @@ export class RepoWatcher {
     try {
       for (const watched of this.store.watchedRepos()) {
         try {
-          await this.poll(watched.repo, watched.lastEventId);
+          if (watched.channelId) await this.poll(watched.repo, watched.lastEventId, watched.channelId);
           this.failing.delete(watched.repo);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -280,7 +297,7 @@ export class RepoWatcher {
     }
   }
 
-  private async poll(repo: string, lastEventId: string | null) {
+  private async poll(repo: string, lastEventId: string | null, channelId: string) {
     const events = JSON.parse(await this.runGh(["api", `repos/${repo}/events?per_page=100`])) as GitHubEvent[];
     const newest = events[0]?.id;
     if (!newest) return;
@@ -301,7 +318,7 @@ export class RepoWatcher {
     const shown = skipped > 0 ? embeds.slice(-MAX_PER_POLL) : embeds;
     if (skipped > 0) shown.unshift({ description: `-# ${skipped} earlier pull request updates on ${repo} aren't shown.` });
     // Discord takes up to 10 embeds per message.
-    for (let start = 0; start < shown.length; start += 10) await this.post(shown.slice(start, start + 10));
+    for (let start = 0; start < shown.length; start += 10) await this.post(channelId, shown.slice(start, start + 10));
     this.store.watchRepo(repo, newest);
   }
 }

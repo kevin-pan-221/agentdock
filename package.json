@@ -6,8 +6,8 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "start": "node --env-file=.env --import tsx src/index.ts",
-    "dev": "node --env-file=.env --import tsx --watch src/index.ts",
+    "start": "node --import tsx src/cli.ts start",
+    "dev": "node --import tsx --watch src/cli.ts start",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "tsx --test tests/*.test.ts",

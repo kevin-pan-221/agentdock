@@ -30,6 +30,8 @@ export type Answers = Record<string, string[]>;
 export interface TurnHandlers {
   /** Streamed assistant text, in order. */
   onText(delta: string): void;
+  /** The model actually answering, once the CLI says (it may differ from what was asked for). */
+  onModel?(model: string): void;
   /** A one-line summary of a tool call, e.g. "Running `npm test`". */
   onActivity(summary: string): void;
   approve(request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision>;

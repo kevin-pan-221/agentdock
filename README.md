@@ -24,7 +24,7 @@ The first run downloads about 300 MB (most of it is Claude Code, which Anthropic
 4. Open the invite link to add your bot to a server. That needs the Manage Server permission there; otherwise send the link to someone who has it. The bot asks only to read and send messages and to create threads.
 5. Run `agentdock start`. Your bot is online while that's running.
 
-Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; everything after is automatic. In a server with the central AgentDock bot, `/setup` shows these steps.
+Discord doesn't let one bot create another, so steps 1 and 2 are done by hand; everything after is automatic. Every AgentDock bot's `/help` shows these steps, so anyone in the server can follow them.
 
 **Antigravity** needs Google's runtime and sign-in: `agentdock install antigravity` (about 110 MB; skipped if Agent Director already installed it) and `agentdock login antigravity`.
 
@@ -54,17 +54,18 @@ Only you, at first. `/agents` on your bot opens a private panel where you pick:
 
 `agentdock setup` also asks for a ceiling that Discord can't raise: `--allow read` (look and answer), `edits` (also change files), or `full` (also run commands, each approved in Discord).
 
-Other commands: `/status`, `/stop`, `/help`.
+Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 
-## The central AgentDock bot (optional)
+While an agent works, the bot shows a small card: the agent, its model, the directory, and what it's doing in plain words ("running tests"), never the command itself. It ends as Done, Stopped or Couldn't finish, with the time taken.
 
-A server can also run one small shared bot (`npm start`, with `DISCORD_TOKEN` in `.env`). It doesn't run agents or see their messages. It:
+## GitHub alerts
 
-- shows the setup steps (`/setup`),
-- creates the `#tasks` and `#alerts` channels,
-- posts GitHub pull request activity to `#alerts` (`/alerts connect repo:<GitHub link>`, owner only): instantly through a webhook where the owner's `gh` login is an admin of the repo, otherwise by checking the repo every couple of minutes.
+`/alerts connect repo:<GitHub link>` posts a repository's pull request activity (opened, merged, closed, reviews, review comments) in the channel where you run it. It uses your `gh` login on your machine, so only you, the bot's owner, can set it up.
 
-Set `AGENTDOCK_COMMAND` in `.env` to how people run the command line (e.g. `npx @you/agentdock`) so `/setup` shows the right command.
+- If your bot may manage webhooks in that channel and your login is an admin of the repo, AgentDock adds a webhook: alerts arrive instantly, even while your bot is offline. GitHub may first need `gh auth refresh -s admin:repo_hook`.
+- Otherwise, including other people's public repos, your bot checks the repo every couple of minutes while it runs and catches up on what it missed after a restart.
+
+`/alerts list` shows which is which; `/alerts disconnect` stops either.
 
 ## Notes
 
