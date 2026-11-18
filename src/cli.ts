@@ -1,5 +1,4 @@
 import { aliasName } from "./discord/aliases.js";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,6 +9,7 @@ import { antigravitySignedIn, findAntigravity, signInToAntigravity } from "./age
 import { installAntigravity } from "./agents/antigravity-install.js";
 import { ClaudeRunner } from "./agents/claude.js";
 import { findClaude, installClaudeSdk, loadClaudeSdk } from "./agents/claudeSdk.js";
+import { resolveCommand } from "./agents/locate.js";
 import { LEVEL_NAMES, LEVELS, PROVIDER_NAMES, PROVIDERS, type Level, type Provider } from "./agents/types.js";
 import type { Audience } from "./access.js";
 import { Store } from "./store.js";
@@ -212,7 +212,7 @@ async function chooseAgents(flag: string | undefined, codexPath: string, claudeP
   const found: Provider[] = [];
   if (findClaude(claudePath)) found.push("claude");
   else if (existsSync(join(homedir(), ".claude"))) console.log(`\nClaude Code isn't installed here, so your bot can't use it yet. ${INSTALL_CLAUDE.replace("start AgentDock", "run setup")}`);
-  if (installed(codexPath)) found.push("codex");
+  if (resolveCommand(codexPath, "codex")) found.push("codex");
   if (findAntigravity(antigravityPath)) found.push("antigravity");
   if (!process.stdin.isTTY || !found.length) return found;
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
@@ -229,41 +229,93 @@ function workingIn(projectsDir: string): string {
   return new Projects(projectsDir).single ? `Agents work in ${projectsDir}.` : `Agents work in the folders inside ${projectsDir}.`;
 }
 
-/** Where people usually keep their repos; setup suggests the first that exists. */
+/** Where people usually keep their repos. */
 const USUAL_FOLDERS = ["code", "Code", "Projects", "projects", "Desktop/Projects", "Developer", "dev", "src", "repos", "git", "GitHub"];
 
-export function suggestedProjectsFolder(home: string, cwd: string): string {
-  for (const name of USUAL_FOLDERS) {
-    const folder = join(home, name);
-    if (existsSync(folder) && statSync(folder).isDirectory()) return folder;
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
   }
-  return cwd;
+}
+
+/** How many git repos sit directly inside a folder. */
+export function repoCount(folder: string): number {
+  return new Projects(folder).list().filter((project) => existsSync(join(project.path, ".git"))).length;
 }
 
 /**
- * The folder whose subfolders agents may work in. Asked rather than assumed, since it's the
- * boundary of what people in Discord can point the agents at.
+ * Folders setup offers as the projects folder: the current one, the one set up before, and the
+ * usual places, when they hold repos, most repos first. The home folder is never offered: its
+ * folders are Desktop and Documents, not repos.
  */
-async function chooseProjects(flag: string | undefined, previous: string | undefined): Promise<string> {
-  const suggested = resolve(flag ?? previous ?? suggestedProjectsFolder(homedir(), process.cwd()));
-  let folder = suggested;
-  if (!flag && process.stdin.isTTY) {
-    const prompt = createInterface({ input: process.stdin, output: process.stdout });
-    console.log("\nWhich folder holds your repos? Agents can work in the folders inside it, and nowhere else.");
-    const answer = (await prompt.question(`Folder [${suggested}]: `)).trim();
-    prompt.close();
-    if (answer) folder = resolve(answer.replace(/^~(?=$|\/)/, homedir()));
+export function projectFolderChoices(home: string, cwd: string, previous: string | undefined): { folder: string; repos: number }[] {
+  const seen = new Set<string>();
+  const choices: { folder: string; repos: number }[] = [];
+  for (const folder of [cwd, previous, ...USUAL_FOLDERS.map((name) => join(home, name))]) {
+    if (!folder || seen.has(folder.toLowerCase()) || resolve(folder) === resolve(home) || !isFolder(folder)) continue;
+    seen.add(folder.toLowerCase());
+    const repos = new Projects(folder).single ? 1 : repoCount(folder);
+    if (repos > 0 || folder === previous) choices.push({ folder, repos });
   }
-  const found = existsSync(folder) ? new Projects(folder).list().map((project) => project.name) : undefined;
-  if (!found) return fail(`There's no folder at ${folder}.`);
+  return choices.sort((a, b) => b.repos - a.repos);
+}
+
+/**
+ * A folder someone typed: `~/code`, a path from the current folder, or a home-relative one
+ * written as if absolute ("/Desktop/Projects" for ~/Desktop/Projects).
+ */
+export function resolveFolder(answer: string, home: string, cwd: string): string | undefined {
+  const typed = answer.trim().replace(/^["']|["']$/g, "").replace(/^~(?=$|\/)/, home);
+  if (!typed) return undefined;
+  for (const candidate of [resolve(cwd, typed), join(home, typed)]) if (isFolder(candidate)) return candidate;
+  return undefined;
+}
+
+function tilde(path: string): string {
+  const home = homedir();
+  return path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+}
+
+async function chooseProjects(flag: string | undefined, previous: string | undefined): Promise<string> {
+  const home = homedir();
+  const cwd = process.cwd();
+  let folder: string | undefined;
+  if (flag) {
+    folder = resolveFolder(flag, home, cwd);
+    if (!folder) return fail(`There's no folder at ${flag}.`);
+  } else {
+    const choices = projectFolderChoices(home, cwd, previous);
+    folder = choices[0]?.folder ?? (previous && isFolder(previous) ? previous : cwd);
+    if (process.stdin.isTTY) {
+      const prompt = createInterface({ input: process.stdin, output: process.stdout });
+      console.log("\nWhich folder holds your repos? Each folder inside it is a directory agents can work in.");
+      choices.forEach(({ folder: choice, repos }, index) =>
+        console.log(`  ${index + 1}. ${tilde(choice)} (${repos} repo${repos === 1 ? "" : "s"}${choice === previous ? ", set up before" : ""})`),
+      );
+      const ask = choices.length ? `Choose 1-${choices.length}, or type a folder [1]: ` : `Folder [${tilde(folder)}]: `;
+      for (;;) {
+        const answer = (await prompt.question(ask)).trim();
+        const picked = /^\d+$/.test(answer) ? choices[Number(answer) - 1]?.folder : answer ? resolveFolder(answer, home, cwd) : folder;
+        if (picked) {
+          folder = picked;
+          break;
+        }
+        console.log(/^\d+$/.test(answer) ? `Pick a number from 1 to ${choices.length}.` : `There's no folder at ${answer}. Try again, like ~/code or ${tilde(cwd)}.`);
+      }
+      prompt.close();
+    }
+  }
   if (new Projects(folder).single) {
-    console.log("That folder is a git repo, so agents work in it alone. To let them work across your repos, run setup again and pick the folder that holds them.");
+    console.log(`${tilde(folder)} is a git repo, so agents work in it alone. To let them work across your repos, run setup again and pick the folder that holds them.`);
     return folder;
   }
+  const found = new Projects(folder).list().map((project) => project.name);
   console.log(
     found.length
-      ? `Agents can work in ${found.length} folder${found.length === 1 ? "" : "s"}: ${found.slice(0, 8).join(", ")}${found.length > 8 ? ", …" : ""}`
-      : `${folder} has no folders inside yet; agents can create one when asked ("new directory my-app").`,
+      ? `Agents can work in ${found.length} folder${found.length === 1 ? "" : "s"} in ${tilde(folder)}: ${found.slice(0, 8).join(", ")}${found.length > 8 ? ", …" : ""}`
+      : `${tilde(folder)} has no folders inside yet; agents can create one when asked ("new directory my-app").`,
   );
   return folder;
 }
@@ -346,10 +398,6 @@ async function login(antigravityPath: string | undefined) {
   console.log("Signing in to Antigravity with your Google account. Finish in the browser window that opens…");
   await signInToAntigravity(runtime, (url) => console.log(`If no browser opened, open this link on this computer:\n${url}`));
   console.log("Signed in to Antigravity.");
-}
-
-function installed(command: string): boolean {
-  return spawnSync(command, ["--version"], { stdio: "ignore" }).status === 0;
 }
 
 function load(): BotSettings | undefined {

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PermissionFlagsBits } from "discord.js";
-import { applicationIdFrom, BOT_PERMISSIONS, inviteLink, suggestedProjectsFolder } from "../src/cli.js";
+import { applicationIdFrom, BOT_PERMISSIONS, inviteLink, projectFolderChoices, resolveFolder } from "../src/cli.js";
 import { GET_AGENTDOCK, help } from "../src/discord/commands.js";
 
 test("the invite link comes from the token alone and asks for nothing administrative beyond Manage Roles", () => {
@@ -26,11 +26,27 @@ test("every bot's /help tells people how to get their own, keeping the token out
   assert.match(text, /never paste it in Discord/);
 });
 
-test("setup suggests where repos usually live, else the current folder", () => {
+test("setup offers the folders that hold repos, most first, never home itself", () => {
   const home = mkdtempSync(join(tmpdir(), "home-"));
-  assert.equal(suggestedProjectsFolder(home, "/here"), "/here");
+  for (const repo of ["a", "b", "c"]) mkdirSync(join(home, "Desktop", "Projects", repo, ".git"), { recursive: true });
+  mkdirSync(join(home, "repos", "one", ".git"), { recursive: true });
+  mkdirSync(join(home, "src"));
+  mkdirSync(join(home, "notes", ".git"), { recursive: true });
+  const choices = projectFolderChoices(home, home, home);
+  assert.deepEqual(choices, [
+    { folder: join(home, "Desktop", "Projects"), repos: 3 },
+    { folder: join(home, "repos"), repos: 1 },
+  ], "an earlier setup that saved the home folder isn't offered again, nor an empty ~/src");
+  assert.deepEqual(projectFolderChoices(home, join(home, "notes"), undefined)[1], { folder: join(home, "notes"), repos: 1 }, "a repo counts as one");
+});
+
+test("a typed folder may use ~, be relative, or be home-relative written like an absolute path", () => {
+  const home = mkdtempSync(join(tmpdir(), "home-"));
   mkdirSync(join(home, "Desktop", "Projects"), { recursive: true });
-  assert.equal(suggestedProjectsFolder(home, "/here"), join(home, "Desktop", "Projects"));
-  mkdirSync(join(home, "code"));
-  assert.equal(suggestedProjectsFolder(home, "/here"), join(home, "code"), "~/code comes first");
+  const projects = join(home, "Desktop", "Projects");
+  assert.equal(resolveFolder("~/Desktop/Projects", home, "/"), projects);
+  assert.equal(resolveFolder("/Desktop/Projects", home, "/"), projects, "the mistake from a real setup");
+  assert.equal(resolveFolder("Projects", home, join(home, "Desktop")), projects);
+  assert.equal(resolveFolder("'~/Desktop/Projects'", home, "/"), projects, "quotes from a pasted path");
+  assert.equal(resolveFolder("/nowhere/at/all", home, "/"), undefined);
 });
