@@ -314,10 +314,13 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       const found = await findTaskThread(tasks, message.url);
       if (found) return found;
     }
-    // The person's words as written, so every mention shows as one. The people in it were notified
-    // by the message itself and are added to the thread below, so the note doesn't ping again; and
-    // no bot takes a note in #tasks as a request (they only take hand-offs inside threads).
-    const note = await tasks.send({ content: taskNote(message.author.id, message.url, message.content || text), allowedMentions: { parse: [] } });
+    // The person's words as written, pinging who they mentioned again so the task lights up for
+    // them here (never @everyone, nor the asker). No bot takes a note in #tasks as a request: they
+    // only take hand-offs inside threads, and each already started from the message itself.
+    const note = await tasks.send({
+      content: taskNote(message.author.id, message.url, message.content || text),
+      allowedMentions: { parse: [], users: [...message.mentions.users.keys()].filter((id) => id !== message.author.id), roles: [...message.mentions.roles.keys()] },
+    });
     const thread = await pullIn(message, await note.startThread({ name }));
     await message.reply({ content: `Started in ${thread}.`, allowedMentions: { parse: [] } }).catch(() => {});
     return thread;
