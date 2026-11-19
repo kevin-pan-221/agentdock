@@ -10,6 +10,8 @@ export type Intent =
   /** Appreciation: answered with a heart, without spending an agent turn on it. */
   | { kind: "thanks" }
   | { kind: "status" }
+  /** The settings panel, for the bot or, said to one agent's @name, for that agent. */
+  | { kind: "settings" }
   /** Shows the directory picker; a thread only moves by answering it. */
   | { kind: "switch" }
   | { kind: "create"; directory: string };
@@ -27,6 +29,7 @@ const PATTERNS: [RegExp, (match: RegExpMatchArray) => Intent][] = [
     /^(?:status|progress|what(?:'s| is) (?:your|the) (?:status|progress)|what are you (?:doing|working on|up to)|how(?:'s| is) it going|how far along are you|are you done(?: yet)?)$/i,
     () => ({ kind: "status" }),
   ],
+  [/^(?:open )?(?:the |your )?(?:settings|permissions)$/i, () => ({ kind: "settings" })],
   [
     new RegExp(String.raw`^(?:new|create|make)(?: a)?(?: new)? ${FOLDER}(?: called| named)? ${NAME}$`, "i"),
     (match) => ({ kind: "create", directory: match[1]! }),
