@@ -61,7 +61,7 @@ Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 
 ## GitHub alerts
 
-`/alerts connect repo:<link> channel:#alerts` posts a repo's pull request activity to the channel you pick, using your `gh` login. Alerts are instant when the bot has **Manage Webhooks** (the invite asks for it) and your login is an admin of the repo (`gh auth refresh -s admin:repo_hook`); otherwise the bot checks every couple of minutes while it runs, and says which side is missing what. `/alerts list` and `/alerts disconnect` manage them.
+`/alerts connect repo:<link> channel:#alerts` posts a repo's pull requests (opened, merged, reviews), issues (opened, closed) and new commits to the channel you pick, using your `gh` login. A repo connected before issues and commits were included picks them up when you run `/alerts connect` for it again. Alerts are instant when the bot has **Manage Webhooks** (the invite asks for it) and your login is an admin of the repo (`gh auth refresh -s admin:repo_hook`); otherwise the bot checks every couple of minutes while it runs, and says which side is missing what. `/alerts list` and `/alerts disconnect` manage them.
 
 ## Good to know
 

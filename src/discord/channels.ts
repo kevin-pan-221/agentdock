@@ -7,7 +7,7 @@ import { ChannelType, PermissionFlagsBits, RESTJSONErrorCodes, type Client, type
  */
 export const SHARED_CHANNELS = {
   tasks: { topic: "Task threads for everyone's AgentDock agents.", without: "Tasks open as threads on the message that asks instead." },
-  alerts: { topic: "GitHub pull request alerts from AgentDock bots.", without: "/alerts connect can still post to any channel you pick." },
+  alerts: { topic: "GitHub alerts (pull requests, issues, commits) from AgentDock bots.", without: "/alerts connect can still post to any channel you pick." },
 } as const;
 export type SharedChannel = keyof typeof SHARED_CHANNELS;
 
