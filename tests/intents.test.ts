@@ -6,6 +6,7 @@ test("short control phrases are recognized", () => {
   for (const text of ["stop", "Stop!", "cancel", "never mind", "stop working"]) assert.deepEqual(parseIntent(text), { kind: "stop" }, text);
   for (const text of ["status", "what are you doing?", "What are you working on", "how's it going", "are you done yet?"])
     assert.deepEqual(parseIntent(text), { kind: "status" }, text);
+  for (const text of ["settings", "Permissions", "open settings", "your settings?"]) assert.deepEqual(parseIntent(text), { kind: "settings" }, text);
   assert.deepEqual(parseIntent("switch directory"), { kind: "switch" });
   assert.deepEqual(parseIntent("which folder are you in?"), { kind: "switch" });
   assert.deepEqual(parseIntent("new directory blog-v2"), { kind: "create", directory: "blog-v2" });
@@ -20,6 +21,7 @@ test("anything longer goes to the agent", () => {
     "switch to the web-app repo",
     "create a directory structure for the components",
     "fix the login bug",
+    "add a settings page",
   ])
     assert.equal(parseIntent(text), undefined, text);
 });

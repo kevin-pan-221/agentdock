@@ -190,6 +190,8 @@ export class Router {
   private async control(message: Message, agent: Agent, intent: Intent, thread: AnyThreadChannel | undefined, requester: Requester): Promise<boolean> {
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
     const userId = requester.id;
+    // People's "settings" is answered before it gets here; from another agent it's a request.
+    if (intent.kind === "settings") return false;
     if (intent.kind === "thanks") {
       await message.react("❤️").catch(() => {});
       return true;

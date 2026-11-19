@@ -40,14 +40,14 @@ To add an agent after setup, install it, run `setup` again (Enter keeps the save
 - **Pick an agent:** each agent has its own @name, like `@kpan-codex`. Start a message with two (`@kpan-codex @kpan-antigravity review this`) and both work in the thread. An agent named later in the message (`@kpan-codex work with @kpan-antigravity`) is only referred to: the first leads and brings the other in.
 - **Directory:** each thread works in one directory, a folder in your repos folder. Unless there's only one, the bot asks in the thread: reply with a number from its list, a directory's exact name, `none` for work that needs no repo, or `new my-app`.
 - **Approvals and questions:** answer in the thread with `yes`, `no` or `always`, an option's number, or your own words.
-- **Phrases the bot handles itself:** `stop`, `status`, `thanks`, `switch directory`.
+- **Phrases the bot handles itself:** `stop`, `status`, `thanks`, `settings`, `switch directory`.
 - **Other people's bots** work the same way, in the same threads. Agents can hand work to each other by mentioning them, three times in a row at most before a person steps in.
 
 A card shows which agent and model is working, in which directory, and what it's doing, never the raw commands. Anything that looks like a secret is masked before it's posted.
 
 ## Settings
 
-`/agents settings` sets, for everyone alike:
+Mention the bot with `settings` (`@kpan-agents settings`), or an agent with it (`@kpan-codex settings`) for just that agent, and click the button to open the settings privately. `/agents settings` opens the same panel. It sets, for everyone alike:
 
 - **Who can use the bot:** just you, everyone, or roles and people you pick.
 - **What agents may do:** Read only, Ask first (the default), Edits OK, or Full.

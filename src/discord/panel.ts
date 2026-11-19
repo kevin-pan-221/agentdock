@@ -8,6 +8,7 @@ import {
   UserSelectMenuBuilder,
   type ChatInputCommandInteraction,
   type Interaction,
+  type Message,
   type MessageActionRowComponentBuilder,
   type MessageComponentInteraction,
 } from "discord.js";
@@ -54,6 +55,18 @@ export class AgentsPanel {
     await interaction.reply({ ...view, flags: MessageFlags.Ephemeral, allowedMentions: NONE });
   }
 
+  /**
+   * "@me settings" in chat. A message can't be private, so this posts a button that opens the
+   * panel privately for whoever clicks it.
+   */
+  async offer(message: Message, agent?: Agent) {
+    const button = new ButtonBuilder()
+      .setCustomId(agent ? `panel:launch:${agent.id}` : "panel:launch")
+      .setLabel(agent ? `${agent.name} settings` : "Open settings")
+      .setStyle(ButtonStyle.Secondary);
+    await message.reply({ content: "-# Opens just for you.", components: [row(button)], allowedMentions: NONE }).catch(() => {});
+  }
+
   /** Handles the panel's menus and buttons; false when the interaction isn't one of them. */
   async handle(interaction: Interaction): Promise<boolean> {
     if (!interaction.isMessageComponent() || !interaction.customId.startsWith("panel:")) return false;
@@ -62,11 +75,20 @@ export class AgentsPanel {
 
   private async handleComponent(interaction: MessageComponentInteraction): Promise<boolean> {
     const { store, access, router } = this.context;
+    const [, action, agentId] = interaction.customId.split(":");
+    if (action === "launch" && interaction.isButton()) {
+      const agent = agentId ? store.agent(agentId) : undefined;
+      if (!access.isOwner(interaction.user.id)) await interaction.reply({ content: this.summary(interaction), flags: MessageFlags.Ephemeral, allowedMentions: NONE });
+      else if (agent) {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        await interaction.editReply({ ...(await this.agentView(agent)), allowedMentions: NONE });
+      } else await interaction.reply({ ...this.home(interaction.guildId), flags: MessageFlags.Ephemeral, allowedMentions: NONE });
+      return true;
+    }
     if (!access.isOwner(interaction.user.id)) {
       await interaction.reply({ content: "Only the bot's owner can change its settings.", flags: MessageFlags.Ephemeral });
       return true;
     }
-    const [, action, agentId] = interaction.customId.split(":");
 
     if (action === "audience" && interaction.isStringSelectMenu()) access.audience = interaction.values[0] as Audience;
     else if (action === "level" && interaction.isStringSelectMenu()) access.chosenLevel = interaction.values[0] as Level;
@@ -125,7 +147,7 @@ export class AgentsPanel {
   }
 
   /** What someone who isn't the owner sees. */
-  private summary(interaction: ChatInputCommandInteraction): string {
+  private summary(interaction: ChatInputCommandInteraction | MessageComponentInteraction): string {
     const { store, access } = this.context;
     const agents = store.agents();
     const usable = access.usable(interaction.user.id, interaction.member, agents.map((agent) => agent.id));

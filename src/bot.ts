@@ -26,7 +26,7 @@ import { resolveOwner } from "./discord/identity.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
 import { Prompts } from "./discord/prompts.js";
 import { LocalHost } from "./hosts/local.js";
-import { parseAgentChoice } from "./intents.js";
+import { parseAgentChoice, parseIntent } from "./intents.js";
 import { acquireLock } from "./lock.js";
 import { Projects } from "./projects.js";
 import { Router, type Requester } from "./router.js";
@@ -221,6 +221,9 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         // A plain reply in a thread may answer a question or approval card, or "which directory?".
         if (!mentioned) return void (message.channel.isThread() && ((await prompts.answer(message)) || (await router.answerDirectory(message))));
         requester = { id: message.author.id, member: message.member };
+        // "@me settings" or "@kpan-codex settings": anyone may ask; the panel shows each person what's theirs to see.
+        if (parseIntent(readableRequest(message.content, new Set(to.tokens), () => undefined))?.kind === "settings")
+          return void (await panel.offer(message, named.length === 1 ? named[0] : undefined));
       }
       // Turned away only when no agent is open to them; which agent they may use is checked per agent.
       if (!access.canUseAny(requester.id, requester.member, store.agents().map((agent) => agent.id))) {
