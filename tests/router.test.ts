@@ -460,7 +460,10 @@ test("agents on the same bot hand work to each other by @name, labelled, up to t
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   for (let i = 0; i < 4; i++) await h.settle();
   assert.equal(h.turns[1]?.provider, "claude");
-  assert.match(h.turns[1]!.prompt, /amy's Codex \(another agent on this bot, in this thread\) wrote this and mentioned you:\nDone with the refactor/);
+  assert.match(
+    h.turns[1]!.prompt,
+    /The request this work started from, from Amy \(you're working for them\):\nrefactor auth\n\namy's Codex \(another agent on this bot, in this thread\) handed this to you by mentioning you:\nDone with the refactor/,
+  );
   assert.ok(h.sent.some((message) => message.content === "-# Passed to **Claude Code**."));
   assert.match(h.voiced.join("\n"), /\*\*Claude Code\*\*, can you review it/, "a sibling's name renders in bold, not as a lookup");
 
@@ -469,9 +472,36 @@ test("agents on the same bot hand work to each other by @name, labelled, up to t
     for (let i = 0; i < 4; i++) await h.settle();
   }
   assert.equal(h.turns.length, 5, "four hand-offs in a row, until a reply mentions no one");
+  assert.match(h.turns[3]!.prompt, /started from, from Amy \(you're working for them\):\nrefactor auth\n/, "the person's request stays the goal down the chain");
+  assert.match(h.turns[0]!.prompt, /write that part of your reply as a brief/, "agents are told to hand off with a brief");
   assert.ok(!h.sent.some((message) => /handed off/.test(message.content)), "well under the safety cap");
   assert.ok(h.voiced.some((message) => message.startsWith("-# Claude Code\n")), "with two agents in the thread, replies say whose they are");
   assert.match(h.turns[0]!.prompt, /mention one only when you need it to do something/, "agents are told when to stop handing off");
+});
+
+test("another person's agent hands over with the request the chain started from as the goal", async () => {
+  const h = harness(["api"]);
+  await h.router.handle(
+    {
+      id: "400",
+      author: { id: "777", bot: true, displayName: "bub-agents" },
+      member: { displayName: "bub-agents" },
+      channel: h.thread,
+      reply: async () => {},
+      react: async () => {},
+      mentions: { users: new Map() },
+      reactions: { cache: new Map() },
+    } as unknown as Message,
+    h.store.agent("codex")!,
+    "Can you check the auth tests? They fail on CI after my change to session.ts.",
+    { id: "amy", member: { roles: ["role"] } as never, startedWith: "fix the login bug" },
+    async () => h.thread as never,
+  );
+  await h.settle();
+  assert.match(
+    h.turns[0]!.prompt,
+    /The request this work started from, from Amy \(you're working for them\):\nfix the login bug\n\nbub-agents \(another person's agent\) handed this to you by mentioning you:\nCan you check the auth tests\?/,
+  );
 });
 
 test("past the safety cap of hand-offs in a row, the chain waits for a person", async () => {
