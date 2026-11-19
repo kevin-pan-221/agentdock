@@ -128,7 +128,7 @@ async function main() {
     if (max !== saved.max || projectsDir !== saved.projectsDir) save({ ...saved, projectsDir, ...(max && max !== "full" ? { max } : { max: undefined }) });
     console.log(workingIn(projectsDir));
     if (max && max !== "full") console.log(`Capped on this machine at ${LEVEL_NAMES[max].label}: nothing set in Discord goes beyond that.`);
-    return runBot({ ...saved, projectsDir, ...(max && max !== "full" ? { max } : { max: undefined }) }, HOME);
+    return runBot({ ...saved, agyPath: values["agy-path"] ?? saved.agyPath, projectsDir, ...(max && max !== "full" ? { max } : { max: undefined }) }, HOME);
   }
 
   if (command === "setup") return setup(values);
