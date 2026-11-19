@@ -92,16 +92,23 @@ export class Aliases {
     const me = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
     if (!me?.permissions.has(PermissionFlagsBits.ManageRoles))
       return `I need the Manage Roles permission in ${guild.name} to add @${this.name({ provider: "codex" })}-style names for each agent.`;
-    // Holding its own @name roles is how other bots tell whose agents they are.
-    const hold = async (roleId: string) => {
-      if (!me.roles.cache.has(roleId)) await me.roles.add(roleId, "Marks this bot's agent names as its own").catch(() => {});
+    // Holding its own @name roles is how other bots tell whose agents they are. Discord only lets a
+    // bot give itself roles below its own, which a re-invite can move to the bottom of the list.
+    const unheld: string[] = [];
+    const hold = async (roleId: string, name: string) => {
+      if (me.roles.cache.has(roleId)) return;
+      const added = await me.roles.add(roleId, "Marks this bot's agent names as its own").then(
+        () => true,
+        () => false,
+      );
+      if (!added) unheld.push(`@${name}`);
     };
     for (const agent of agents) {
       const name = this.name(agent);
       const existing = saved.get(agent.id) ? await guild.roles.fetch(saved.get(agent.id)!).catch(() => null) : null;
       if (existing) {
         if (existing.name !== name || !existing.mentionable) await existing.edit({ name, mentionable: true, reason: "AgentDock agent name" }).catch(() => {});
-        await hold(existing.id);
+        await hold(existing.id, name);
         continue;
       }
       // A role by this name left from an earlier setup is reused rather than duplicated.
@@ -111,13 +118,15 @@ export class Aliases {
       if (role && !role.mentionable) await role.edit({ mentionable: true }).catch(() => {});
       if (!role) continue;
       this.store.setSetting(key(guild.id, agent.id), role.id);
-      await hold(role.id);
+      await hold(role.id, name);
     }
     for (const [agentId, roleId] of saved) {
       if (agents.some((agent) => agent.id === agentId)) continue;
       await (await guild.roles.fetch(roleId).catch(() => null))?.delete("That agent isn't set up on this bot any more").catch(() => {});
       this.store.deleteSetting(key(guild.id, agentId));
     }
+    if (unheld.length)
+      return `I couldn't give myself ${unheld.join(", ")} in ${guild.name}, so other bots may not tell these agents are mine. In Server Settings → Roles, drag my role (${me.roles.botRole?.name ?? "the one named after me"}) above them, then restart me.`;
     return undefined;
   }
 

@@ -96,6 +96,18 @@ test("the bot holds its own @name roles, so other bots can tell they're its agen
   assert.deepEqual([...held], [aliases.role("g", "codex")!.id]);
 });
 
+test("when Discord won't let the bot take its @name roles, it says how to fix the role order", async () => {
+  const store = new Store(":memory:");
+  const { guild, me } = fakeGuild();
+  // Discord refuses roles above the bot's own, as after a re-invite moves its role to the bottom.
+  Object.assign(me.roles, { add: async () => Promise.reject(new Error("Missing Permissions")), botRole: { name: "kpan-agents" } });
+  const problem = await new Aliases(store, () => "kpan-agents").sync(guild, [agent("codex"), agent("claude")]);
+  assert.equal(
+    problem,
+    "I couldn't give myself @kpan-codex, @kpan-claude in Test, so other bots may not tell these agents are mine. In Server Settings → Roles, drag my role (kpan-agents) above them, then restart me.",
+  );
+});
+
 test("/agents rename takes a short name, with or without '-agents'", () => {
   assert.deepEqual(readRename("orbit"), { prefix: "orbit" });
   assert.deepEqual(readRename("@Orbit-Agents"), { prefix: "Orbit" });
