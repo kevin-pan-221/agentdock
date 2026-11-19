@@ -45,9 +45,11 @@ const HOME = process.env.AGENTDOCK_HOME ?? join(homedir(), ".agentdock");
 const SETTINGS_FILE = join(HOME, "bot.json");
 
 /**
- * What the bot needs in a server: read and answer (files the agents post included), in threads it starts, plus Manage Roles for
- * the @name role it gives each agent and Manage Channels to create the shared #tasks and #alerts
- * when a server has none (it only touches roles and channels it made). Nothing else administrative.
+ * What the bot needs in a server: read and answer (files the agents post included), in threads it
+ * starts, plus Manage Roles for the @name role it gives each agent, Manage Channels to create the
+ * shared #tasks and #alerts when a server has none, and Manage Webhooks for the webhook GitHub
+ * posts instant alerts through. It only touches roles, channels and webhooks it made. Nothing else
+ * administrative.
  */
 export const BOT_PERMISSIONS = [
   PermissionFlagsBits.ViewChannel,
@@ -60,6 +62,7 @@ export const BOT_PERMISSIONS = [
   PermissionFlagsBits.AddReactions,
   PermissionFlagsBits.ManageRoles,
   PermissionFlagsBits.ManageChannels,
+  PermissionFlagsBits.ManageWebhooks,
 ].reduce((all, flag) => all | flag, 0n);
 
 /** Discord's application flag for the Message Content intent on bots in under 100 servers. */
@@ -205,7 +208,6 @@ async function setup(values: {
       "",
       `Then run it:  ${agentdock("start")}`,
       "Only you can use it at first. In Discord, /agents settings lets you pick the roles and people who can.",
-      "For instant GitHub alerts (/alerts), also give your bot Discord's Manage Webhooks permission in the channels you'll connect repos from; without it, alerts are checked every ~2 minutes instead.",
     ].join("\n"),
   );
 }
