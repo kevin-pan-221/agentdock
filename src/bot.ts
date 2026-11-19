@@ -19,7 +19,7 @@ import { CodexAppServer, CodexRunner } from "./agents/codex.js";
 import { clip, PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./agents/types.js";
 import { Alerts, RepoWatcher } from "./alerts.js";
 import { aliasBot, Aliases, isAliasName, loadBots } from "./discord/aliases.js";
-import { ensureSharedChannels, sharedChannel } from "./discord/channels.js";
+import { channelDeleted, ensureSharedChannels, sharedChannel } from "./discord/channels.js";
 import { leadingMentions, readableRequest } from "./discord/mentions.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
@@ -116,10 +116,16 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const router = new Router(store, host, prompts, access, me, aliases);
   const alerts = new Alerts(store);
   // Watched repos post as this bot, in the channel each was connected in.
-  const watcher = new RepoWatcher(store, async (channelId, embeds) => {
-    const channel = await client.channels.fetch(channelId).catch(() => null);
-    if (channel && "send" in channel && typeof channel.send === "function") await channel.send({ embeds, allowedMentions: { parse: [] } });
-  });
+  const watcher = new RepoWatcher(
+    store,
+    async (channelId, embeds) => {
+      const channel = await client.channels.fetch(channelId).catch(() => null);
+      if (channel && "send" in channel && typeof channel.send === "function") await channel.send({ embeds, allowedMentions: { parse: [] } });
+    },
+    undefined,
+    undefined,
+    (channelId) => channelDeleted(client, channelId),
+  );
   /** Per server, what's missing of #tasks and #alerts, for /agents settings. */
   const channelNotes = new Map<string, string[]>();
   const context: CommandContext = { store, router, access, alerts, aliases, ownerId: () => ownerId, me, channelNotes: (guildId) => channelNotes.get(guildId) ?? [] };

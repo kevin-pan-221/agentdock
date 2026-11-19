@@ -286,6 +286,8 @@ export class RepoWatcher {
     private readonly post: (channelId: string, embeds: APIEmbed[]) => Promise<void>,
     private readonly runGh: GhRunner = gh,
     private readonly intervalMs = 120_000,
+    /** Whether the channel a repo posts to was deleted; such a repo isn't checked. */
+    private readonly deleted: (channelId: string) => Promise<boolean> = async () => false,
   ) {}
 
   start() {
@@ -303,6 +305,8 @@ export class RepoWatcher {
     try {
       for (const watched of this.store.watchedRepos()) {
         try {
+          if (watched.channelId && (await this.deleted(watched.channelId)))
+            throw new Error("the channel its alerts go to was deleted. Run /alerts disconnect, then connect it again with another channel");
           if (watched.channelId) await this.poll(watched.repo, watched.lastEventId, watched.channelId);
           this.failing.delete(watched.repo);
         } catch (error) {

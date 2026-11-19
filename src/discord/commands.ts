@@ -13,6 +13,7 @@ import type { Access } from "../access.js";
 import { NPX_AGENTDOCK } from "../command.js";
 import { AlertError, parseRepo, type AlertChannel, type Alerts, type Blocker } from "../alerts.js";
 import { aliasBot, aliasPrefix, readRename } from "./aliases.js";
+import { channelDeleted } from "./channels.js";
 import type { Router } from "../router.js";
 import type { Agent, Store } from "../store.js";
 import type { Aliases } from "./aliases.js";
@@ -302,7 +303,16 @@ async function alertsCommand(interaction: ChatInputCommandInteraction, context: 
   if (sub === "list") {
     const repos = context.alerts.repos();
     const how = { webhook: "instant", watching: "checked every ~2 minutes while I'm running" };
-    return reply(repos.length ? repos.map(({ repo, channelId, how: kind }) => `- \`${repo}\` in ${channelId ? `<#${channelId}>` : "an unknown channel"} · ${how[kind]}`).join("\n") : "No repositories connected.");
+    if (repos.length) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const lines = await Promise.all(
+      repos.map(async ({ repo, channelId, how: kind }) => {
+        if (!channelId) return `- \`${repo}\` in an unknown channel · ${how[kind]}`;
+        // Discord shows a deleted channel as "#unknown", which doesn't say what to do.
+        if (await channelDeleted(interaction.client, channelId)) return `- \`${repo}\` · its channel was deleted, so nothing is posted. \`/alerts disconnect\` it, then connect it again with another channel.`;
+        return `- \`${repo}\` in <#${channelId}> · ${how[kind]}`;
+      }),
+    );
+    return reply(lines.join("\n") || "No repositories connected.");
   }
   const repo = interaction.options.getString("repo", true).trim();
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });

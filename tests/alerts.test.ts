@@ -153,6 +153,32 @@ test("the watcher posts only events newer than its cursor, oldest first, with PR
   assert.equal(posted.length, 1, "nothing new, nothing posted");
 });
 
+test("a repo whose channel was deleted isn't checked, and says so once in the log", async () => {
+  const store = new Store(":memory:");
+  store.watchRepo("octo/repo", null, "gone");
+  store.watchRepo("octo/other", null, "c9");
+  const checked: string[] = [];
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (message: string) => void logged.push(message);
+  try {
+    const watcher = new RepoWatcher(
+      store,
+      async () => {},
+      async (args) => (checked.push(args[1]!), JSON.stringify(events)),
+      120_000,
+      async (channelId) => channelId === "gone",
+    );
+    await watcher.pollAll();
+    await watcher.pollAll();
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(checked, ["repos/octo/other/events?per_page=100", "repos/octo/other/events?per_page=100"]);
+  assert.equal(logged.length, 1);
+  assert.match(logged[0]!, /octo\/repo.*channel its alerts go to was deleted.*\/alerts disconnect/);
+});
+
 test("a repo watched before it had any events starts from its first one without posting it", async () => {
   const store = new Store(":memory:");
   store.watchRepo("octo/repo", null, "c9");

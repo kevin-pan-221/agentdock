@@ -1,4 +1,4 @@
-import { ChannelType, PermissionFlagsBits, type Guild, type TextChannel } from "discord.js";
+import { ChannelType, PermissionFlagsBits, RESTJSONErrorCodes, type Client, type Guild, type TextChannel } from "discord.js";
 
 /**
  * The channels every AgentDock bot in a server shares, found by name so that one person's bot
@@ -18,6 +18,15 @@ export function sharedChannel(guild: Channels, name: SharedChannel): TextChannel
   return [...guild.channels.cache.values()]
     .filter((channel): channel is TextChannel => channel.type === ChannelType.GuildText && channel.name === name)
     .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))[0];
+}
+
+/** Whether Discord says this channel or thread no longer exists; any other failure doesn't count. */
+export async function channelDeleted(client: Pick<Client, "channels">, channelId: string): Promise<boolean> {
+  try {
+    return !(await client.channels.fetch(channelId));
+  } catch (error) {
+    return (error as { code?: unknown }).code === RESTJSONErrorCodes.UnknownChannel;
+  }
 }
 
 export interface EnsureOptions {
