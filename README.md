@@ -51,7 +51,8 @@ A card shows which agent and model is working, in which directory, and what it's
 
 - **Who can use the bot:** just you, everyone, or roles and people you pick.
 - **What agents may do:** Read only, Ask first (the default), Edits OK, or Full.
-- Each agent's model, the default agent, and plan usage.
+- Under **Each agent**: its model, which agent answers by default, and who can use that agent, if it should differ from the bot (say, Antigravity open to everyone while Claude Code stays just you).
+- Plan usage.
 
 `/agents disable agent:@kpan-codex` turns one agent off, keeping its setup; `/agents enable` turns it back on. `/agents rename name:orbit` makes the agents `@orbit-codex` and so on, and the bot `orbit-agents` in each server (the username itself only changes in the developer portal); renaming to the bot's own name undoes it. `start --max edits` caps the level on your machine, so nothing set in Discord can go beyond it.
 

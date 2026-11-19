@@ -174,6 +174,20 @@ test("only the owner and the roles and people they picked get an answer", async 
   assert.equal(h.turns.length, 1);
 });
 
+test("an agent with its own 'who' turns away people the others let in, and points them to one they can use", async () => {
+  const h = harness(["api"]);
+  h.store.saveAgent({ id: "antigravity", ownerId: "amy", provider: "antigravity", name: "Antigravity", model: null });
+  h.access.setOverride("antigravity", "everyone");
+  await h.ping("bob", "run the migrations", []);
+  assert.equal(h.turns.length, 0);
+  assert.match(h.replies[0] ?? "", /\*\*amy's Codex\*\* isn't open to you.*You can use Antigravity.*`antigravity: …`/);
+
+  h.access.setOverride(amysCodex.id, "everyone");
+  await h.ping("bob", "run the migrations", []);
+  await h.settle();
+  assert.equal(h.turns.length, 1, "its own 'who' lets them in where the bot's wouldn't");
+});
+
 test("an offline agent says so instead of staying silent", async () => {
   const h = harness(["api"], { online: false });
   await h.ping("amy", "hello?");
