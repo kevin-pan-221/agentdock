@@ -112,7 +112,10 @@ test("a stop while Antigravity is still opening a session ends the turn right aw
 
 test("bounded gives up on a stuck request after its time, or as soon as it's stopped", async () => {
   const never = new Promise<never>(() => {});
+  // bounded's own timer is unref'd so it never holds up shutdown; this holds the test open instead.
+  const alive = setTimeout(() => {}, 1_000);
   await assert.rejects(bounded(never, 20, "open a session"), /didn't open a session within 0s/);
+  clearTimeout(alive);
   const stop = new AbortController();
   const stopped = bounded(never, 60_000, "start", stop.signal);
   stop.abort();
