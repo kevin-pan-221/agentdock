@@ -45,7 +45,7 @@ const HOME = process.env.AGENTDOCK_HOME ?? join(homedir(), ".agentdock");
 const SETTINGS_FILE = join(HOME, "bot.json");
 
 /**
- * What the bot needs in a server: read and answer, in threads it starts, plus Manage Roles for
+ * What the bot needs in a server: read and answer (files the agents post included), in threads it starts, plus Manage Roles for
  * the @name role it gives each agent and Manage Channels to create the shared #tasks and #alerts
  * when a server has none (it only touches roles and channels it made). Nothing else administrative.
  */
@@ -56,6 +56,7 @@ export const BOT_PERMISSIONS = [
   PermissionFlagsBits.CreatePublicThreads,
   PermissionFlagsBits.ReadMessageHistory,
   PermissionFlagsBits.EmbedLinks,
+  PermissionFlagsBits.AttachFiles,
   PermissionFlagsBits.AddReactions,
   PermissionFlagsBits.ManageRoles,
   PermissionFlagsBits.ManageChannels,
