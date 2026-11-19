@@ -21,7 +21,7 @@ export function parseRepo(input: string): string | undefined {
   const repo = `${match[1]}/${match[2]!.replace(/\.git$/i, "")}`;
   return REPO_PATTERN.test(repo) ? repo : undefined;
 }
-export const ALERT_EVENTS = ["pull_request", "pull_request_review", "pull_request_review_comment"];
+export const ALERT_EVENTS = ["pull_request", "pull_request_review", "pull_request_review_comment", "issues", "push"];
 
 export type AlertErrorKind = "no-gh" | "scope" | "refused" | "other";
 
@@ -104,7 +104,12 @@ export class Alerts {
   async connect(input: string, channel: AlertChannel): Promise<ConnectResult> {
     const repo = parseRepo(input);
     if (!repo) throw new AlertError("Paste the repository's GitHub link, or write it as `owner/name`.");
-    if (this.store.alertHook(repo) !== undefined) return { outcome: "already", repo, how: "webhook" };
+    const hookId = this.store.alertHook(repo);
+    if (hookId !== undefined) {
+      // Hooks made before issues and pushes were alerted on pick those up by connecting again.
+      await this.runGh(["api", "--method", "PATCH", `repos/${repo}/hooks/${hookId}`, ...ALERT_EVENTS.flatMap((event) => ["-f", `events[]=${event}`])]).catch(() => {});
+      return { outcome: "already", repo, how: "webhook" };
+    }
     const watching = this.store.watchedRepos().some((watched) => watched.repo === repo);
     if (channel.webhooks) {
       const url = githubHookUrl((await this.webhook(channel.webhooks)).url, channel.threadId);
@@ -209,6 +214,14 @@ interface GitHubEvent {
     pull_request?: { number?: number; title?: string; html_url?: string };
     review?: { state?: string; body?: string | null; html_url?: string };
     comment?: { body?: string; html_url?: string };
+    issue?: { number?: number; title?: string; html_url?: string; body?: string | null; pull_request?: unknown };
+    /** Push events; GitHub's feed may leave out `commits`, so the rest stands without them. */
+    ref?: string;
+    before?: string;
+    head?: string;
+    commits?: { sha?: string; message?: string; author?: { name?: string } }[];
+    /** How many commits the push had; `commits` lists at most 20. */
+    size?: number;
   };
 }
 
@@ -221,7 +234,7 @@ interface PullRequest {
   body?: string | null;
 }
 
-const COLORS = { opened: 0x2cbe4e, merged: 0x6f42c1, closed: 0xcb2431, review: 0x0366d6, comment: 0x6a737d };
+const COLORS = { opened: 0x2cbe4e, merged: 0x6f42c1, closed: 0xcb2431, review: 0x0366d6, comment: 0x6a737d, push: 0x7289da };
 /** After a long gap, post this many of the missed events and summarize the rest. */
 const MAX_PER_POLL = 10;
 
@@ -237,19 +250,31 @@ function excerpt(text: string | null | undefined, max = 300): string | undefined
  */
 export function eventEmbed(repo: string, event: GitHubEvent, pull: PullRequest | undefined): APIEmbed | undefined {
   const payload = event.payload ?? {};
+  const author = event.actor?.login ? { name: event.actor.login, ...(event.actor.avatar_url ? { icon_url: event.actor.avatar_url } : {}) } : undefined;
+  const post = (title: string, color: number, url: string, description?: string): APIEmbed => ({
+    title: `[${repo}] ${title}`.slice(0, 256),
+    url,
+    color,
+    ...(author ? { author } : {}),
+    ...(description ? { description: description.slice(0, 4000) } : {}),
+  });
+  if (event.type === "PushEvent") return pushEmbed(repo, payload, post);
+  // GitHub reports a pull request's open and close as an issue event too; those post as pull requests.
+  if (event.type === "IssuesEvent" && payload.issue?.number !== undefined && !payload.issue.pull_request) {
+    const issue = payload.issue;
+    const label = `#${issue.number}${issue.title ? ` ${issue.title}` : ""}`;
+    const url = issue.html_url ?? `https://github.com/${repo}/issues/${issue.number}`;
+    if (payload.action === "opened") return post(`Issue opened: ${label}`, COLORS.opened, url, excerpt(issue.body));
+    if (payload.action === "reopened") return post(`Issue reopened: ${label}`, COLORS.opened, url);
+    if (payload.action === "closed") return post(`Issue closed: ${label}`, COLORS.closed, url);
+    return undefined;
+  }
   const number = payload.number ?? payload.pull_request?.number ?? pull?.number;
   if (number === undefined) return undefined;
   const title = pull?.title ?? payload.pull_request?.title;
   const label = `#${number}${title ? ` ${title}` : ""}`;
   const prUrl = pull?.html_url ?? `https://github.com/${repo}/pull/${number}`;
-  const author = event.actor?.login ? { name: event.actor.login, ...(event.actor.avatar_url ? { icon_url: event.actor.avatar_url } : {}) } : undefined;
-  const embed = (heading: string, color: number, url: string, description?: string): APIEmbed => ({
-    title: `[${repo}] ${heading}: ${label}`.slice(0, 256),
-    url,
-    color,
-    ...(author ? { author } : {}),
-    ...(description ? { description } : {}),
-  });
+  const embed = (heading: string, color: number, url: string, description?: string) => post(`${heading}: ${label}`, color, url, description);
   if (event.type === "PullRequestEvent") {
     if (payload.action === "opened") return embed("Pull request opened", COLORS.opened, prUrl, excerpt(pull?.body));
     if (payload.action === "reopened") return embed("Pull request reopened", COLORS.opened, prUrl);
@@ -270,8 +295,25 @@ export function eventEmbed(repo: string, event: GitHubEvent, pull: PullRequest |
   return undefined;
 }
 
+/** "[owner/repo] 2 new commits on main", listing them when GitHub's feed includes them. */
+function pushEmbed(repo: string, payload: NonNullable<GitHubEvent["payload"]>, post: (title: string, color: number, url: string, description?: string) => APIEmbed): APIEmbed | undefined {
+  const branch = payload.ref?.replace(/^refs\/heads\//, "");
+  // Tags, and pushes that only delete a branch, aren't new commits.
+  if (!branch || payload.ref?.startsWith("refs/tags/") || !payload.head || /^0+$/.test(payload.head)) return undefined;
+  const commits = payload.commits ?? [];
+  const compare = payload.before && !/^0+$/.test(payload.before) ? `https://github.com/${repo}/compare/${payload.before.slice(0, 12)}...${payload.head.slice(0, 12)}` : `https://github.com/${repo}/commit/${payload.head}`;
+  const lines = commits.slice(-5).map((commit) => {
+    const sha = commit.sha?.slice(0, 7) ?? "";
+    const message = commit.message?.split("\n")[0] ?? "";
+    return `[\`${sha}\`](https://github.com/${repo}/commit/${commit.sha}) ${excerpt(message, 80) ?? ""}${commit.author?.name ? ` - ${commit.author.name}` : ""}`;
+  });
+  const total = payload.size ?? commits.length;
+  const count = total ? `${total} new commit${total === 1 ? "" : "s"}` : "New commits";
+  return post(`${count} on ${branch}`, COLORS.push, compare, lines.join("\n") || undefined);
+}
+
 /**
- * Polls watched repos' public event feeds and posts new pull request activity. GitHub's feed
+ * Polls watched repos' public event feeds and posts new pull requests, issues and commits. GitHub's feed
  * lags by up to a few minutes and leaves out PR titles, so each PR is looked up once per poll.
  */
 export class RepoWatcher {
@@ -330,8 +372,9 @@ export class RepoWatcher {
     const pulls = new Map<number, PullRequest | undefined>();
     const embeds: APIEmbed[] = [];
     for (const event of fresh) {
-      if (!event.type.startsWith("PullRequest")) continue;
-      const number = event.payload?.number ?? event.payload?.pull_request?.number;
+      const isPull = event.type.startsWith("PullRequest");
+      if (!isPull && event.type !== "IssuesEvent" && event.type !== "PushEvent") continue;
+      const number = isPull ? (event.payload?.number ?? event.payload?.pull_request?.number) : undefined;
       if (number !== undefined && !pulls.has(number))
         pulls.set(number, await this.runGh(["api", `repos/${repo}/pulls/${number}`]).then((text) => JSON.parse(text) as PullRequest, () => undefined));
       const embed = eventEmbed(repo, event, number === undefined ? undefined : pulls.get(number));
@@ -339,7 +382,7 @@ export class RepoWatcher {
     }
     const skipped = embeds.length - MAX_PER_POLL;
     const shown = skipped > 0 ? embeds.slice(-MAX_PER_POLL) : embeds;
-    if (skipped > 0) shown.unshift({ description: `-# ${skipped} earlier pull request updates on ${repo} aren't shown.` });
+    if (skipped > 0) shown.unshift({ description: `-# ${skipped} earlier updates on ${repo} aren't shown.` });
     // Discord takes up to 10 embeds per message.
     for (let start = 0; start < shown.length; start += 10) await this.post(channelId, shown.slice(start, start + 10));
     this.store.watchRepo(repo, newest);

@@ -68,7 +68,7 @@ test("missing channels are created once, with a topic saying what they're for", 
   assert.deepEqual(await ensureSharedChannels(guild, instant), []);
   await ensureSharedChannels(guild, instant);
   assert.deepEqual(created, ["alerts"]);
-  assert.match([...channels.values()].find((channel) => channel.name === "alerts")!.topic ?? "", /pull request alerts/);
+  assert.match([...channels.values()].find((channel) => channel.name === "alerts")!.topic ?? "", /GitHub alerts \(pull requests, issues, commits\)/);
 });
 
 test("a new shared channel goes with the server's text channels, not above them", async () => {

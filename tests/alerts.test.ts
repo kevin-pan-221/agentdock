@@ -26,10 +26,13 @@ test("connect creates a GitHub hook to the channel webhook, and disconnect remov
   assert.equal((await alerts.connect("octo/repo", channel)).outcome, "connected");
   assert.equal((await alerts.connect("octo/repo", channel)).outcome, "already");
   assert.ok(calls[0]?.includes("config[url]=https://discord.com/api/webhooks/w1/secret/github"));
-  assert.ok(calls[0]?.includes("events[]=pull_request_review"));
+  for (const event of ["pull_request_review", "issues", "push"]) assert.ok(calls[0]?.includes(`events[]=${event}`), event);
+  // Connecting again brings an older hook's events up to date.
+  assert.deepEqual(calls[1]?.slice(0, 4), ["api", "--method", "PATCH", "repos/octo/repo/hooks/42"]);
+  assert.ok(calls[1]?.includes("events[]=issues") && calls[1].includes("events[]=push"));
   assert.deepEqual(alerts.repos(), [{ repo: "octo/repo", channelId: "c1", how: "webhook" }]);
   assert.equal(await alerts.disconnect("octo/repo"), true);
-  assert.deepEqual(calls[1], ["api", "--method", "DELETE", "repos/octo/repo/hooks/42"]);
+  assert.deepEqual(calls[2], ["api", "--method", "DELETE", "repos/octo/repo/hooks/42"]);
   assert.deepEqual(alerts.repos(), []);
 });
 
@@ -194,6 +197,32 @@ test("events become embeds shaped like GitHub's own posts", () => {
   assert.equal(eventEmbed("octo/repo", events[2]!, { ...pull7, merged: false })?.title, "[octo/repo] Pull request closed: #7 Add search");
   assert.equal(eventEmbed("octo/repo", events[2]!, undefined)?.url, "https://github.com/octo/repo/pull/7", "works without the lookup");
   assert.equal(eventEmbed("octo/repo", events[1]!, undefined), undefined, "a review's follow-up \"updated\" event isn't posted again");
+});
+
+test("issues and pushes become embeds too; tags, deleted branches and a PR's issue twin don't", () => {
+  const issue = (action: string, extra = {}) => ({ id: "1", type: "IssuesEvent", payload: { action, issue: { number: 5, title: "Login fails", html_url: "https://github.com/octo/repo/issues/5", body: "Steps…", ...extra } } });
+  assert.equal(eventEmbed("octo/repo", issue("opened"), undefined)?.title, "[octo/repo] Issue opened: #5 Login fails");
+  assert.equal(eventEmbed("octo/repo", issue("closed"), undefined)?.title, "[octo/repo] Issue closed: #5 Login fails");
+  assert.equal(eventEmbed("octo/repo", issue("labeled"), undefined), undefined);
+  assert.equal(eventEmbed("octo/repo", issue("opened", { pull_request: {} }), undefined), undefined, "posted as a pull request instead");
+
+  const push = (payload: object) => eventEmbed("octo/repo", { id: "2", type: "PushEvent", payload }, undefined);
+  const pushed = push({
+    ref: "refs/heads/main",
+    before: "aaaaaaaaaaaaaaaa",
+    head: "bbbbbbbbbbbbbbbb",
+    size: 2,
+    commits: [
+      { sha: "1111111abc", message: "Fix login\n\nlong body", author: { name: "Amy" } },
+      { sha: "2222222def", message: "Add test", author: { name: "Bob" } },
+    ],
+  });
+  assert.equal(pushed?.title, "[octo/repo] 2 new commits on main");
+  assert.equal(pushed?.url, "https://github.com/octo/repo/compare/aaaaaaaaaaaa...bbbbbbbbbbbb");
+  assert.equal(pushed?.description, "[`1111111`](https://github.com/octo/repo/commit/1111111abc) Fix login - Amy\n[`2222222`](https://github.com/octo/repo/commit/2222222def) Add test - Bob");
+  assert.equal(push({ ref: "refs/heads/dev", head: "cccc" })?.title, "[octo/repo] New commits on dev", "GitHub's feed may leave the commits out");
+  assert.equal(push({ ref: "refs/tags/v1", head: "cccc" }), undefined);
+  assert.equal(push({ ref: "refs/heads/old", head: "0000000000" }), undefined, "a deleted branch");
 });
 
 test("in a channel where the bot can't make webhooks, it watches without asking GitHub for one", async () => {

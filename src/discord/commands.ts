@@ -47,11 +47,11 @@ export const COMMANDS = [
   new SlashCommandBuilder().setName("help").setDescription("How to talk to this bot's agents, and how to get your own"),
   new SlashCommandBuilder()
     .setName("alerts")
-    .setDescription("GitHub pull request alerts, in a channel you pick (bot owner only)")
+    .setDescription("GitHub alerts for pull requests, issues and commits, in a channel you pick (bot owner only)")
     .addSubcommand((sub) =>
       sub
         .setName("connect")
-        .setDescription("Post a repository's pull request activity in a channel you pick")
+        .setDescription("Post a repository's pull requests, issues and commits in a channel you pick")
         .addStringOption((option) => option.setName("repo").setDescription("GitHub link or owner/name").setRequired(true))
         .addChannelOption((option) =>
           option
@@ -107,7 +107,7 @@ export function help(me: string, agents: string[] = []): string {
     "- Answer my questions and approvals by replying in the thread: `yes`, `no`, `always`, an option's number, or your own words",
     "- Mention several bots in one message and we all work in the same thread; I can mention another bot too, to hand it something",
     "",
-    "**Commands**: `/agents settings` (who can use me, models), `/agents disable` and `/agents enable` with an agent's @name (my owner turns one agent off or back on), `/agents rename` (my owner changes what we're called), `/status`, `/stop`, `/alerts` (GitHub pull requests, for my owner)",
+    "**Commands**: `/agents settings` (who can use me, models), `/agents disable` and `/agents enable` with an agent's @name (my owner turns one agent off or back on), `/agents rename` (my owner changes what we're called), `/status`, `/stop`, `/alerts` (GitHub pull requests, issues and commits, for my owner)",
     "",
     "**Want your own agent bot?** It runs on your machine with the Claude Code, Codex or Antigravity you're signed in to there:",
     "1. At <https://discord.com/developers/applications>, click **New Application** (its name is what people will @mention), then on **Bot**, **Reset Token** and copy it. Keep it secret: never paste it in Discord.",
@@ -285,7 +285,7 @@ async function alertChannel(interaction: ChatInputCommandInteraction): Promise<A
     webhooks: {
       channelId: owner.id,
       fetch: async () => new Map((await owner.fetchWebhooks()).entries()),
-      create: () => owner.createWebhook({ name: "GitHub", reason: "Pull request alerts" }),
+      create: () => owner.createWebhook({ name: "GitHub", reason: "GitHub alerts" }),
     },
   };
 }
@@ -332,12 +332,12 @@ async function alertsCommand(interaction: ChatInputCommandInteraction, context: 
     if (result.outcome === "already")
       return await reply(
         result.how === "webhook"
-          ? `\`${result.repo}\` already posts in ${where}, with instant alerts.`
+          ? `\`${result.repo}\` already posts in ${where}, with instant alerts for pull requests, issues and commits.`
           : `\`${result.repo}\` already posts in ${where}, checked every ~2 minutes while I'm running.${result.blocker ? `\n${notInstant(result.blocker)}` : ""}`,
       );
-    if (result.outcome === "connected") return await reply(`Pull request activity from \`${result.repo}\` will appear in ${where} right away, even while I'm offline.`);
+    if (result.outcome === "connected") return await reply(`Pull requests, issues and commits from \`${result.repo}\` will appear in ${where} right away, even while I'm offline.`);
     const lines = [
-      `Watching \`${result.repo}\`: new pull requests, merges, reviews and review comments show up in ${where} within a few minutes while I'm running, and I catch up on what I missed after a restart.`,
+      `Watching \`${result.repo}\`: new pull requests, merges, reviews, issues and commits show up in ${where} within a few minutes while I'm running, and I catch up on what I missed after a restart.`,
       "",
       notInstant(result.blocker),
     ];
@@ -345,7 +345,7 @@ async function alertsCommand(interaction: ChatInputCommandInteraction, context: 
     if (result.manual)
       lines.push(
         "",
-        `For instant alerts, an admin of \`${result.repo}\` can add a webhook at ${result.manual.settingsUrl}: payload URL below, content type \`application/json\`, events **Pull requests**, **Pull request reviews**, **Pull request review comments**. Then disconnect and connect again with the same channel, so nothing is posted twice.`,
+        `For instant alerts, an admin of \`${result.repo}\` can add a webhook at ${result.manual.settingsUrl}: payload URL below, content type \`application/json\`, events **Pull requests**, **Pull request reviews**, **Pull request review comments**, **Issues** and **Pushes**. Then disconnect and connect again with the same channel, so nothing is posted twice.`,
         "```",
         result.manual.payloadUrl,
         "```",
