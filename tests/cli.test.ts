@@ -15,7 +15,8 @@ test("the invite link comes from the token alone and asks for nothing administra
   assert.equal(inviteLink(id), `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot+applications.commands&permissions=${BOT_PERMISSIONS}`);
   // Manage Roles is for each agent's @name role, Manage Channels for the shared #tasks and
   // #alerts; the bot only edits roles and channels it made.
-  for (const flag of [PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageChannels]) assert.equal(BOT_PERMISSIONS & flag, flag);
+  for (const flag of [PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.AttachFiles]) assert.equal(BOT_PERMISSIONS & flag, flag);
+  // Manage Webhooks could post as any webhook in the server, so it's granted per channel instead.
   for (const flag of [PermissionFlagsBits.Administrator, PermissionFlagsBits.ManageWebhooks, PermissionFlagsBits.ManageGuild])
     assert.equal(BOT_PERMISSIONS & flag, 0n);
 });

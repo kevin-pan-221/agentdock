@@ -66,7 +66,7 @@ Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 ## Good to know
 
 - Agents run as you, on your machine. Only let in people you'd trust in your repos, and at the Full level an agent can run commands outside its directory.
-- The invite asks for Manage Roles (for the agents' @names) and Manage Channels (to create `#tasks` and `#alerts` if missing). A bot added before then needs them granted to its role once.
+- The invite asks for Manage Roles (for the agents' @names), Manage Channels (to create `#tasks` and `#alerts` if missing) and Attach Files (for files agents post). A bot added before then needs them granted to its role once.
 - Claude Code and Codex are used as you've installed them. For Claude, AgentDock adds Anthropic's Agent SDK to `~/.agentdock` the first time (about 60 MB).
 - Set `AGENTDOCK_HOME` to run a second bot with its own settings.
 
