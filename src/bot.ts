@@ -402,20 +402,22 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   async function drivingPerson(message: Message): Promise<Requester | undefined> {
     if (!message.channel.isThread()) return undefined;
     const member = async (userId: string) => message.guild!.members.fetch(userId).catch(() => null);
+    // What they asked, as an agent should read it: the goal every agent in the chain works toward.
+    const said = (source: Message) => readableRequest(source.content, new Set(), (token) => mentionName(source, token));
     const recent = await message.channel.messages.fetch({ limit: 50, before: message.id }).catch(() => null);
     const asked = [...(recent?.values() ?? [])]
       .sort((a, b) => b.createdTimestamp - a.createdTimestamp)
       .find((other) => !other.author.bot && addressesAgent(other));
-    if (asked) return { id: asked.author.id, member: asked.member ?? (await member(asked.author.id)) };
+    if (asked) return { id: asked.author.id, member: asked.member ?? (await member(asked.author.id)), startedWith: said(asked) };
     const starter = await message.channel.fetchStarterMessage().catch(() => null);
     const note = starter?.author.bot ? readTaskNote(starter.content) : undefined;
     if (note) {
       const source = await client.channels.fetch(note.channelId).catch(() => null);
       const linked = source && "messages" in source ? await source.messages.fetch(note.messageId).catch(() => null) : null;
-      if (linked && linked.author.id === note.userId && !linked.author.bot) return { id: note.userId, member: await member(note.userId) };
+      if (linked && linked.author.id === note.userId && !linked.author.bot) return { id: note.userId, member: await member(note.userId), startedWith: said(linked) };
     }
     // A thread started on someone's message: they're the one who asked.
-    return starter && !starter.author.bot ? { id: starter.author.id, member: starter.member } : undefined;
+    return starter && !starter.author.bot ? { id: starter.author.id, member: starter.member, startedWith: said(starter) } : undefined;
   }
 
   /**
