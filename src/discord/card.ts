@@ -97,6 +97,14 @@ export class WorkingCard {
     else await this.message?.edit({ embeds: [outcomeCard] }).catch(() => {});
   }
 
+  /** Removes the card without an outcome, for a turn that starts over at once. */
+  async discard() {
+    this.ended = true;
+    if (this.pending) clearTimeout(this.pending);
+    if (this.ticker) clearInterval(this.ticker);
+    await this.message?.delete().catch(() => {});
+  }
+
   private schedule(now = false) {
     if (this.ended || this.pending) return;
     const wait = now ? 0 : Math.max(0, this.lastEdit + EDIT_EVERY_MS - Date.now());

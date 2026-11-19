@@ -80,5 +80,12 @@ export function addressesAgent(message: Pick<Message, "mentions">): boolean {
 export function teamNote(team: string[], own: Set<string>, name: (token: string) => string | undefined): string {
   const others = team.filter((token) => !own.has(token)).map((token) => name(token) ?? "another agent");
   if (team.length < 2 || !others.length || !own.has(team[0]!)) return "";
-  return `\n\n(Also asked: ${others.join(", ")}. You lead, and they wait for you: start your reply by mentioning each with its part (what to do, why, what to send back), then do your own share.)`;
+  return `\n\n(Also asked: ${others.join(", ")}. You lead, and they wait for you: start your reply by mentioning each with a distinct part (what to do, why, what to send back), then do your own share. You own the result: name one branch where the work lands, judge what they send back, and finish with one summary for the person. Ask for the same work twice only to verify it.)`;
+}
+
+/** A thread's name from its request: the first line, without the mentions it opens with. */
+export function threadTitle(text: string, fallback: string): string {
+  const line = (text.split("\n")[0] ?? "").replace(TOKEN, " ").replace(/^(?:\s*@[\w.-]+[\s,:]*)+/, "").replace(/\s+/g, " ").trim();
+  const title = line || fallback;
+  return title.length > 90 ? `${title.slice(0, 89)}…` : title;
 }

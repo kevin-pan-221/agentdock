@@ -18,11 +18,11 @@ import { ClaudeRunner } from "./agents/claude.js";
 import { findClaude, installClaudeSdk, loadClaudeSdk, type ClaudeSdk } from "./agents/claudeSdk.js";
 import { resolveCommand } from "./agents/locate.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
-import { clip, PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./agents/types.js";
+import { PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./agents/types.js";
 import { Alerts, RepoWatcher } from "./alerts.js";
 import { aliasBot, Aliases, isAliasName, loadBots } from "./discord/aliases.js";
 import { channelDeleted, ensureSharedChannels, sharedChannel } from "./discord/channels.js";
-import { addressesAgent, leadingMentions, readableRequest, readTaskNote, taskNote, teamNote } from "./discord/mentions.js";
+import { addressesAgent, leadingMentions, readableRequest, readTaskNote, taskNote, teamNote, threadTitle } from "./discord/mentions.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
@@ -325,7 +325,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
    * lowest ID mentioned) opens it while the rest find it by its link back.
    */
   async function threadFor(message: Message, text: string): Promise<AnyThreadChannel> {
-    const name = clip(text.split("\n")[0] || "New task", 90);
+    const name = threadTitle(text, "New task");
     const tasks = tasksChannel(message);
     if (!tasks || message.channelId === tasks.id) return pullIn(message, await threadOn(message, name));
     const opener = addressing(message).bots[0];
