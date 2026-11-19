@@ -35,9 +35,7 @@ export function readDirectoryAnswer(text: string, choices: string[], projects: s
   if (created) return { create: created[1]! };
   const intent = parseIntent(reply);
   if (intent?.kind === "create") return { create: intent.directory };
-  const wanted = (intent?.kind === "switch" && intent.directory) || reply;
-  if (meansNoDirectory(wanted)) return { project: NO_DIRECTORY };
-  const exact = projects.find((project) => project.toLowerCase() === wanted.toLowerCase());
+  const exact = projects.find((project) => project.toLowerCase() === reply.toLowerCase());
   return exact ? { project: exact } : undefined;
 }
 
