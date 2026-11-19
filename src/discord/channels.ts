@@ -29,6 +29,20 @@ export async function channelDeleted(client: Pick<Client, "channels">, channelId
   }
 }
 
+/**
+ * The category a new shared channel goes in, so it sits with the server's other text channels
+ * rather than above them: beside the other shared channel, else beside the server's system
+ * channel (usually #general), else in one called "Text Channels".
+ */
+function homeCategory(guild: Pick<Guild, "channels" | "systemChannel">, name: SharedChannel): string | undefined {
+  const other = (Object.keys(SHARED_CHANNELS) as SharedChannel[]).find((shared) => shared !== name);
+  return (
+    (other && sharedChannel(guild, other)?.parentId) ||
+    guild.systemChannel?.parentId ||
+    [...guild.channels.cache.values()].find((channel) => channel.type === ChannelType.GuildCategory && channel.name.toLowerCase() === "text channels")?.id
+  );
+}
+
 export interface EnsureOptions {
   wait(ms: number): Promise<void>;
   /** Up to how long to wait before creating, so bots joining together rarely both create. */
@@ -63,7 +77,13 @@ async function ensureOne(guild: Guild, name: SharedChannel, { wait, jitterMs, se
   if (sharedChannel(guild, name)) return undefined;
   let created: TextChannel;
   try {
-    created = await guild.channels.create({ name, type: ChannelType.GuildText, topic: SHARED_CHANNELS[name].topic, reason: "Shared channel for AgentDock bots" });
+    created = await guild.channels.create({
+      name,
+      type: ChannelType.GuildText,
+      topic: SHARED_CHANNELS[name].topic,
+      parent: homeCategory(guild, name),
+      reason: "Shared channel for AgentDock bots",
+    });
   } catch (error) {
     return `Couldn't create #${name}: ${error instanceof Error ? error.message : String(error)}. ${without}`;
   }

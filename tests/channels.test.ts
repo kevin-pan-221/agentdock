@@ -8,6 +8,7 @@ interface FakeChannel {
   name: string;
   type: ChannelType;
   topic?: string;
+  parentId?: string | null;
   posts: number;
   messages: { fetch(): Promise<{ size: number }> };
   delete(): Promise<void>;
@@ -17,14 +18,15 @@ interface FakeChannel {
  * A server whose channel list several bots share. `others` lists channels another bot creates
  * while this one is waiting, to play out two bots joining at once.
  */
-function server(options: { canCreate?: boolean; existing?: [string, string, number?][] } = {}) {
+function server(options: { canCreate?: boolean; existing?: [string, string, number?, string?][]; systemChannel?: { parentId: string } } = {}) {
   const channels = new Map<string, FakeChannel>();
   let nextId = 1000n;
-  const add = (name: string, id = String(nextId++), posts = 0) => {
+  const add = (name: string, id = String(nextId++), posts = 0, parentId: string | null = null, type = ChannelType.GuildText) => {
     const channel: FakeChannel = {
       id,
       name,
-      type: ChannelType.GuildText,
+      type,
+      parentId,
       posts,
       messages: { fetch: async () => ({ size: channel.posts }) },
       delete: async () => void channels.delete(id),
@@ -32,16 +34,17 @@ function server(options: { canCreate?: boolean; existing?: [string, string, numb
     channels.set(id, channel);
     return channel;
   };
-  for (const [name, id, posts] of options.existing ?? []) add(name, id, posts);
+  for (const [name, id, posts, parentId] of options.existing ?? []) add(name, id, posts, parentId);
   const created: string[] = [];
   const guild = {
     name: "Test",
+    systemChannel: options.systemChannel ?? null,
     members: { me: { permissions: { has: () => options.canCreate ?? true } } },
     channels: {
       cache: { values: () => channels.values() },
       fetch: async () => channels,
-      create: async ({ name, topic }: { name: string; topic: string }) => {
-        const channel = add(name);
+      create: async ({ name, topic, parent }: { name: string; topic: string; parent?: string }) => {
+        const channel = add(name, undefined, 0, parent ?? null);
         channel.topic = topic;
         created.push(name);
         return channel;
@@ -66,6 +69,19 @@ test("missing channels are created once, with a topic saying what they're for", 
   await ensureSharedChannels(guild, instant);
   assert.deepEqual(created, ["alerts"]);
   assert.match([...channels.values()].find((channel) => channel.name === "alerts")!.topic ?? "", /pull request alerts/);
+});
+
+test("a new shared channel goes with the server's text channels, not above them", async () => {
+  const placed = async (setup: Parameters<typeof server>[0], extra?: (add: ReturnType<typeof server>["add"]) => void) => {
+    const { guild, channels, add } = server(setup);
+    extra?.(add);
+    await ensureSharedChannels(guild, instant);
+    return [...channels.values()].find((channel) => channel.name === "alerts")?.parentId;
+  };
+  assert.equal(await placed({ existing: [["tasks", "10", 0, "cat-1"]], systemChannel: { parentId: "cat-2" } }), "cat-1", "beside #tasks first");
+  assert.equal(await placed({ existing: [["tasks", "10"]], systemChannel: { parentId: "cat-2" } }), "cat-2", "else beside the system channel");
+  assert.equal(await placed({ existing: [["tasks", "10"]] }, (add) => add("Text Channels", "cat-3", 0, null, ChannelType.GuildCategory)), "cat-3", "else in Text Channels");
+  assert.equal(await placed({ existing: [["tasks", "10"]] }), null, "else at the top, as before");
 });
 
 test("without Manage Channels, nothing is created and the owner is told what still works", async () => {
