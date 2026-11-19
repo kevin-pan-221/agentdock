@@ -86,6 +86,16 @@ test("with two cards waiting, a Discord reply picks one; otherwise the newest", 
   assert.deepEqual(await first, { q: ["GPS"] });
 });
 
+test("a Discord reply to a card answers it, though Discord counts that reply as mentioning the bot", async () => {
+  const prompts = new Prompts();
+  const t = fakeThread();
+  const decision = prompts.approval(t.channel, { agentName: "Antigravity", userIds: ["bubby"] }, { title: "Run a command", detail: "ls -la shieldy" }, new AbortController().signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(await prompts.answer(t.say("bubby", "also check the tests", "agent-reply"), true), false, "a reply to the agent's message is a request");
+  assert.equal(await prompts.answer(t.say("bubby", "yes", "card0"), true), true);
+  assert.equal(await decision, "allow");
+});
+
 test("stopping the task cancels its waiting card", async () => {
   const prompts = new Prompts();
   const t = fakeThread();

@@ -223,8 +223,13 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         }
       } else {
         router.personPosted(message.channelId);
-        // A plain reply in a thread may answer a question or approval card, or "which directory?".
-        if (!mentioned) return void (message.channel.isThread() && ((await prompts.answer(message)) || (await router.answerDirectory(message))));
+        // A plain message in a thread may answer a question or approval card, or "which directory?".
+        // So may a Discord reply to a card with no @ typed, though Discord counts the reply as a mention.
+        if (!to.tokens.length && message.channel.isThread()) {
+          const answered = repliedTo ? await prompts.answer(message, true) : (await prompts.answer(message)) || (await router.answerDirectory(message));
+          if (answered) return;
+        }
+        if (!mentioned) return;
         requester = { id: message.author.id, member: message.member };
         // "@me settings" or "@kpan-codex settings": anyone may ask; the panel shows each person what's theirs to see.
         if (parseIntent(readableRequest(message.content, new Set(to.tokens), () => undefined))?.kind === "settings")
