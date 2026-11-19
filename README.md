@@ -14,7 +14,7 @@ You need Node 22.13+ and at least one agent installed and signed in: Claude Code
    npx github:kevin-pan-221/agentdock setup
    ```
    Setup finds your agents, asks which folder holds your repos, who may use the bot and what its agents may do, and prints an invite link.
-3. Open the invite link to add the bot to a server (needs Manage Server there).
+3. Open the invite link to add the bot to a server (needs Manage Server there). To see it again later, run `npx github:kevin-pan-221/agentdock invite`.
 4. Start it. It's online while this runs.
    ```sh
    npx github:kevin-pan-221/agentdock start
