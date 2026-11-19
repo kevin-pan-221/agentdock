@@ -1,3 +1,4 @@
+import { versionLabel } from "./version.js";
 import { join } from "node:path";
 import {
   Client,
@@ -157,7 +158,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     for (const agent of store.agents()) void router.models(agent).catch(() => {});
     const guilds = [...ready.guilds.cache.values()].map((guild) => guild.name);
     console.log(
-      `Ready as ${ready.user.tag}: ${store.agents().map((agent) => agent.name).join(", ") || "no agents"}, in ${guilds.join(", ") || `no servers yet (use the invite link from \`${agentdock("invite")}\`)`}.`,
+      `Ready as ${ready.user.tag} (${versionLabel()}): ${store.agents().map((agent) => agent.name).join(", ") || "no agents"}, in ${guilds.join(", ") || `no servers yet (use the invite link from \`${agentdock("invite")}\`)`}.`,
     );
   });
 

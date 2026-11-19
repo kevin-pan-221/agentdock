@@ -1,3 +1,4 @@
+import { versionLabel } from "../version.js";
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -183,6 +184,7 @@ export class AgentsPanel {
       }),
       `**What agents may do:** ${LEVEL_NAMES[level].label}${capped ? ` (capped on your machine; ${LEVEL_NAMES[access.chosenLevel].label} is set here)` : ""}`,
       "-# The same for everyone who can use it, you included. When something needs approval, you or whoever asked can answer.",
+      `-# ${versionLabel()}: restarting me updates me.`,
       ...channelNotes.map((note) => `-# ⚠️ ${note}`),
     ].join("\n");
     const rows: Row[] = [
