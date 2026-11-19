@@ -13,7 +13,7 @@ import {
   type MessageComponentInteraction,
 } from "discord.js";
 import type { Audience } from "../access.js";
-import { LEVEL_NAMES, LEVELS, type Level, type Usage } from "../agents/types.js";
+import { LEVEL_NAMES, LEVELS, type Level, type ModelOption, type Usage } from "../agents/types.js";
 import type { Agent } from "../store.js";
 import { agentNames, type CommandContext } from "./commands.js";
 
@@ -239,10 +239,7 @@ export class AgentsPanel {
     const { router, store, access } = this.context;
     const own = access.override(agent.id);
     const models = await Promise.race([router.models(agent).catch(() => []), new Promise<[]>((resolve) => setTimeout(() => resolve([]), 2_000))]);
-    const options = [
-      { label: "Default", value: "default", description: "Whatever its CLI picks" },
-      ...models.slice(0, 23).map((model) => ({ label: model.label.slice(0, 100), value: model.value, description: model.value.slice(0, 100) })),
-    ];
+    const options = modelOptions(models);
     if (agent.model && !options.some((option) => option.value === agent.model)) options.push({ label: agent.model, value: agent.model, description: "Current" });
     const isDefault = defaultAgent(store.setting("defaultAgent"), store.agents())?.id === agent.id;
     return {
@@ -275,6 +272,21 @@ export class AgentsPanel {
       ],
     };
   }
+}
+
+/**
+ * The model menu: "Default" first, then the CLI's models. Discord refuses a menu with two options
+ * of one value, and Claude Code lists a model called "default" itself, so repeats are dropped.
+ */
+export function modelOptions(models: ModelOption[]): { label: string; value: string; description: string }[] {
+  const seen = new Set(["default"]);
+  return [
+    { label: "Default", value: "default", description: "Whatever its CLI picks" },
+    ...models
+      .filter((model) => model.value && !seen.has(model.value) && seen.add(model.value))
+      .slice(0, 23)
+      .map((model) => ({ label: model.label.slice(0, 100) || model.value.slice(0, 100), value: model.value.slice(0, 100), description: model.value.slice(0, 100) })),
+  ];
 }
 
 /** The agent that answers when a thread hasn't picked one: the owner's choice, else the first. */
