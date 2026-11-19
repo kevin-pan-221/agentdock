@@ -60,12 +60,15 @@ test("a message addresses an agent when it mentions a bot or an agent's @name, o
   assert.equal(addressesAgent(message([{ bot: false }], [{ name: "devs" }])), false, "talking to people isn't asking an agent");
 });
 
-test("each agent a request @mentions is told who else was asked and who leads", async () => {
+test("the lead of several @mentioned agents is told the others wait for its brief", async () => {
   const { teamNote } = await import("../src/discord/mentions.js");
   const names: Record<string, string> = { "<@&1>": "@kpan-antigravity", "<@&2>": "@bubby-antigravity" };
   const name = (token: string) => names[token];
   const team = ["<@&1>", "<@&2>"];
-  assert.equal(teamNote(team, new Set(["<@&1>"]), name), "\n\n(Also asked: @bubby-antigravity. You were named first, so you lead: bring them in with a brief when you need them, and don't redo their work.)");
-  assert.equal(teamNote(team, new Set(["<@&2>"]), name), "\n\n(Also asked: @kpan-antigravity. @kpan-antigravity was named first and leads: coordinate with it by mentioning it, and don't redo its work.)");
+  assert.equal(
+    teamNote(team, new Set(["<@&1>"]), name),
+    "\n\n(Also asked: @bubby-antigravity. You lead, and they wait for you: start your reply by mentioning each with its part (what to do, why, what to send back), then do your own share.)",
+  );
+  assert.equal(teamNote(team, new Set(["<@&2>"]), name), "", "a helper starts from the lead's brief instead");
   assert.equal(teamNote(["<@&1>"], new Set(["<@&1>"]), name), "", "alone, nothing to add");
 });

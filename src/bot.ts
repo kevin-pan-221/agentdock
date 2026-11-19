@@ -287,15 +287,26 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         if (chosen[0]) store.setSetting(`agent:${opened.id}`, chosen[0].id);
         return opened;
       }));
-    for (const agent of targets) await router.handle(message, agent, `${text}${forAgent(message, agent, team, text)}`, requester, thread);
+    // With several agents @mentioned, the first named leads; the rest join and wait for it to hand
+    // them a part, so they don't all do the same work. A phrase like "stop" goes to every one.
+    const lead = team && team.length > 1 && !parseIntent(text) ? team[0]! : undefined;
+    for (const agent of targets) {
+      const role = aliases.role(message.guild!.id, agent.id);
+      const own = new Set([`<@${client.user!.id}>`, ...(role ? [`<@&${role.id}>`] : [])]);
+      if (lead && !own.has(lead)) await joinAndWait(message, agent, mentionName(message, lead) ?? "the first agent named", requester, thread);
+      else await router.handle(message, agent, `${text}${lead ? teamNote(team!, own, (token) => mentionName(message, token)) : ""}`, requester, thread);
+    }
   }
 
-  /** Who else a person's request asked, for one of this bot's agents. */
-  function forAgent(message: Message, agent: Agent, team: string[] | undefined, text: string): string {
-    // A phrase like "stop" is handled by the bot, and has to stay exactly as it was said.
-    if (!team || parseIntent(text)) return "";
-    const role = aliases.role(message.guild!.id, agent.id);
-    return teamNote(team, new Set([`<@${client.user!.id}>`, ...(role ? [`<@&${role.id}>`] : [])]), (token) => mentionName(message, token));
+  /** A helper agent joins the task's thread and says who it's waiting for; the lead's brief starts it. */
+  async function joinAndWait(message: Message, agent: Agent, leadName: string, requester: Requester, thread: () => Promise<AnyThreadChannel>) {
+    if (!access.canUse(requester.id, requester.member, agent.id)) {
+      await message.reply({ content: `**${agent.name}** isn't open to you, so it won't join this one.`, allowedMentions: { parse: [] } }).catch(() => {});
+      return;
+    }
+    const where = message.channel.isThread() ? message.channel : await thread();
+    // The lead's name stays plain text: a bot's @mention in a thread hands work over.
+    await where.send({ content: `-# **${agent.name}** is in, and starts when ${leadName} hands it a part.`, allowedMentions: { parse: [] } }).catch(() => {});
   }
 
   /**

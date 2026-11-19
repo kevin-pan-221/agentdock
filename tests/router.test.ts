@@ -131,7 +131,7 @@ function harness(
     return router.answerDirectory(message);
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
+  return { history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -551,7 +551,7 @@ test("with several directories, the agent asks in chat, listing them by number, 
   const h = harness(["api", "web"]);
   await h.ping("amy", "tidy the styles");
   assert.equal(h.turns.length, 0);
-  assert.match(h.sent[0]?.content ?? "", /^Which directory is this task in\?.*\n- `none`: .*\n- `new my-app`: .*\n\n1\. `api`\n2\. `web`$/);
+  assert.match(h.sent[0]?.content ?? "", /^Which directory is this task in for amy's Codex\?.*\n- `none`: .*\n- `new my-app`: .*\n\n1\. `api`\n2\. `web`$/);
   assert.equal((h.sent[0] as { components?: unknown[] }).components, undefined, "no menu");
 
   assert.equal(await h.say("bob", "2"), false, "someone else's reply isn't an answer");
@@ -595,7 +595,7 @@ test("'switch directory' asks again, and the answer moves the thread", async () 
   await h.settle();
 
   await h.ping("amy", "switch directory");
-  assert.match(h.replies.at(-1) ?? "", /This thread works in `api`\. Which directory is this task in\?/);
+  assert.match(h.replies.at(-1) ?? "", /This thread works in `api`\. Which directory is this task in for amy's Codex\?/);
   assert.equal(await h.say("amy", "web"), true);
   assert.match(h.replies.at(-1) ?? "", /This thread works in `web`, for every agent here\./);
   assert.match(h.sent.at(-1)?.content ?? "", /This thread moved from `api` to `web`/);
@@ -611,7 +611,7 @@ test("a new thread asks, even when the agent has worked in one directory lately"
     h.store.saveSession({ threadId, agentId: amysCodex.id, project: "web", sessionId: "old", status: "done", seenMessageId: null });
   await h.ping("amy", "next task");
   assert.equal(h.turns.length, 0);
-  assert.match(h.sent[0]?.content ?? "", /Which directory is this task in\?/);
+  assert.match(h.sent[0]?.content ?? "", /Which directory is this task in for amy's Codex\?/);
 });
 
 test("every agent in a thread works in the thread's directory, however it joins", async () => {
@@ -712,4 +712,26 @@ test("a stopped turn frees its thread even when the agent's CLI never winds down
   stop.abort();
   assert.equal(await result, "stopped");
   assert.equal(await untilStopped(Promise.resolve("done"), new AbortController().signal, 20, "stopped"), "done");
+});
+
+test("with another person's bot asking too, a bare number is refused; the agent's @name settles whose list it is", async () => {
+  const h = harness(["api", "web"]);
+  await h.ping("amy", "tidy the styles");
+  h.history.set("150", { id: "150", content: "Which directory is this task in for @bub-codex? …", author: { id: "777", bot: true }, embeds: [], createdTimestamp: 3 });
+  assert.equal(await h.say("amy", "2"), true);
+  assert.equal(h.replies.at(-1), "Other agents here asked too, each with its own list. Start with the agent's @name, like `amy's Codex 2`.");
+  assert.equal(h.turns.length, 0);
+  assert.equal(await h.say("amy", "shieldy"), false, "a name this machine lacks may be for the other bot: no complaint");
+  await h.ping("amy", "2");
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "web", "said to the agent, the number is from its own list");
+});
+
+test("an agent joining a thread works where another bot's agent already does, when its machine has that directory", async () => {
+  const h = harness(["api", "web"]);
+  h.history.set("150", { id: "150", content: "", author: { id: "777", bot: true }, embeds: [{ title: "Working", description: "**bub's Codex** · gpt-6\nin `web`" }], createdTimestamp: 3 });
+  await h.ping("amy", "help bub with the styles");
+  await h.settle();
+  assert.equal(h.turns[0]?.project, "web", "no second question");
+  assert.ok(!h.sent.some((message) => /Which directory/.test(message.content)));
 });

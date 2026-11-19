@@ -39,10 +39,13 @@ export function readDirectoryAnswer(text: string, choices: string[], projects: s
   return exact ? { project: exact } : undefined;
 }
 
-/** The question asked in a new task's thread, listing `choices` by number; `total` counts them all. */
-export function directoryQuestion(choices: string[], total = choices.length): string {
+/**
+ * The question asked in a new task's thread, listing `choices` by number; `total` counts them all.
+ * `who` is the asking agent's @name: other people's bots may be asking too, each with its own list.
+ */
+export function directoryQuestion(choices: string[], total = choices.length, who?: string): string {
   return [
-    "Which directory is this task in? Every agent in this thread works there. Reply with one of these:",
+    `Which directory is this task in${who ? ` for ${who}` : ""}? Every agent here on this bot works there. Reply with one of these:`,
     "- `none`: no directory, for work that doesn't need one",
     "- `new my-app`: a new directory, called whatever follows `new`",
     // A blank line keeps Discord from running the numbered directories into the list above.
