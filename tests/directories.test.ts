@@ -10,14 +10,13 @@ test("an answer is a number from the list, an exact name, 'none' or 'new …'", 
   assert.deepEqual(readDirectoryAnswer("web", listed, projects), { project: "web" });
   assert.deepEqual(readDirectoryAnswer("`API`.", listed, projects), { project: "api" }, "any case, backticks and a full stop are fine");
   assert.deepEqual(readDirectoryAnswer("docs", listed, projects), { project: "docs" }, "one past the list, by name");
-  assert.deepEqual(readDirectoryAnswer("work in shieldy", listed, projects), { project: "shieldy" });
   assert.deepEqual(readDirectoryAnswer("new my-app", listed, projects), { create: "my-app" });
   assert.deepEqual(readDirectoryAnswer("new directory called scratch", listed, projects), { create: "scratch" });
   for (const none of ["none", "None.", "`none`"]) assert.deepEqual(readDirectoryAnswer(none, listed, projects), { project: ".none" }, none);
 });
 
 test("anything else is no answer: no guessing at close names or sentences", () => {
-  for (const text of ["4", "0", "the web one", "fix the bug in web", "shield", "agent dock", "no repo", "doesn't matter"])
+  for (const text of ["4", "0", "the web one", "fix the bug in web", "shield", "agent dock", "no repo", "doesn't matter", "work in shieldy"])
     assert.equal(readDirectoryAnswer(text, listed, projects), undefined, text);
 });
 

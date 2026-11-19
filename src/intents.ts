@@ -10,8 +10,8 @@ export type Intent =
   /** Appreciation: answered with a heart, without spending an agent turn on it. */
   | { kind: "thanks" }
   | { kind: "status" }
-  /** No directory: show the picker. */
-  | { kind: "switch"; directory?: string }
+  /** Shows the directory picker; a thread only moves by answering it. */
+  | { kind: "switch" }
   | { kind: "create"; directory: string };
 
 const NAME = String.raw`[\`"']?([\w][\w.-]*)[\`"']?`;
@@ -30,10 +30,6 @@ const PATTERNS: [RegExp, (match: RegExpMatchArray) => Intent][] = [
   [
     new RegExp(String.raw`^(?:new|create|make)(?: a)?(?: new)? ${FOLDER}(?: called| named)? ${NAME}$`, "i"),
     (match) => ({ kind: "create", directory: match[1]! }),
-  ],
-  [
-    new RegExp(String.raw`^(?:work|switch|move|go|change)(?: over)? (?:in|to|into) (?:the )?${NAME}(?: ${FOLDER})?(?: instead)?$`, "i"),
-    (match) => ({ kind: "switch", directory: match[1]! }),
   ],
   [
     new RegExp(String.raw`^(?:(?:switch|change|pick|choose)(?: the| a)? ${FOLDER}s?|which ${FOLDER}(?: are you (?:in|using))?)$`, "i"),

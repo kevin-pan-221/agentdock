@@ -26,7 +26,7 @@ import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
 import type { Agent, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
-import { directoryLabel, directoryQuestion, LISTED, meansNoDirectory, NO_DIRECTORY, readDirectoryAnswer } from "./directories.js";
+import { directoryLabel, directoryQuestion, LISTED, NO_DIRECTORY, readDirectoryAnswer } from "./directories.js";
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
@@ -231,7 +231,7 @@ export class Router {
       return true;
     }
     const key = `${thread.id}:${agent.id}`;
-    if (intent.kind === "switch" && !intent.directory) {
+    if (intent.kind === "switch") {
       const current = this.threadDirectory(thread.id);
       const projects = await host.projects();
       const choices = projects.slice(0, LISTED);
@@ -240,25 +240,14 @@ export class Router {
       return true;
     }
     let directory: string;
-    if (intent.kind === "create") {
-      try {
-        directory = await host.createProject(intent.directory);
-      } catch (error) {
-        await reply(`Couldn't create \`${intent.directory}\`: ${error instanceof Error ? error.message : String(error)}`);
-        return true;
-      }
-    } else {
-      const projects = await host.projects();
-      const wanted = intent.directory!.toLowerCase();
-      const match = meansNoDirectory(wanted) ? NO_DIRECTORY : projects.find((project) => project.toLowerCase() === wanted);
-      if (!match) {
-        await reply(`There's no \`${intent.directory}\` on ${agent.name}'s machine. Say "${this.me()} new directory ${intent.directory}" to make one.`);
-        return true;
-      }
-      directory = match;
+    try {
+      directory = await host.createProject(intent.directory);
+    } catch (error) {
+      await reply(`Couldn't create \`${intent.directory}\`: ${error instanceof Error ? error.message : String(error)}`);
+      return true;
     }
     await this.setThreadDirectory(thread, directory, userId);
-    await reply(`This thread works in ${intent.kind === "create" ? "a new directory, " : ""}${directoryLabel(directory)} from now on, for every agent here.`);
+    await reply(`This thread works in a new directory, ${directoryLabel(directory)}, from now on, for every agent here.`);
     // Requests that were waiting for this answer go ahead.
     for (const [waitingKey, entry] of [...this.asking.entries()].filter(([other]) => other.startsWith(`${thread.id}:`))) {
       this.asking.delete(waitingKey);

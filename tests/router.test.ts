@@ -272,13 +272,9 @@ test("'status' while idle goes to the agent itself", async () => {
   assert.match(h.turns[0]?.prompt ?? "", /status$/);
 });
 
-test("'work in' and 'new directory' change the directory for the thread", async () => {
+test("'new directory' moves the thread to a new directory", async () => {
   const h = harness(["api", "web"]);
   h.store.createThread({ threadId: "thread1", ownerId: "amy" });
-  await h.ping("amy", "work in missing-app");
-  assert.match(h.replies.at(-1) ?? "", /There's no `missing-app`.*new directory missing-app/);
-  await h.ping("amy", "work in WEB");
-  assert.match(h.replies.at(-1) ?? "", /This thread works in `web` from now on, for every agent here\./);
   await h.ping("amy", "new directory fresh");
   assert.match(h.replies.at(-1) ?? "", /works in a new directory, `fresh`/);
   assert.equal(h.turns.length, 0, "none of that reached the agent");
@@ -464,10 +460,10 @@ test("'new my-app' in reply to the question makes the directory and starts there
   assert.match(h.turns[0]!.prompt, /start a fresh app$/);
 });
 
-test("'work in' answers a waiting question too, and 'switch directory' asks in chat", async () => {
+test("'switch directory' asks again, and the answer moves the thread", async () => {
   const h = harness(["api", "web"]);
   await h.ping("amy", "refactor the router");
-  await h.ping("amy", "work in api");
+  assert.equal(await h.say("amy", "api"), true);
   await h.settle();
   assert.equal(h.turns[0]?.project, "api");
   assert.match(h.turns[0]!.prompt, /refactor the router$/);
@@ -503,7 +499,7 @@ test("every agent in a thread works in the thread's directory, however it joins"
   assert.equal(h.turns[0]?.project, "shieldy");
 
   // Another agent tagged in the same thread later lands there without being asked, even when
-  // its message names another repo; only "work in" moves a thread.
+  // its message names another repo; only "switch directory" moves a thread.
   await h.router.handle(
     { id: "300", author: { id: "amy" }, channel: h.thread, reply: async () => {}, react: async () => {}, mentions: { users: new Map() }, reactions: { cache: new Map() } } as unknown as Message,
     h.store.agent("claude")!,
