@@ -208,14 +208,14 @@ export class Router {
       return true;
     }
     if (intent.kind === "stop") {
-      const stopped = this.stopAgent(agent, userId, thread?.id);
+      const stopped = this.stopAgent(agent, requester, thread?.id);
       const working = thread && this.active.get(`${thread.id}:${agent.id}`);
       await reply(
         stopped
           ? `Stopping **${agent.name}**.`
           : working
-            ? `**${agent.name}** is working for <@${working.userId}> here, so only they or <@${agent.ownerId}> can stop it.`
-            : `**${agent.name}** isn't working on anything you can stop${thread ? " here" : ""}.`,
+            ? `**${agent.name}** is working for <@${working.userId}> here, and you're not on <@${agent.ownerId}>'s list for it, so you can't stop it.`
+            : `**${agent.name}** isn't working on anything you can stop${thread ? " here" : ". Say stop in the thread where it's working"}.`,
       );
       return true;
     }
@@ -302,12 +302,21 @@ export class Router {
         .catch(() => {});
   }
 
+  /**
+   * In a thread, anyone who may use an agent may stop it there. Elsewhere, "stop" reaches every
+   * thread the agent works in, so it stops only this person's own turns, or any for the owner.
+   */
+  private mayStop(agent: Agent, turn: ActiveTurn, requester: Requester, inThread: boolean): boolean {
+    if (requester.id === turn.userId || this.access.isOwner(requester.id)) return true;
+    return inThread && this.access.canUse(requester.id, requester.member, agent.id);
+  }
+
   /** Stops one agent, in one thread or wherever this person may stop it. */
-  private stopAgent(agent: Agent, userId: string, threadId?: string): boolean {
+  private stopAgent(agent: Agent, requester: Requester, threadId?: string): boolean {
     let stopped = false;
     for (const [key, turn] of this.active) {
       if (!key.endsWith(`:${agent.id}`) || (threadId && !key.startsWith(`${threadId}:`))) continue;
-      if (userId !== turn.userId && userId !== agent.ownerId && !this.access.isOwner(userId)) continue;
+      if (!this.mayStop(agent, turn, requester, Boolean(threadId))) continue;
       turn.queue.length = 0;
       turn.abort.abort();
       stopped = true;
@@ -316,13 +325,13 @@ export class Router {
   }
 
   /** Stops the agents working in a thread that this person may stop; returns their names. */
-  stop(threadId: string, userId: string): string[] {
+  stop(threadId: string, requester: Requester): string[] {
     const stopped: string[] = [];
     for (const session of this.store.sessions(threadId)) {
       const turn = this.active.get(`${threadId}:${session.agentId}`);
       const agent = this.store.agent(session.agentId);
       if (!turn || !agent) continue;
-      if (userId !== turn.userId && userId !== agent.ownerId && !this.access.isOwner(userId)) continue;
+      if (!this.mayStop(agent, turn, requester, true)) continue;
       turn.queue.length = 0;
       turn.abort.abort();
       stopped.push(agent.name);

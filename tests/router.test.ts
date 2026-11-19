@@ -293,11 +293,22 @@ test("'stop' and 'status' are answered by AgentDock while the agent works", asyn
   assert.match(h.replies.at(-1) ?? "", /amy's Codex\*\* is working in <#thread1> · \d+s · 1 step · running tests/);
   assert.equal(h.turns.length, 1, "not queued for the agent");
 
+  await h.ping("carol", "stop", []);
+  assert.equal(h.replies.at(-1), "**amy's Codex** is working for <@amy> here, and you're not on <@amy>'s list for it, so you can't stop it.", "says why, rather than that it isn't working");
+  assert.equal(h.turns[0]!.signal.aborted, false);
+  // Bob didn't ask, but he may use the agent, so he may stop it in this thread.
   await h.ping("bob", "stop", ["role"]);
-  assert.equal(h.replies.at(-1), "**amy's Codex** is working for <@amy> here, so only they or <@amy> can stop it.", "says who can, rather than that it isn't working");
-  await h.ping("amy", "stop");
   assert.match(h.replies.at(-1) ?? "", /Stopping \*\*amy's Codex\*\*/);
   assert.equal(h.turns[0]!.signal.aborted, true);
+});
+
+test("outside a thread, 'stop' reaches only your own turns, since it covers every thread", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "build the thing");
+  await h.settle();
+  await h.ping("bob", "stop", ["role"], h.general);
+  assert.match(h.replies.at(-1) ?? "", /isn't working on anything you can stop\. Say stop in the thread where it's working/);
+  assert.equal(h.turns[0]!.signal.aborted, false);
 });
 
 test("'status' while idle goes to the agent itself", async () => {

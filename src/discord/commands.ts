@@ -97,7 +97,7 @@ export function help(me: string, agents: string[] = []): string {
       : []),
     "",
     "**Things you can say** (after mentioning me)",
-    "- `stop`: stop what I'm doing",
+    "- `stop`: stop what I'm doing in this thread (anyone who can use me can)",
     "- `thanks`: I'll react ❤️ (I react ✅ when I start on a request, ⏳ when it's queued behind another)",
     "- `status` or `what are you doing?`: progress, while I'm working",
     "- `settings`: who can use me and my agents, and their models, opened just for you; said to one agent's @name, that agent's",
@@ -190,7 +190,7 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
     if (!context.access.canUseAny(userId, interaction.member, context.store.agents().map((agent) => agent.id)))
       return await say(`These are <@${context.ownerId()}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents settings.`);
     if (interaction.commandName === "stop") {
-      const stopped = context.router.stop(interaction.channelId, userId);
+      const stopped = context.router.stop(interaction.channelId, { id: userId, member: interaction.member });
       if (!stopped.length) return await say("Nothing you can stop is running here.");
       return await interaction.reply({ content: `Stopping ${stopped.join(", ")}… (<@${userId}>)`, allowedMentions: { parse: [] } });
     }
