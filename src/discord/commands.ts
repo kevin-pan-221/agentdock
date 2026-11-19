@@ -1,3 +1,4 @@
+import { versionLabel } from "../version.js";
 import {
   ChannelType,
   ForumChannel,
@@ -113,6 +114,8 @@ export function help(me: string, agents: string[] = []): string {
     "1. At <https://discord.com/developers/applications>, click **New Application** (its name is what people will @mention), then on **Bot**, **Reset Token** and copy it. Keep it secret: never paste it in Discord.",
     `2. On your machine, run \`${GET_AGENTDOCK} setup\` and paste the token there. It prints an invite link for your bot.`,
     `3. Have someone with Manage Server open the invite link, then run \`${GET_AGENTDOCK} start\`.`,
+    // Each bot runs its owner's copy, so this shows whether one is behind: restarting it updates it.
+    `-# ${versionLabel()}`,
   ]
     .join("\n")
     .replaceAll("@me", me);
