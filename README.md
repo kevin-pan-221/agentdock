@@ -6,7 +6,7 @@ Each person runs their own bot on their own machine, with their own agent logins
 
 ## Setup
 
-You need Node 22.13+ and at least one agent installed and signed in: `claude`, `codex`, or Antigravity.
+You need Node 22.13+ and at least one agent installed and signed in: Claude Code, Codex or Antigravity (see [agent setup](#agent-setup)). Do this before setup, which only offers the agents it finds.
 
 1. At <https://discord.com/developers/applications>, click **New Application** (its name is what people @mention), then under **Bot**, **Reset Token** and copy it.
 2. Run setup and paste the token. It stays on your machine, in `~/.agentdock/`.
@@ -20,7 +20,19 @@ You need Node 22.13+ and at least one agent installed and signed in: `claude`, `
    npx github:kevin-pan-221/agentdock start
    ```
 
-Each start fetches the latest version. Antigravity also needs `npx github:kevin-pan-221/agentdock install antigravity` and `… login antigravity`. To type plain `agentdock` instead, run `npm install -g github:kevin-pan-221/agentdock` once.
+Each start fetches the latest version. To type plain `agentdock` instead, run `npm install -g github:kevin-pan-221/agentdock` once.
+
+### Agent setup
+
+- **Claude Code:** install it and sign in by following [Anthropic's quickstart](https://code.claude.com/docs/en/quickstart).
+- **Codex:** install it and sign in by following [OpenAI's Codex CLI guide](https://learn.chatgpt.com/docs/codex/cli).
+- **Antigravity:** AgentDock installs Google's runtime (about 110 MB) and signs you in with your Google account in the browser:
+  ```sh
+  npx github:kevin-pan-221/agentdock install antigravity
+  npx github:kevin-pan-221/agentdock login antigravity
+  ```
+
+To add an agent after setup, install it, run `setup` again (Enter keeps the saved token), then restart the bot.
 
 ## Using it
 
