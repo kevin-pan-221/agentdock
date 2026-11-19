@@ -37,7 +37,7 @@ To add an agent after setup, install it, run `setup` again (Enter keeps the save
 ## Using it
 
 - **Ask:** mention the bot with a request, like `@kpan-agents fix the flaky login test`. Each task gets a thread in the shared `#tasks` channel; mention it again there to follow up.
-- **Pick an agent:** each agent has its own @name, like `@kpan-codex`. Start a message with two (`@kpan-codex @kpan-antigravity review this`) and both work in the thread. An agent named later in the message (`@kpan-codex work with @kpan-antigravity`) is only referred to: the first leads and brings the other in.
+- **Pick an agent:** each agent has its own @name, like `@kpan-codex`. Every agent you @mention starts on the task in the same thread, yours or anyone's (`@kpan-codex work with @amy-antigravity on this`); the first named leads, and each is told who else was asked. To name an agent without starting it, leave off the @.
 - **Directory:** each thread works in one directory, a folder in your repos folder. Unless there's only one, the bot asks in the thread: reply with a number from its list, a directory's exact name, `none` for work that needs no repo, or `new my-app`.
 - **Files:** attach images, PDFs or other files to a request and the agent gets them, saved in `.agentdock/uploads/` in the thread's directory (git ignores it). Agents can post files from their directory too, up to 10 MB each, but never hidden files or anything outside it.
 - **Approvals and questions:** answer in the thread with `yes`, `no` or `always`, an option's number, or your own words.

@@ -209,7 +209,14 @@ export class Router {
     }
     if (intent.kind === "stop") {
       const stopped = this.stopAgent(agent, userId, thread?.id);
-      await reply(stopped ? `Stopping **${agent.name}**.` : `**${agent.name}** isn't working on anything you can stop${thread ? " here" : ""}.`);
+      const working = thread && this.active.get(`${thread.id}:${agent.id}`);
+      await reply(
+        stopped
+          ? `Stopping **${agent.name}**.`
+          : working
+            ? `**${agent.name}** is working for <@${working.userId}> here, so only they or <@${agent.ownerId}> can stop it.`
+            : `**${agent.name}** isn't working on anything you can stop${thread ? " here" : ""}.`,
+      );
       return true;
     }
     if (intent.kind === "status") {

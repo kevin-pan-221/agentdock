@@ -294,7 +294,7 @@ test("'stop' and 'status' are answered by AgentDock while the agent works", asyn
   assert.equal(h.turns.length, 1, "not queued for the agent");
 
   await h.ping("bob", "stop", ["role"]);
-  assert.match(h.replies.at(-1) ?? "", /isn't working on anything you can stop/);
+  assert.equal(h.replies.at(-1), "**amy's Codex** is working for <@amy> here, so only they or <@amy> can stop it.", "says who can, rather than that it isn't working");
   await h.ping("amy", "stop");
   assert.match(h.replies.at(-1) ?? "", /Stopping \*\*amy's Codex\*\*/);
   assert.equal(h.turns[0]!.signal.aborted, true);

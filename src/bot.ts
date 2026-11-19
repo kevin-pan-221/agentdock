@@ -20,7 +20,7 @@ import { clip, PROVIDER_NAMES, type AgentRunner, type Level, type Provider } fro
 import { Alerts, RepoWatcher } from "./alerts.js";
 import { aliasBot, Aliases, isAliasName, loadBots } from "./discord/aliases.js";
 import { channelDeleted, ensureSharedChannels, sharedChannel } from "./discord/channels.js";
-import { addressesAgent, leadingMentions, readableRequest, readTaskNote, taskNote } from "./discord/mentions.js";
+import { addressesAgent, leadingMentions, readableRequest, readTaskNote, taskNote, teamNote } from "./discord/mentions.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
@@ -236,9 +236,10 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         await message.reply({ content: `These are <@${ownerId}>'s agents, and ${who} not on their list. They can add people, or roles, in /agents settings.`, allowedMentions: { parse: [] } }).catch(() => {});
         return;
       }
-      let text = readableRequest(message.content, new Set(to.tokens), (token) => mentionName(message, token));
+      // Only this bot's own mentions come off the request; other agents stay in it as names.
+      let text = readableRequest(message.content, new Set(to.mine), (token) => mentionName(message, token));
       if (message.author.bot) text = await restOfReply(message, text);
-      await request(message, text, requester, named);
+      await request(message, text, requester, named, message.author.bot ? undefined : to.tokens);
     } catch (error) {
       console.error("Message handling failed", error);
       await message.reply("Something went wrong; the details are in my owner's log.").catch(() => {});
@@ -249,7 +250,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
    * Picks the agents for a request and hands it over: the ones mentioned by their @names, else
    * the ones it starts by naming ("codex: …"), else the thread's, else the default.
    */
-  async function request(message: Message, text: string, requester: Requester, named: Agent[]) {
+  async function request(message: Message, text: string, requester: Requester, named: Agent[], team?: string[]) {
     const agents = store.agents();
     if (!agents.length) return void (await message.reply("No agents are set up on this bot yet."));
     const choice = named.length ? { providers: named.map((agent) => agent.provider), rest: text } : parseAgentChoice(text);
@@ -281,7 +282,15 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         if (chosen[0]) store.setSetting(`agent:${opened.id}`, chosen[0].id);
         return opened;
       }));
-    for (const agent of targets) await router.handle(message, agent, text, requester, thread);
+    for (const agent of targets) await router.handle(message, agent, `${text}${forAgent(message, agent, team, text)}`, requester, thread);
+  }
+
+  /** Who else a person's request asked, for one of this bot's agents. */
+  function forAgent(message: Message, agent: Agent, team: string[] | undefined, text: string): string {
+    // A phrase like "stop" is handled by the bot, and has to stay exactly as it was said.
+    if (!team || parseIntent(text)) return "";
+    const role = aliases.role(message.guild!.id, agent.id);
+    return teamNote(team, new Set([`<@${client.user!.id}>`, ...(role ? [`<@&${role.id}>`] : [])]), (token) => mentionName(message, token));
   }
 
   /**
@@ -348,13 +357,12 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   }
 
   /**
-   * Which agents a message addresses. Mentions before its first word say who it's for; agents
-   * named later ("@kpan-codex work with @kpan-antigravity") are only referred to, so they stay
-   * in the text and the addressed agent can bring them in. Without any agent up front, every
-   * agent mentioned is addressed ("review this @kpan-codex"). `bots` (lowest ID first) are the
-   * bots behind those agents; one of them opens a shared thread.
+   * Which agents a message addresses: every agent @mentioned, in order, so the first named leads
+   * ("@kpan-codex work with @bubby-antigravity" starts both). `mine` are the ones that are this
+   * bot's; `bots` (lowest ID first) are the bots behind them, one of which opens a shared thread.
+   * `opened` says the message starts with a mention, so a Discord reply isn't read as one to us.
    */
-  function addressing(message: Message): { tokens: string[]; bots: string[]; opened: boolean } {
+  function addressing(message: Message): { tokens: string[]; mine: string[]; bots: string[]; opened: boolean } {
     const botOf = (token: string): string | undefined => {
       const userId = /^<@(\d+)>$/.exec(token)?.[1];
       if (userId) return message.mentions.users.get(userId)?.bot ? userId : undefined;
@@ -364,9 +372,10 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     };
     const all = [...new Set([...message.content.matchAll(/<@!?\d+>|<@&\d+>/g)].map((match) => match[0].replace("<@!", "<@")))].filter((token) => botOf(token));
     const leading = leadingMentions(message.content).filter((token) => botOf(token));
-    const tokens = leading.length ? leading : all;
+    // Every agent @mentioned starts on it, wherever in the message; the first named leads.
+    const tokens = all;
     const bots = [...new Set(tokens.map((token) => botOf(token)!))].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
-    return { tokens, bots, opened: leading.length > 0 };
+    return { tokens, mine: tokens.filter((token) => botOf(token) === client.user!.id), bots, opened: leading.length > 0 };
   }
 
   /** A mention as an agent should read it: "@bubby", "@kpan-antigravity", "#general". */
