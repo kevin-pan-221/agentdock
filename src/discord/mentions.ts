@@ -73,15 +73,12 @@ export function addressesAgent(message: Pick<Message, "mentions">): boolean {
 }
 
 /**
- * For a request that @mentions several agents, each of which starts on it: who else was asked,
- * and who leads (the first named), so they divide the work rather than all doing it. `team` are
- * the agents' mentions in order, `own` this agent's.
+ * For the lead of a request that @mentions several agents (the first named): the others joined
+ * and wait for it to hand them their parts. `team` are the agents' mentions in order, `own` the
+ * lead's. Empty for anyone but the lead, since helpers start from the lead's brief instead.
  */
 export function teamNote(team: string[], own: Set<string>, name: (token: string) => string | undefined): string {
   const others = team.filter((token) => !own.has(token)).map((token) => name(token) ?? "another agent");
-  if (team.length < 2 || !others.length) return "";
-  const lead = team[0]!;
-  return own.has(lead)
-    ? `\n\n(Also asked: ${others.join(", ")}. You were named first, so you lead: bring them in with a brief when you need them, and don't redo their work.)`
-    : `\n\n(Also asked: ${others.join(", ")}. ${name(lead) ?? "The first agent named"} was named first and leads: coordinate with it by mentioning it, and don't redo its work.)`;
+  if (team.length < 2 || !others.length || !own.has(team[0]!)) return "";
+  return `\n\n(Also asked: ${others.join(", ")}. You lead, and they wait for you: start your reply by mentioning each with its part (what to do, why, what to send back), then do your own share.)`;
 }

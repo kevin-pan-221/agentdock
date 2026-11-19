@@ -169,9 +169,18 @@ export class Router {
     if (!waiting.length || !this.host.online) return false;
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
     const projects = await this.host.projects();
+    // Another person's bot asking too has its own list: a bare number could mean either, and a
+    // name this machine lacks may be meant for it. Said to this agent's @name, it's ours.
+    const shared = !strict && (await this.otherBotAsking(thread));
+    const bare = text.trim().replace(/^`|`$/g, "");
+    if (shared && /^\d+$/.test(bare)) {
+      const who = waiting.map(({ agent }) => `\`${this.mentionOf(thread.guildId, agent)} ${bare}\``).join(" or ");
+      await reply(`Other agents here asked too, each with its own list. Start with the agent's @name, like ${who}.`);
+      return true;
+    }
     const answer = readDirectoryAnswer(text, waiting[0]!.entry.choices, projects);
     if (!answer) {
-      if (strict) return false;
+      if (strict || shared) return false;
       await reply("That isn't one of the directories. Reply with a number from the list, a directory's exact name, `none`, or `new my-app` to make one.");
       return true;
     }
@@ -256,7 +265,7 @@ export class Router {
       const projects = await host.projects();
       const choices = projects.slice(0, LISTED);
       this.asking.set(key, { userId, ping: this.asking.get(key)?.ping, choices });
-      await reply(`${current ? `This thread works in ${directoryLabel(current)}. ` : ""}${directoryQuestion(choices, projects.length)}`);
+      await reply(`${current ? `This thread works in ${directoryLabel(current)}. ` : ""}${directoryQuestion(choices, projects.length, this.mentionOf(thread.guildId, agent))}`);
       return true;
     }
     let directory: string;
@@ -468,8 +477,10 @@ export class Router {
       return void this.run(thread, agent, ping);
     }
     if (current) await reply(`The directory ${directoryLabel(current)} is gone from this machine.`);
-    // A new task's directory: the only one there is, else ask. Never a guess from the request's wording.
-    const project = projects.length === 1 ? projects[0] : undefined;
+    // A new task's directory: the one another bot's agent already works in here, when this machine
+    // has it too; else the only one there is; else ask. Never a guess from the request's wording.
+    const inUse = await this.directoryInUse(thread);
+    const project = inUse && (inUse === NO_DIRECTORY || projects.includes(inUse)) ? inUse : projects.length === 1 ? projects[0] : undefined;
     if (project) {
       await this.setThreadDirectory(thread, project, ping.userId);
       this.store.saveSession({ ...this.session(thread.id, agent), project });
@@ -487,8 +498,49 @@ export class Router {
     // Agents joining a question already asked share its list, so its numbers mean one thing.
     const choices = asked?.choices ?? projects.slice(0, LISTED);
     this.asking.set(key, { userId: waiting?.userId ?? ping.userId, ping, choices });
-    if (!asked) await thread.send({ content: directoryQuestion(choices, projects.length), allowedMentions: NO_MENTIONS });
+    if (!asked) await thread.send({ content: directoryQuestion(choices, projects.length, this.mentionOf(thread.guildId, agent)), allowedMentions: NO_MENTIONS });
     else await reply(`**${agent.name}** will start too, once you say where. ${still}`);
+  }
+
+  /** How people mention an agent here: its @name role, else its name. */
+  private mentionOf(guildId: string, agent: Agent): string {
+    const role = this.aliases?.role(guildId, agent.id);
+    return role ? `@${role.name}` : agent.name;
+  }
+
+  /** Whether another bot asked "which directory?" in this thread and hasn't started working since. */
+  private async otherBotAsking(thread: AnyThreadChannel): Promise<boolean> {
+    const me = thread.client?.user?.id;
+    const recent = await thread.messages.fetch({ limit: 30 }).catch(() => null);
+    const asked = new Map<string, number>();
+    const started = new Map<string, number>();
+    for (const message of recent?.values() ?? []) {
+      if (!message.author?.bot || message.author.id === me) continue;
+      const at = message.createdTimestamp;
+      if (message.content?.startsWith("Which directory is this task in")) asked.set(message.author.id, Math.max(asked.get(message.author.id) ?? 0, at));
+      if (message.embeds?.length) started.set(message.author.id, Math.max(started.get(message.author.id) ?? 0, at));
+    }
+    return [...asked].some(([bot, at]) => (started.get(bot) ?? 0) < at);
+  }
+
+  /**
+   * The directory another AgentDock bot's agent is working in, in this thread, read from its
+   * latest card ("in `shieldy`"). Each bot keeps its own records, so this is how one joining a
+   * thread works where the others do, instead of asking again with a list numbered differently.
+   */
+  private async directoryInUse(thread: AnyThreadChannel): Promise<string | undefined> {
+    const me = thread.client?.user?.id;
+    const recent = await thread.messages.fetch({ limit: CONTEXT_MESSAGES }).catch(() => null);
+    for (const message of [...(recent?.values() ?? [])].sort((a, b) => b.createdTimestamp - a.createdTimestamp)) {
+      if (!message.author?.bot || message.author.id === me) continue;
+      for (const embed of message.embeds ?? []) {
+        const where = embed.description?.split("\n")[1];
+        if (where === "not in a directory") return NO_DIRECTORY;
+        const named = where && /^in `([^`]+)`$/.exec(where)?.[1];
+        if (named) return named;
+      }
+    }
+    return undefined;
   }
 
   private briefing(agent: Agent, guildId: string, project: string): string {

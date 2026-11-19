@@ -22,9 +22,9 @@ test("anything else is no answer: no guessing at close names or sentences", () =
 
 test("the question offers none and new first, then the directories by number, most recently changed first", () => {
   assert.equal(
-    directoryQuestion(["shieldy", "api"], 17),
+    directoryQuestion(["shieldy", "api"], 17, "@kpan-codex"),
     [
-      "Which directory is this task in? Every agent in this thread works there. Reply with one of these:",
+      "Which directory is this task in for @kpan-codex? Every agent here on this bot works there. Reply with one of these:",
       "- `none`: no directory, for work that doesn't need one",
       "- `new my-app`: a new directory, called whatever follows `new`",
       "",
