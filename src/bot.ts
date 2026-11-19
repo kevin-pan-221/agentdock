@@ -308,18 +308,28 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   async function threadFor(message: Message, text: string): Promise<AnyThreadChannel> {
     const name = clip(text.split("\n")[0] || "New task", 90);
     const tasks = tasksChannel(message);
-    if (!tasks || message.channelId === tasks.id) return threadOn(message, name);
+    if (!tasks || message.channelId === tasks.id) return pullIn(message, await threadOn(message, name));
     const opener = addressing(message).bots[0];
     if (opener && opener !== client.user!.id) {
       const found = await findTaskThread(tasks, message.url);
       if (found) return found;
     }
-    // The person's words as written, so every mention shows as one; nobody is notified again, and
+    // The person's words as written, so every mention shows as one. The people in it were notified
+    // by the message itself and are added to the thread below, so the note doesn't ping again; and
     // no bot takes a note in #tasks as a request (they only take hand-offs inside threads).
     const note = await tasks.send({ content: taskNote(message.author.id, message.url, message.content || text), allowedMentions: { parse: [] } });
-    const thread = await note.startThread({ name });
-    await thread.members.add(message.author.id).catch(() => {});
+    const thread = await pullIn(message, await note.startThread({ name }));
     await message.reply({ content: `Started in ${thread}.`, allowedMentions: { parse: [] } }).catch(() => {});
+    return thread;
+  }
+
+  /**
+   * Adds whoever asked, and every person they mentioned, to the task's thread. Discord doesn't add
+   * people a message mentions, so without this they'd be pinged but left outside the work.
+   */
+  async function pullIn(message: Message, thread: AnyThreadChannel): Promise<AnyThreadChannel> {
+    const people = [message.author.id, ...message.mentions.users.filter((user) => !user.bot).keys()];
+    for (const userId of new Set(people)) await thread.members.add(userId).catch(() => {});
     return thread;
   }
 
