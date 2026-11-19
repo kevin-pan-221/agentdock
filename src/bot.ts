@@ -12,6 +12,7 @@ import {
 } from "discord.js";
 import { Access } from "./access.js";
 import { agentdock } from "./command.js";
+import { AgyCliRunner, findAgy } from "./agents/agy.js";
 import { antigravitySignedIn, AntigravityRunner, findAntigravity } from "./agents/antigravity.js";
 import { ClaudeRunner } from "./agents/claude.js";
 import { findClaude, installClaudeSdk, loadClaudeSdk, type ClaudeSdk } from "./agents/claudeSdk.js";
@@ -43,6 +44,8 @@ export interface BotSettings {
   /** The `claude` command, when it isn't on PATH. */
   claudePath?: string;
   antigravityPath?: string;
+  /** Google's `agy` CLI, when it isn't on PATH. When it's found, Antigravity runs through it. */
+  agyPath?: string;
   /** A cap on the level, set on this machine; nothing in Discord can raise it. */
   max?: Level;
   /** From before levels: the old machine limit. "read" carries over as Read only. */
@@ -96,7 +99,11 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   }
   if (settings.agents.includes("codex"))
     runners.codex = new CodexRunner(new CodexAppServer(resolveCommand(settings.codexPath, "codex") ?? settings.codexPath), undefined);
-  if (settings.agents.includes("antigravity")) {
+  const agy = settings.agents.includes("antigravity") ? findAgy(settings) : undefined;
+  if (agy) {
+    console.log(`Antigravity runs through the agy CLI at ${agy}, with its own sign-in.`);
+    runners.antigravity = new AgyCliRunner(agy);
+  } else if (settings.agents.includes("antigravity")) {
     const runtime = findAntigravity(settings.antigravityPath);
     if (!runtime) console.warn(`Antigravity isn't installed here. Run \`${agentdock("install antigravity")}\`.`);
     else if (!antigravitySignedIn()) console.warn(`Antigravity isn't signed in here. Run \`${agentdock("login antigravity")}\`.`);
