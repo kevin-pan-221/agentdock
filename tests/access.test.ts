@@ -29,6 +29,28 @@ test("who can use the bot: just the owner, everyone in the server, or picked rol
   assert.equal(access.canUse("bob", null), false, "the picked list only counts when it's chosen");
 });
 
+test("an agent's own 'who' replaces the bot's for that agent only, and clearing it goes back", () => {
+  const access = new Access(() => "owner", new Store(":memory:"));
+  access.setOverride("antigravity", "everyone");
+  assert.equal(access.canUse("amy", withRoles(), "antigravity"), true);
+  assert.equal(access.canUse("amy", withRoles(), "codex"), false, "the others follow the bot: just the owner");
+  assert.deepEqual(access.usable("amy", withRoles(), ["claude", "codex", "antigravity"]), ["antigravity"]);
+  assert.equal(access.canUseAny("amy", withRoles(), ["codex", "antigravity"]), true);
+
+  access.audience = "everyone";
+  access.setOverride("codex", "picked");
+  access.set("allowedUsers", ["bob"], "codex");
+  assert.equal(access.canUse("amy", withRoles(), "codex"), false, "codex's own list, not the bot's everyone");
+  assert.equal(access.canUse("bob", null, "codex"), true);
+  assert.equal(access.canUse("owner", null, "codex"), true, "the owner always can");
+
+  access.setOverride("codex", undefined);
+  assert.equal(access.override("codex"), undefined);
+  assert.equal(access.canUse("amy", withRoles(), "codex"), true, "back to the bot's everyone");
+  assert.equal(access.canUseAny("owner", null, []), true, "the owner passes even with no agents set up");
+  assert.equal(access.canUseAny("amy", withRoles(), []), false);
+});
+
 test("bots set up before the audience choice keep their picked roles and people", () => {
   const store = new Store(":memory:");
   store.setSetting("allowedUsers", JSON.stringify(["bob"]));

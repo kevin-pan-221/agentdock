@@ -222,7 +222,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         if (!mentioned) return void (message.channel.isThread() && ((await prompts.answer(message)) || (await router.answerDirectory(message))));
         requester = { id: message.author.id, member: message.member };
       }
-      if (!access.canUse(requester.id, requester.member)) {
+      // Turned away only when no agent is open to them; which agent they may use is checked per agent.
+      if (!access.canUseAny(requester.id, requester.member, store.agents().map((agent) => agent.id))) {
         const who = requester.id === message.author.id ? "you're" : `<@${requester.id}> is`;
         await message.reply({ content: `These are <@${ownerId}>'s agents, and ${who} not on their list. They can add people, or roles, in /agents settings.`, allowedMentions: { parse: [] } }).catch(() => {});
         return;

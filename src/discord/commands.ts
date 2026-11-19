@@ -184,7 +184,7 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
       if (!context.access.isOwner(userId)) return await say("Alerts use my owner's GitHub login, so only they can set them up. You can get your own bot: see /help.");
       return await alertsCommand(interaction, context);
     }
-    if (!context.access.canUse(userId, interaction.member))
+    if (!context.access.canUseAny(userId, interaction.member, context.store.agents().map((agent) => agent.id)))
       return await say(`These are <@${context.ownerId()}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents settings.`);
     if (interaction.commandName === "stop") {
       const stopped = context.router.stop(interaction.channelId, userId);

@@ -379,8 +379,13 @@ export class Router {
 
   /** Why this person can't use this agent right now, if they can't. */
   private refusal(agent: Agent, requester: Requester): string | undefined {
-    if (!this.access.canUse(requester.id, requester.member))
-      return `These are <@${agent.ownerId}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents settings.`;
+    if (!this.access.canUse(requester.id, requester.member, agent.id)) {
+      const others = this.access.usable(requester.id, requester.member, this.store.agents().map((other) => other.id));
+      const instead = others.map((id) => this.store.agent(id)!.name);
+      return instead.length
+        ? `**${agent.name}** isn't open to you; <@${agent.ownerId}> can change that in /agents settings. You can use ${instead.join(" or ")}: start your message with its name, like \`${instead[0]!.split(" ")[0]!.toLowerCase()}: …\`.`
+        : `These are <@${agent.ownerId}>'s agents, and you're not on their list. They can add you, or one of your roles, in /agents settings.`;
+    }
     if (this.store.agentOff(agent.id)) return offNotice(agent);
     if (!this.host.online) return `**${agent.name}** isn't available on <@${agent.ownerId}>'s machine right now.`;
     return undefined;
