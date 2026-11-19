@@ -36,9 +36,13 @@ const UNTITLED = "New task";
 /** How much of the thread an agent is shown when it's pinged. */
 const CONTEXT_MESSAGES = 50;
 const CONTEXT_CHARS = 12_000;
+/**
+ * A safety cap, not a working limit: agents hand off as long as they need to and are told to stop
+ * on their own. Past this many hand-offs in a row in one thread (this bot's agents passing work to
+ * each other, or another bot's agents bringing them in), the chain waits for a person.
+ */
+export const MAX_HANDOFFS = 25;
 /** Past this, whoever asked gets pinged when the agent finishes, so they can walk away. */
-/** This bot's agents may hand work to each other this many times in a row before a person steps in. */
-const MAX_HANDOFFS = 3;
 const DONE_PING_AFTER_MS = 2 * 60_000;
 /** How long a stopped agent gets to wind down before its thread is freed anyway. */
 const STOP_GRACE_MS = 15_000;
@@ -88,8 +92,10 @@ export class Router {
   private readonly active = new Map<string, ActiveTurn>();
   /** Agents waiting to hear where to work, by thread and agent. */
   private readonly asking = new Map<string, Asking>();
-  /** Hand-offs between this bot's agents in a row, per thread; a person's message resets it. */
+  /** Hand-offs in a row per thread, between this bot's agents or from other bots; a person's message resets it. */
   private readonly handoffs = new Map<string, number>();
+  /** Per directory: the line of agents waiting to change it, and who is changing it now. */
+  private readonly writers = new Map<string, { tail: Promise<void>; holder?: { agent: string; threadId: string } }>();
   private readonly modelCache = new Map<string, { at: number; models: ModelOption[] }>();
   /** The tag each post should show next, while a tag change is on its way to Discord. */
   private readonly tagWanted = new Map<string, SessionStatus>();
@@ -114,8 +120,7 @@ export class Router {
   async handle(message: Message, agent: Agent, text: string, requester: Requester, thread: () => Promise<AnyThreadChannel>): Promise<void> {
     const channel = message.channel;
     const inThread = channel.isThread() ? channel : undefined;
-    // A person stepping in resets how many times this bot's agents have handed off in a row.
-    if (!message.author.bot) this.handoffs.delete(channel.id);
+    if (!message.author.bot) this.personPosted(channel.id);
     // "@me web" while this agent is asking where to work answers the question.
     if (inThread && this.asking.has(`${inThread.id}:${agent.id}`) && (await this.answerDirectory(message, text, { agent }))) return;
     const intent = parseIntent(text);
@@ -476,7 +481,8 @@ export class Router {
               .join(", ")}. Mention one by that name to hand it something; it gets your whole reply.`,
           ]
         : []),
-      "Other people's agents are in the server too, as bots or by names like @amy-codex: mention one the same way to hand it something.]",
+      "Other people's agents are in the server too, as bots or by names like @amy-codex: mention one the same way to hand it something.",
+      "Mentioning an agent starts it working, so mention one only when you need it to do something. When your part is done, or you're answering the person, mention no agent: don't hand back just to thank, agree or confirm. Work with other agents for as long as the task needs, and stop when it's done.]",
     ].join(" ");
   }
 
@@ -504,6 +510,18 @@ export class Router {
     return [...siblings, ...named.flat()];
   }
 
+  /** Counts a hand-off in this thread, from this bot's agents or another bot's; returns how many in a row. */
+  handOff(threadId: string): number {
+    const count = (this.handoffs.get(threadId) ?? 0) + 1;
+    this.handoffs.set(threadId, count);
+    return count;
+  }
+
+  /** A person posted in this thread, so the agents' run of hand-offs starts over. */
+  personPosted(threadId: string) {
+    this.handoffs.delete(threadId);
+  }
+
   private siblings(agent: Agent): Agent[] {
     return this.store.agents().filter((other) => other.id !== agent.id);
   }
@@ -527,9 +545,7 @@ export class Router {
    */
   private async handOver(thread: AnyThreadChannel, from: Agent, to: Agent, said: string, userId: string) {
     const note = (content: string) => thread.send({ content: `-# ${content}`, allowedMentions: NO_MENTIONS }).catch(() => {});
-    const count = (this.handoffs.get(thread.id) ?? 0) + 1;
-    this.handoffs.set(thread.id, count);
-    if (count > MAX_HANDOFFS) return note(`Not passing this to **${to.name}**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`);
+    if (this.handOff(thread.id) > MAX_HANDOFFS) return note(`Not passing this to **${to.name}**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`);
     if (this.store.agentOff(to.id)) return note(`Not passing this to **${to.name}**: it's turned off.`);
     if (!this.host.online) return;
     await note(`Passed to **${to.name}**.`);
@@ -566,6 +582,65 @@ export class Router {
     const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], started: Date.now(), steps: 0 };
     void acknowledge(ping.messages);
     this.active.set(key, turn);
+    const release = await this.claimDirectory(project, agent, thread, turn.abort.signal);
+    if (!release) {
+      // Stopped while waiting for the directory.
+      this.active.delete(key);
+      this.store.saveSession({ ...session, status: "stopped" });
+      this.setTag(thread, "stopped");
+      return;
+    }
+    try {
+      await this.turn(thread, agent, ping, session, turn, project);
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * One agent at a time may change a directory on this machine, so two never edit the same files
+   * at once; the rest wait their turn, in order. Read-only work and work with no directory don't
+   * wait. Agents on other people's bots run on their own machines, so they never wait for these.
+   * Resolves to a release, or undefined when the turn was stopped while waiting.
+   */
+  private async claimDirectory(project: string, agent: Agent, thread: AnyThreadChannel, signal: AbortSignal): Promise<(() => void) | undefined> {
+    if (project === NO_DIRECTORY || this.access.level === "read") return () => {};
+    const line = this.writers.get(project) ?? { tail: Promise.resolve() };
+    const ahead = line.tail;
+    let release!: () => void;
+    const mine = new Promise<void>((resolve) => (release = resolve));
+    const tail = ahead.then(() => mine);
+    line.tail = tail;
+    this.writers.set(project, line);
+    if (line.holder)
+      void thread
+        .send({
+          content: `-# **${agent.name}** waits for **${line.holder.agent}**, which is changing ${directoryLabel(project)} in <#${line.holder.threadId}>. One agent at a time changes a directory on this machine.`,
+          allowedMentions: NO_MENTIONS,
+        })
+        .catch(() => {});
+    const stopped = new Promise<false>((resolve) => {
+      if (signal.aborted) resolve(false);
+      signal.addEventListener("abort", () => resolve(false), { once: true });
+    });
+    const free = () => {
+      release();
+      if (this.writers.get(project) === line && line.tail === tail) this.writers.delete(project);
+    };
+    if (!(await Promise.race([ahead.then(() => true), stopped]))) {
+      free();
+      return undefined;
+    }
+    line.holder = { agent: agent.name, threadId: thread.id };
+    return () => {
+      if (line.holder?.threadId === thread.id && line.holder.agent === agent.name) line.holder = undefined;
+      free();
+    };
+  }
+
+  private async turn(thread: AnyThreadChannel, agent: Agent, ping: WaitingForProject, session: Session, turn: ActiveTurn, project: string): Promise<void> {
+    const key = `${thread.id}:${agent.id}`;
+    const host = this.host;
     // What the agent has seen of the thread: the request at first, then its own reply too, so the
     // next turn's context is only what others said since.
     let seen = ping.messageId;
@@ -594,7 +669,7 @@ export class Router {
     if (files.problems.length) void thread.send({ content: `-# Not passed on: ${files.problems.join("; ")}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
     const withFiles = files.saved.length ? `${asked}\n\n(Files attached to this request, saved in your working directory: ${files.saved.map((path) => `\`${path}\``).join(", ")})` : asked;
     // A new session learns once where its replies go, so it writes for Discord from the start.
-    const prompt = session.sessionId ? withFiles : `${this.briefing(agent, thread.guildId, session.project)}\n\n${withFiles}`;
+    const prompt = session.sessionId ? withFiles : `${this.briefing(agent, thread.guildId, project)}\n\n${withFiles}`;
     const reply = new ChatReply(
       sink,
       1000,
@@ -618,7 +693,7 @@ export class Router {
     const card = new WorkingCard(thread, {
       agent: agent.name,
       model: model ?? this.defaultModelName(agent),
-      project: session.project,
+      project,
     });
     await card.start();
     const audience = (userIds: string[]) => ({ agentName: agent.name, userIds: [...new Set(userIds)] });
@@ -639,7 +714,7 @@ export class Router {
     // Set once the turn is over, so a runner that gave up late can't post into a finished reply.
     let over = false;
     const working = host.runTurn(agent.provider, {
-      project: session.project,
+      project,
       model,
       sessionId: session.sessionId,
       prompt,

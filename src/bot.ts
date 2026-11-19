@@ -20,7 +20,7 @@ import { clip, PROVIDER_NAMES, type AgentRunner, type Level, type Provider } fro
 import { Alerts, RepoWatcher } from "./alerts.js";
 import { aliasBot, Aliases, isAliasName, loadBots } from "./discord/aliases.js";
 import { channelDeleted, ensureSharedChannels, sharedChannel } from "./discord/channels.js";
-import { leadingMentions, readableRequest } from "./discord/mentions.js";
+import { addressesAgent, leadingMentions, readableRequest, readTaskNote, taskNote } from "./discord/mentions.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
@@ -29,7 +29,7 @@ import { LocalHost } from "./hosts/local.js";
 import { parseAgentChoice, parseIntent } from "./intents.js";
 import { acquireLock } from "./lock.js";
 import { Projects } from "./projects.js";
-import { Router, type Requester } from "./router.js";
+import { MAX_HANDOFFS, Router, type Requester } from "./router.js";
 import { registerSecret } from "./secrets.js";
 import { Store, type Agent } from "./store.js";
 
@@ -60,8 +60,6 @@ export function answeringAgent(store: Store, channelId: string): Agent | undefin
   return thread ?? defaultAgent(store.setting("defaultAgent"), on);
 }
 
-/** Other bots may hand work over this many times in a row before a person has to step in. */
-const MAX_HANDOFFS = 3;
 /** A bot that mentions this one is usually still posting the rest of its reply. */
 const HANDOFF_SETTLE_MS = 4_000;
 
@@ -130,7 +128,6 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const channelNotes = new Map<string, string[]>();
   const context: CommandContext = { store, router, access, alerts, aliases, ownerId: () => ownerId, me, channelNotes: (guildId) => channelNotes.get(guildId) ?? [] };
   const panel = new AgentsPanel(context);
-  const handoffs = new Map<string, number>();
 
   client.once(Events.ClientReady, async (ready) => {
     try {
@@ -215,15 +212,14 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         const person = await drivingPerson(message);
         if (!person) return;
         requester = person;
-        const count = (handoffs.get(message.channelId) ?? 0) + 1;
-        handoffs.set(message.channelId, count);
+        const count = router.handOff(message.channelId);
         if (count > MAX_HANDOFFS) {
           if (count === MAX_HANDOFFS + 1)
             await message.reply(`-# The agents have handed off ${MAX_HANDOFFS} times in a row here. Someone needs to mention me to go on.`).catch(() => {});
           return;
         }
       } else {
-        handoffs.delete(message.channelId);
+        router.personPosted(message.channelId);
         // A plain reply in a thread may answer a question or approval card, or "which directory?".
         if (!mentioned) return void (message.channel.isThread() && ((await prompts.answer(message)) || (await router.answerDirectory(message))));
         requester = { id: message.author.id, member: message.member };
@@ -301,7 +297,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       const found = await findTaskThread(tasks, message.url);
       if (found) return found;
     }
-    const note = await tasks.send({ content: `<@${message.author.id}> asked in ${message.url}:\n${text}`.slice(0, 2000), allowedMentions: { parse: [] } });
+    const note = await tasks.send({ content: taskNote(message.author.id, message.url, text), allowedMentions: { parse: [] } });
     const thread = await note.startThread({ name });
     await thread.members.add(message.author.id).catch(() => {});
     await message.reply({ content: `Started in ${thread}.`, allowedMentions: { parse: [] } }).catch(() => {});
@@ -397,14 +393,28 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     return channel.permissionsFor(me).has(needed) ? channel : undefined;
   }
 
-  /** The most recent person (not bot) to write in this thread; agents here work for them. */
+  /**
+   * Who a chain of agents in this thread works for: the person whose message to an agent started
+   * it. People chatting in between without addressing an agent don't change whose access and
+   * approvals apply. A #tasks thread opened from a note works for whoever the note says asked,
+   * once the message it links to confirms it.
+   */
   async function drivingPerson(message: Message): Promise<Requester | undefined> {
     if (!message.channel.isThread()) return undefined;
+    const member = async (userId: string) => message.guild!.members.fetch(userId).catch(() => null);
     const recent = await message.channel.messages.fetch({ limit: 50, before: message.id }).catch(() => null);
-    const person = [...(recent?.values() ?? [])].sort((a, b) => b.createdTimestamp - a.createdTimestamp).find((other) => !other.author.bot);
-    if (person) return { id: person.author.id, member: person.member ?? (await message.guild!.members.fetch(person.author.id).catch(() => null)) };
-    // A thread started on someone's message: they're the one who asked.
+    const asked = [...(recent?.values() ?? [])]
+      .sort((a, b) => b.createdTimestamp - a.createdTimestamp)
+      .find((other) => !other.author.bot && addressesAgent(other));
+    if (asked) return { id: asked.author.id, member: asked.member ?? (await member(asked.author.id)) };
     const starter = await message.channel.fetchStarterMessage().catch(() => null);
+    const note = starter?.author.bot ? readTaskNote(starter.content) : undefined;
+    if (note) {
+      const source = await client.channels.fetch(note.channelId).catch(() => null);
+      const linked = source && "messages" in source ? await source.messages.fetch(note.messageId).catch(() => null) : null;
+      if (linked && linked.author.id === note.userId && !linked.author.bot) return { id: note.userId, member: await member(note.userId) };
+    }
+    // A thread started on someone's message: they're the one who asked.
     return starter && !starter.author.bot ? { id: starter.author.id, member: starter.member } : undefined;
   }
 

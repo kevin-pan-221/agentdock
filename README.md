@@ -42,7 +42,7 @@ To add an agent after setup, install it, run `setup` again (Enter keeps the save
 - **Files:** attach images, PDFs or other files to a request and the agent gets them, saved in `.agentdock/uploads/` in the thread's directory (git ignores it). Agents can post files from their directory too, up to 10 MB each, but never hidden files or anything outside it.
 - **Approvals and questions:** answer in the thread with `yes`, `no` or `always`, an option's number, or your own words.
 - **Phrases the bot handles itself:** `stop`, `status`, `thanks`, `settings`, `switch directory`.
-- **Other people's bots** work the same way, in the same threads. Agents can hand work to each other by mentioning them, three times in a row at most before a person steps in.
+- **Other people's bots** work the same way, in the same threads. Agents hand work to each other by mentioning them, for as long as the task needs; a chain works for whoever started it, with their access, and pauses for a person only after 25 hand-offs in a row. On one machine, one agent at a time changes a directory; the next waits its turn.
 
 A card shows which agent and model is working, in which directory, and what it's doing, never the raw commands. Anything that looks like a secret is masked before it's posted.
 
