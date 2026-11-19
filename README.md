@@ -35,6 +35,19 @@ Each start fetches the latest version. To type plain `agentdock` instead, run `n
 
 To add an agent after setup, install it, run `setup` again (Enter keeps the saved token), then restart the bot.
 
+### Git and GitHub
+
+Agents commit, pull, push and open pull requests as you, with your machine's `git` and GitHub CLI (`gh`). Nobody is there to type a password, so a push that prompts just hangs. Set them up once:
+
+```sh
+gh auth login        # GitHub.com, then HTTPS (or SSH, if you use SSH keys)
+gh auth setup-git    # lets git push and pull over HTTPS with that login
+git config --global user.name "Your Name"
+git config --global user.email "you@example.com"
+```
+
+With SSH remotes, keep your key in the agent (on macOS, `ssh-add --apple-use-keychain ~/.ssh/id_ed25519`). To check, run `gh auth status` and, in one of your repos, `git push --dry-run`: neither should ask for anything.
+
 ## Using it
 
 - **Ask:** mention the bot with a request, like `@kpan-agents fix the flaky login test`. Each task gets a thread in the shared `#tasks` channel; mention it again there to follow up.
