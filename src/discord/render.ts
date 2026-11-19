@@ -49,7 +49,8 @@ export interface Editable {
 }
 
 export interface MessageSink {
-  send(content: string): Promise<Editable>;
+  /** `files` are paths the agent asked to post, relative to where it works. */
+  send(content: string, files?: string[]): Promise<Editable>;
 }
 
 /**
@@ -131,11 +132,29 @@ export class ChatReply {
         if (!part) return;
         this.posted = true;
         await this.prepare(part);
-        for (const chunk of splitMessage(this.shape(part))) await this.sink.send(chunk);
+        // Taken out before shaping, which would shorten an absolute path into the project.
+        const { text, files } = takeAttachments(part);
+        const chunks = text ? splitMessage(this.shape(text)) : [];
+        if (!chunks.length && files.length) chunks.push("");
+        for (const [index, chunk] of chunks.entries()) await this.sink.send(chunk, index === chunks.length - 1 && files.length ? files : undefined);
       })
       .catch(() => {});
     return this.writing;
   }
+}
+
+/** `[attach: out/chart.png]` on a line of its own, outside code: a file the agent wants posted. */
+export function takeAttachments(text: string): { text: string; files: string[] } {
+  const files: string[] = [];
+  const kept: string[] = [];
+  let inCode = false;
+  for (const line of text.split("\n")) {
+    if (FENCE.test(line)) inCode = !inCode;
+    const marker = inCode ? null : /^\s*\[attach:\s*`?([^\]`\n]+?)`?\s*\]\s*$/i.exec(line);
+    if (marker) files.push(marker[1]!);
+    else kept.push(line);
+  }
+  return { text: files.length ? kept.join("\n").replace(/\n{3,}/g, "\n\n").trim() : text, files };
 }
 
 /** Where the last finished paragraph ends (after a blank line outside code), or 0. */

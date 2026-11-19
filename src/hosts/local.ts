@@ -1,6 +1,7 @@
 import type { AgentRunner, Ceiling, Level, ModelOption, Provider, TurnResult, Usage } from "../agents/types.js";
 import { mkdirSync } from "node:fs";
 import { NO_DIRECTORY } from "../directories.js";
+import { readShared, saveAttachments, type Attachment } from "../files.js";
 import type { Projects } from "../projects.js";
 import type { AgentHost, HostTurn } from "./types.js";
 
@@ -44,11 +45,29 @@ export class LocalHost implements AgentHost {
     return this.runners[provider]?.usage?.();
   }
 
+  async saveAttachments(project: string, files: Attachment[]) {
+    const folder = this.folder(project);
+    if (!folder) return { saved: [], problems: [`there's no project folder called \`${project}\` here`] };
+    return saveAttachments(folder.path, files);
+  }
+
+  async readShared(project: string, path: string) {
+    const folder = this.folder(project);
+    return folder ? readShared(folder.path, path) : `there's no project folder called \`${project}\` here`;
+  }
+
+  private folder(project: string): { path: string } | undefined {
+    if (project === NO_DIRECTORY && this.scratch) {
+      mkdirSync(this.scratch, { recursive: true });
+      return { path: this.scratch };
+    }
+    return this.folders.get(project);
+  }
+
   async runTurn(provider: Provider, { project, sessionId, prompt, model, handlers, signal }: HostTurn): Promise<TurnResult> {
     const runner = this.runners[provider];
     if (!runner) return { status: "failed", sessionId, error: `This machine doesn't share ${provider}.` };
-    if (project === NO_DIRECTORY && this.scratch) mkdirSync(this.scratch, { recursive: true });
-    const folder = project === NO_DIRECTORY && this.scratch ? { path: this.scratch } : this.folders.get(project);
+    const folder = this.folder(project);
     if (!folder) return { status: "failed", sessionId, error: `There's no project folder called \`${project}\` here.` };
     const ceiling = this.allows;
     return runner.runTurn({

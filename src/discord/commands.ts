@@ -102,6 +102,7 @@ export function help(me: string, agents: string[] = []): string {
     "- `settings`: who can use me and my agents, and their models, opened just for you; said to one agent's @name, that agent's",
     "- `use codex`, or `codex: fix the test`: pick which agent answers in this thread (Claude Code, Codex or Antigravity); `codex and antigravity: …` asks both, and they can hand work to each other",
     "- Each thread works in one directory, for every agent in it: unless there's only one, I ask in the thread: reply with a number from the list, a directory's name, `none` or `new my-app`. `switch directory` asks again, and `new directory my-app` moves the thread to a new one",
+    "- Attach files (images, PDFs, anything) to a request and the agent gets them; agents can post files from their directory back",
     "- Answer my questions and approvals by replying in the thread: `yes`, `no`, `always`, an option's number, or your own words",
     "- Mention several bots in one message and we all work in the same thread; I can mention another bot too, to hand it something",
     "",

@@ -33,6 +33,8 @@ function harness(
       return name;
     },
     usage: async () => ({ windows: [{ label: "5-hour", usedPercent: 42 }] }),
+    saveAttachments: async (_project, files) => ({ saved: files.map((file) => `.agentdock/uploads/${file.name}`), problems: [] }),
+    readShared: async (_project, path) => (path === "out/chart.png" ? { name: "chart.png", data: Buffer.from("png") } : "there's no such file"),
     runTurn: (provider, turn) => {
       turns.push({ ...turn, provider });
       turn.handlers.onText(says.shift() ?? "on it");
@@ -54,6 +56,8 @@ function harness(
     ["101", { id: "101", content: "Fixed it, see auth.ts", cleanContent: "Fixed it, see auth.ts", webhookId: "w", author: { username: "kevin.pan's Claude", displayName: "kevin.pan's Claude" }, createdTimestamp: 2 }],
   ]);
   const sent: { content: string }[] = [];
+  /** Names of files posted with any message. */
+  const uploaded: string[] = [];
   /** Each edit of the working card, latest last. */
   const cardEdits: Card[] = [];
   const thread = {
@@ -74,7 +78,8 @@ function harness(
     lastMessageId: "500",
     messages: { fetch: async () => history },
     // Agent replies are plain messages that may ping; notes, pickers and cards never ping this way.
-    send: async (message: { content: string; components?: unknown[]; embeds?: unknown[]; allowedMentions?: { users?: string[]; roles?: string[] } }) => {
+    send: async (message: { content: string; components?: unknown[]; embeds?: unknown[]; files?: { name: string }[]; allowedMentions?: { users?: string[]; roles?: string[] } }) => {
+      uploaded.push(...(message.files ?? []).map((file) => file.name));
       const isReply = !message.components && !message.embeds && message.allowedMentions?.users !== undefined && !message.content.includes("couldn't finish");
       if (isReply) {
         voiced.push(message.content);
@@ -91,9 +96,10 @@ function harness(
   const started: string[] = [];
   /** Reactions the bot put on each request, as "text:emoji" ("-" for removed). */
   const reactions: string[] = [];
-  const ping = async (userId: string, text: string, roles = ["role"], channel: unknown = thread, mentioned: string[] = []) => {
+  const ping = async (userId: string, text: string, roles = ["role"], channel: unknown = thread, mentioned: string[] = [], attachments: { name: string; url: string; size: number }[] = []) => {
     const message = {
       id: String(nextId++),
+      attachments: new Map(attachments.map((file) => [file.name, file])),
       mentions: { users: new Map(mentioned.map((id) => [id, { id }])) },
       url: "https://discord.com/channels/g/general/1",
       author: { id: userId },
@@ -125,7 +131,7 @@ function harness(
     return router.answerDirectory(message);
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
+  return { uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -186,6 +192,21 @@ test("an agent with its own 'who' turns away people the others let in, and point
   await h.ping("bob", "run the migrations", []);
   await h.settle();
   assert.equal(h.turns.length, 1, "its own 'who' lets them in where the bot's wouldn't");
+});
+
+test("files people attach reach the agent as paths, and files the agent names are posted", async () => {
+  const h = harness(["api"]);
+  h.says.push("Here's the chart:\n[attach: out/chart.png]\n[attach: secrets/missing.txt]");
+  await h.ping("amy", "plot this", ["role"], h.thread, [], [{ name: "data.csv", url: "https://cdn.discordapp.com/attachments/1/2/data.csv", size: 10 }]);
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /plot this\n\n\(Files attached to this request, saved in your working directory: `\.agentdock\/uploads\/data\.csv`\)$/);
+  assert.match(h.turns[0]!.prompt, /put \[attach: path\/to\/file\] on a line of its own/, "a new session is told how to post files");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  await h.settle();
+  assert.deepEqual(h.uploaded, ["chart.png"]);
+  assert.match(h.voiced.join("\n"), /Here's the chart:\n-# Couldn't attach `secrets\/missing\.txt`: there's no such file\./);
+  assert.doesNotMatch(h.voiced.join("\n"), /\[attach:/);
 });
 
 test("an offline agent says so instead of staying silent", async () => {

@@ -1,4 +1,5 @@
 import type { Ceiling, ModelOption, Provider, TurnHandlers, TurnResult, Usage } from "../agents/types.js";
+import type { Attachment } from "../files.js";
 
 export interface HostTurn {
   /** A project name from `projects()`; the host maps it to a folder itself. */
@@ -23,4 +24,8 @@ export interface AgentHost {
   createProject(name: string): Promise<string>;
   /** undefined when the agent's CLI doesn't report usage. */
   usage(provider: Provider): Promise<Usage | undefined>;
+  /** Saves files people attached into the project, returning their paths relative to it. */
+  saveAttachments(project: string, files: Attachment[]): Promise<{ saved: string[]; problems: string[] }>;
+  /** A file an agent asked to post, from inside the project, or why it can't be. */
+  readShared(project: string, path: string): Promise<{ name: string; data: Buffer } | string>;
 }
