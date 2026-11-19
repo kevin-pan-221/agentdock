@@ -31,6 +31,7 @@ Each start fetches the latest version. To type plain `agentdock` instead, run `n
   npx github:kevin-pan-221/agentdock install antigravity
   npx github:kevin-pan-221/agentdock login antigravity
   ```
+  If Google's `agy` CLI is installed and signed in, AgentDock uses it instead and skips both steps. That's also the way on Intel Macs, where Google's runtime hangs before it can show the sign-in page. Headless `agy` can't pause to ask, so when it's refused a command or file change, the bot asks in the thread afterwards and carries on once you approve.
 
 To add an agent after setup, install it, run `setup` again (Enter keeps the saved token), then restart the bot.
 

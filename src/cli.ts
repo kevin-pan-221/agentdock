@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { PermissionFlagsBits, REST, Routes } from "discord.js";
+import { findAgy } from "./agents/agy.js";
 import { antigravitySignedIn, findAntigravity, signInToAntigravity } from "./agents/antigravity.js";
 import { installAntigravity } from "./agents/antigravity-install.js";
 import { ClaudeRunner } from "./agents/claude.js";
@@ -25,6 +26,7 @@ Run these as \`${agentdock("<command>")}\`:
   invite                   Show the link that adds your bot to a server
   install antigravity      Download Google's Antigravity runtime (about 110 MB)
   login antigravity        Sign in to Antigravity with your Google account
+                           (not needed with Google's agy CLI: it's used instead when installed)
 
 Options for setup:
   --projects <dir>          Folder holding your repos; each folder in it is a directory agents can work in (default: here)
@@ -38,7 +40,8 @@ Options for start:
                             (read, ask, edits; full removes the cap)
   --codex-path <path>       The Codex CLI, if it isn't on your PATH
   --claude-path <path>      Claude Code's \`claude\`, if it isn't on your PATH
-  --antigravity-path <dir>  Antigravity's runtime folder, if it isn't found on its own`;
+  --antigravity-path <dir>  Antigravity's runtime folder, if it isn't found on its own
+  --agy-path <path>         Google's \`agy\` CLI, if it isn't on your PATH`;
 
 /** AGENTDOCK_HOME lets a second bot, or a test, keep its own settings and state. */
 const HOME = process.env.AGENTDOCK_HOME ?? join(homedir(), ".agentdock");
@@ -94,6 +97,7 @@ async function main() {
       "codex-path": { type: "string" },
       "claude-path": { type: "string" },
       "antigravity-path": { type: "string" },
+      "agy-path": { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -102,6 +106,8 @@ async function main() {
 
   if (command === "install" || command === "login") {
     if (what !== "antigravity") return fail(`Usage: agentdock ${command} antigravity`);
+    const agy = findAgy({ antigravityPath: values["antigravity-path"], agyPath: values["agy-path"] ?? load()?.agyPath });
+    if (agy) return console.log(`Antigravity runs through the agy CLI here (${agy}), so there's nothing to ${command === "login" ? "sign in to" : "install"}. If it isn't signed in yet, run \`agy\` once in a terminal.`);
     if (command === "login") return login(values["antigravity-path"]);
     await installAntigravity((message) => console.log(message));
     return console.log(`Installed. Next, sign in: ${agentdock("login antigravity")}`);
@@ -122,7 +128,7 @@ async function main() {
     if (max !== saved.max || projectsDir !== saved.projectsDir) save({ ...saved, projectsDir, ...(max && max !== "full" ? { max } : { max: undefined }) });
     console.log(workingIn(projectsDir));
     if (max && max !== "full") console.log(`Capped on this machine at ${LEVEL_NAMES[max].label}: nothing set in Discord goes beyond that.`);
-    return runBot({ ...saved, projectsDir, ...(max && max !== "full" ? { max } : { max: undefined }) }, HOME);
+    return runBot({ ...saved, agyPath: values["agy-path"] ?? saved.agyPath, projectsDir, ...(max && max !== "full" ? { max } : { max: undefined }) }, HOME);
   }
 
   if (command === "setup") return setup(values);
@@ -137,6 +143,7 @@ async function setup(values: {
   "codex-path"?: string;
   "claude-path"?: string;
   "antigravity-path"?: string;
+  "agy-path"?: string;
 }) {
   const previous = load();
   console.log(
@@ -174,7 +181,9 @@ async function setup(values: {
   const codexPath = values["codex-path"] ?? previous?.codexPath ?? "codex";
   const claudePath = values["claude-path"] ?? previous?.claudePath;
   const antigravityPath = values["antigravity-path"] ?? previous?.antigravityPath;
-  const agents = await chooseAgents(values.agents, codexPath, claudePath, antigravityPath);
+  const agyPath = values["agy-path"] ?? previous?.agyPath;
+  const agy = findAgy({ agyPath, antigravityPath });
+  const agents = await chooseAgents(values.agents, codexPath, claudePath, antigravityPath, agy);
   if (!agents.length) return fail(`No agents found. Install and sign in to Claude Code (\`claude\`), Codex (\`codex\`) or Antigravity (\`${agentdock("install antigravity")}\`) first.`);
   if (agents.includes("claude")) {
     const executable = findClaude(claudePath);
@@ -184,11 +193,12 @@ async function setup(values: {
     if (!(await runner.signedIn().catch(() => true)))
       console.log("\nClaude Code isn't signed in on this machine yet. Run `claude` in a terminal and type /login; your bot can use it right after.");
   }
-  if (agents.includes("antigravity") && !antigravitySignedIn()) await login(antigravityPath);
+  if (agents.includes("antigravity") && agy) console.log(`\nAntigravity will run through the agy CLI (${agy}) and its own sign-in.`);
+  else if (agents.includes("antigravity") && !antigravitySignedIn()) await login(antigravityPath);
   const projectsDir = await chooseProjects(values.projects, previous?.projectsDir);
   const audience = await chooseAudience(values.who);
   const level = await chooseLevel(values.level);
-  save({ token, projectsDir, agents, codexPath, ...(claudePath ? { claudePath } : {}), ...(previous?.max ? { max: previous.max } : {}), ...(antigravityPath ? { antigravityPath } : {}) });
+  save({ token, projectsDir, agents, codexPath, ...(claudePath ? { claudePath } : {}), ...(previous?.max ? { max: previous.max } : {}), ...(antigravityPath ? { antigravityPath } : {}), ...(agyPath ? { agyPath } : {}) });
   // Who and what level are the same settings /agents changes, so they live in the bot's state.
   const state = new Store(join(HOME, "state.sqlite"));
   state.setSetting("audience", audience);
@@ -212,7 +222,7 @@ async function setup(values: {
   );
 }
 
-async function chooseAgents(flag: string | undefined, codexPath: string, claudePath: string | undefined, antigravityPath: string | undefined): Promise<Provider[]> {
+async function chooseAgents(flag: string | undefined, codexPath: string, claudePath: string | undefined, antigravityPath: string | undefined, agy: string | undefined): Promise<Provider[]> {
   if (flag) {
     const picked = flag.split(",").map((name) => name.trim());
     const unknown = picked.filter((name) => !(PROVIDERS as readonly string[]).includes(name));
@@ -223,7 +233,7 @@ async function chooseAgents(flag: string | undefined, codexPath: string, claudeP
   if (findClaude(claudePath)) found.push("claude");
   else if (existsSync(join(homedir(), ".claude"))) console.log(`\nClaude Code isn't installed here, so your bot can't use it yet. ${INSTALL_CLAUDE.replace("start AgentDock", "run setup")}`);
   if (resolveCommand(codexPath, "codex")) found.push("codex");
-  if (findAntigravity(antigravityPath)) found.push("antigravity");
+  if (agy || findAntigravity(antigravityPath)) found.push("antigravity");
   if (!process.stdin.isTTY || !found.length) return found;
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   const chosen: Provider[] = [];
