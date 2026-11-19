@@ -441,7 +441,7 @@ test("with several directories, the agent asks in chat, listing them by number, 
   const h = harness(["api", "web"]);
   await h.ping("amy", "tidy the styles");
   assert.equal(h.turns.length, 0);
-  assert.match(h.sent[0]?.content ?? "", /^Which directory is this task in\?.*\n- `none`: .*\n- `new my-app`: .*\n1\. `api`\n2\. `web`$/);
+  assert.match(h.sent[0]?.content ?? "", /^Which directory is this task in\?.*\n- `none`: .*\n- `new my-app`: .*\n\n1\. `api`\n2\. `web`$/);
   assert.equal((h.sent[0] as { components?: unknown[] }).components, undefined, "no menu");
 
   assert.equal(await h.say("bob", "2"), false, "someone else's reply isn't an answer");

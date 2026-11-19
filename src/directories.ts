@@ -45,7 +45,8 @@ export function directoryQuestion(choices: string[], total = choices.length): st
     "Which directory is this task in? Every agent in this thread works there. Reply with one of these:",
     "- `none`: no directory, for work that doesn't need one",
     "- `new my-app`: a new directory, called whatever follows `new`",
-    ...choices.map((project, index) => `${index + 1}. \`${project}\``),
+    // A blank line keeps Discord from running the numbered directories into the list above.
+    ...(choices.length ? ["", ...choices.map((project, index) => `${index + 1}. \`${project}\``)] : []),
     ...(total > choices.length ? [`-# Or any of the other ${total - choices.length} by name.`] : []),
   ].join("\n");
 }

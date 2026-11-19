@@ -27,6 +27,7 @@ test("the question offers none and new first, then the directories by number, mo
       "Which directory is this task in? Every agent in this thread works there. Reply with one of these:",
       "- `none`: no directory, for work that doesn't need one",
       "- `new my-app`: a new directory, called whatever follows `new`",
+      "",
       "1. `shieldy`",
       "2. `api`",
       "-# Or any of the other 15 by name.",
