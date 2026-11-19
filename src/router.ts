@@ -17,7 +17,8 @@ export interface Requester {
   startedWith?: string;
 }
 import { clip, LEVEL_NAMES, type Level } from "./agents/types.js";
-import type { Aliases } from "./discord/aliases.js";
+import { isAliasName, type Aliases } from "./discord/aliases.js";
+import { threadTitle } from "./discord/mentions.js";
 import type { Prompts } from "./discord/prompts.js";
 import { WorkingCard } from "./discord/card.js";
 import { ChatReply } from "./discord/render.js";
@@ -44,6 +45,8 @@ const CONTEXT_CHARS = 12_000;
  * each other, or another bot's agents bringing them in), the chain waits for a person.
  */
 export const MAX_HANDOFFS = 25;
+/** A follow-up this soon after a turn starts, before any step, restarts the turn with both messages. */
+const RESTART_WITHIN_MS = 20_000;
 /** Past this, whoever asked gets pinged when the agent finishes, so they can walk away. */
 const DONE_PING_AFTER_MS = 2 * 60_000;
 /** How long a stopped agent gets to wind down before its thread is freed anyway. */
@@ -63,6 +66,10 @@ interface ActiveTurn {
   /** Who pinged the agent this turn; they may stop it and answer its questions. */
   userId: string;
   queue: WaitingForProject[];
+  /** The request this turn works on, so a quick follow-up can restart it with both. */
+  ping: WaitingForProject;
+  /** Set when a follow-up restarts the turn: it ends quietly and runs again with the queue. */
+  restarting?: boolean;
   /** For "@agent status" while it works. */
   started: number;
   steps: number;
@@ -78,6 +85,8 @@ interface WaitingForProject {
   messages?: Message[];
   /** Set when another agent handed this over: who, as the prompt names them. */
   from?: string;
+  /** How to mention whoever handed this over, to report back to it. */
+  replyTo?: string;
   /** For a hand-off: the person's request the chain started from, which stays the goal. */
   origin?: { userId: string; text: string };
 }
@@ -437,6 +446,7 @@ export class Router {
     const handedOver: Partial<WaitingForProject> = message.author.bot
       ? {
           from: `${message.member?.displayName ?? message.author.displayName ?? message.author.username} (another person's agent)`,
+          replyTo: `@${message.author.username}`,
           ...(requester.startedWith ? { origin: { userId: requester.id, text: requester.startedWith } } : {}),
         }
       : {};
@@ -463,6 +473,16 @@ export class Router {
     const key = `${thread.id}:${agent.id}`;
     const turn = this.active.get(key);
     if (turn) {
+      // A second message from the same person moments after the first, before the agent has done
+      // anything, is part of the same request: start over with both rather than queue it.
+      if (!ping.from && ping.userId === turn.userId && !turn.restarting && turn.steps === 0 && Date.now() - turn.started < RESTART_WITHIN_MS) {
+        turn.restarting = true;
+        turn.queue.unshift(turn.ping);
+        turn.queue.push(ping);
+        turn.abort.abort();
+        await reply("-# Starting over with this included.");
+        return;
+      }
       turn.queue.push(ping);
       await queued(turn);
       return;
@@ -500,6 +520,11 @@ export class Router {
     this.asking.set(key, { userId: waiting?.userId ?? ping.userId, ping, choices });
     if (!asked) await thread.send({ content: directoryQuestion(choices, projects.length, this.mentionOf(thread.guildId, agent)), allowedMentions: NO_MENTIONS });
     else await reply(`**${agent.name}** will start too, once you say where. ${still}`);
+  }
+
+  /** How an agent writes another of this bot's agents to hand it work: "@kpan-claude", or "@Claude Code" without a role. */
+  private atName(guildId: string, agent: Agent): string {
+    return `@${this.aliases?.role(guildId, agent.id)?.name ?? agent.name}`;
   }
 
   /** How people mention an agent here: its @name role, else its name. */
@@ -543,23 +568,26 @@ export class Router {
     return undefined;
   }
 
-  private briefing(agent: Agent, guildId: string, project: string): string {
+  private briefing(agent: Agent, thread: AnyThreadChannel, project: string): string {
     const allows = this.host.allows;
-    const handle = (other: Agent) => this.aliases?.role(guildId, other.id)?.name ?? other.name;
+    const guildId = thread.guildId;
     const own = this.aliases?.role(guildId, agent.id);
     const siblings = this.siblings(agent)
       .filter((other) => !this.store.agentOff(other.id))
-      .map((other) => `@${handle(other)}`);
+      .map((other) => this.atName(guildId, other));
+    const others = otherAgentBots(thread);
     // Only what changes how the agent works here; it already knows how to code.
     return [
       `[AgentDock: you're ${agent.name}${own ? ` (@${own.name})` : ""}, working for people in a Discord thread where your replies are posted.`,
-      "Discord shows no Markdown tables or links to local files: use lists, and paths relative to the repository.",
+      "Discord shows no Markdown tables, LaTeX or links to local files: use lists, and paths relative to the repository. Keep updates short, and don't narrate waiting.",
       "To notify someone, write @ and their name, like @amy.",
       "To post a file from your working directory (up to 10 MB), put [attach: path/to/file] on its own line.",
       ...(project === NO_DIRECTORY ? ["There's no repository here: you're in an empty scratch folder."] : []),
       ...(allows === "read" ? ["You can only read here, with no commands or file changes, so say so rather than trying."] : []),
-      `To hand work to another agent, mention it${siblings.length ? `: ${siblings.join(", ")} on this bot, or` : ", including"} other people's, like @amy-codex.`,
-      "That starts it working on your whole reply, so mention one only when you need it to act, and write that part as a brief: what to do, why, and what to send back. Don't mention one just to thank or confirm, and stop when the task is done.]",
+      `Other agents you can work with: ${siblings.length ? `${siblings.join(", ")} on this bot, sharing this machine and folder; and ` : ""}other people's, ${others.length ? `like ${others.join(", ")}` : "like @amy-agents"}.`,
+      "Other people's agents run on their own machines with their own copy of the repository, so share work with them through git: push a branch and name it, and pull theirs. Never point them at files on yours.",
+      "Mentioning an agent starts it working on your whole reply, so mention one only to hand it work, written as a brief: what to do, why, and what to send back. Give each a distinct part. If you hand out work, you own the result: name one branch where it lands, judge what comes back, and finish with one summary for the person.",
+      'Never mention one to notify, copy in, thank, sign off or stand down: agents only work when mentioned, so one stops when you stop mentioning it. To interrupt one that\'s working, send "@name stop" as a message on its own.]',
     ].join(" ");
   }
 
@@ -629,6 +657,7 @@ export class Router {
     const next: WaitingForProject = {
       text: said.length > 6_000 ? `${said.slice(0, 6_000)}…` : said,
       from: `${from.name} (an agent on this bot)`,
+      replyTo: this.atName(thread.guildId, from),
       // The goal stays the person's request, however many agents the work passes through.
       origin: ping.origin ?? (ping.from ? undefined : { userId: ping.userId, text: ping.text }),
       userId: ping.userId,
@@ -659,7 +688,7 @@ export class Router {
     if (!session.project && directory) this.store.saveSession((session = { ...session, project: directory }));
     if (!host || !session.project) return;
     const project = session.project;
-    const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], started: Date.now(), steps: 0 };
+    const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], ping, started: Date.now(), steps: 0 };
     void acknowledge(ping.messages);
     this.active.set(key, turn);
     const release = await this.claimDirectory(project, agent, thread, turn.abort.signal);
@@ -692,7 +721,8 @@ export class Router {
     const tail = ahead.then(() => mine);
     line.tail = tail;
     this.writers.set(project, line);
-    if (line.holder)
+    // In its own thread the next turn simply follows the last; the note is for work elsewhere.
+    if (line.holder && line.holder.threadId !== thread.id)
       void thread
         .send({
           content: `-# **${agent.name}** waits for **${line.holder.agent}**, which is changing ${directoryLabel(project)} in <#${line.holder.threadId}>. One agent at a time changes a directory on this machine.`,
@@ -730,7 +760,7 @@ export class Router {
     };
     // Only the thread's context has to be ready before the agent starts; renaming the post,
     // tagging it and the rest go to Discord alongside.
-    if (thread.name === UNTITLED) void thread.setName(clip(ping.text.split("\n")[0] || UNTITLED, 90)).catch(() => {});
+    if (thread.name === UNTITLED) void thread.setName(threadTitle(ping.text, UNTITLED)).catch(() => {});
     save("working");
     void thread.sendTyping().catch(() => {});
     const people = new MemberNames(thread.guild, []);
@@ -749,7 +779,7 @@ export class Router {
     if (files.problems.length) void thread.send({ content: `-# Not passed on: ${files.problems.join("; ")}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
     const withFiles = files.saved.length ? `${asked}\n\nAttached, in your working directory: ${files.saved.map((path) => `\`${path}\``).join(", ")}` : asked;
     // A new session learns once where its replies go, so it writes for Discord from the start.
-    const prompt = session.sessionId ? withFiles : `${this.briefing(agent, thread.guildId, project)}\n\n${withFiles}`;
+    const prompt = session.sessionId ? withFiles : `${this.briefing(agent, thread, project)}\n\n${withFiles}`;
     const reply = new ChatReply(
       sink,
       1000,
@@ -844,7 +874,9 @@ export class Router {
         allowedMentions: { parse: [], users: long ? [ping.userId] : [] },
       });
     }
-    await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took);
+    // A turn restarted by a follow-up just makes way for the next one, with no outcome to show.
+    if (turn.restarting) await card.discard();
+    else await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took);
     this.active.delete(key);
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
     seen = thread.lastMessageId ?? seen;
@@ -880,7 +912,14 @@ export class Router {
     // A hand-off names the person's own request as the goal, apart from the background, so it
     // can't scroll out of a long thread; the other agent's message is what's asked of this one.
     const ask = ping.from
-      ? [...(ping.origin ? [`${author}'s request, which you're working on:`, ping.origin.text, ""] : []), `${ping.from} handed you this:`, ping.text]
+      ? [
+          ...(ping.origin ? [`${author}'s request, which you're working on:`, ping.origin.text, ""] : []),
+          `${ping.from} handed you this:`,
+          ping.text,
+          "",
+          // Helpers report to whoever handed them work, once; that agent speaks to the person.
+          `If this asks you to do something, mention ${ping.replyTo ?? "it"} once when your part is done, with what you did, the branch or commit, and what's left, then stop: it reports to the person. If it's a report back, don't answer it with a mention.`,
+        ]
       : [`Request from ${author}:`, ping.text];
     if (!lines.length) return ask.join("\n");
     let context = lines.join("\n");
@@ -998,4 +1037,18 @@ export function formatDuration(ms: number): string {
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   return minutes < 60 ? `${minutes}m ${seconds % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/**
+ * Other people's AgentDock bots in this server, by @name, so an agent told to "use the other
+ * agents" knows who they are: bots holding agent @name roles, or named like "amy-agents".
+ */
+export function otherAgentBots(thread: Pick<AnyThreadChannel, "client" | "guild">): string[] {
+  const me = thread.client?.user?.id;
+  const members = [...(thread.guild?.members?.cache?.values() ?? [])];
+  return members
+    .filter((member) => member.user.bot && member.id !== me && (member.roles.cache.some((role) => isAliasName(role.name)) || /-agents$/i.test(member.user.username)))
+    .map((member) => `@${member.user.username}`)
+    .sort()
+    .slice(0, 10);
 }

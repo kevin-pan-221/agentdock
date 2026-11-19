@@ -67,8 +67,16 @@ test("the lead of several @mentioned agents is told the others wait for its brie
   const team = ["<@&1>", "<@&2>"];
   assert.equal(
     teamNote(team, new Set(["<@&1>"]), name),
-    "\n\n(Also asked: @bubby-antigravity. You lead, and they wait for you: start your reply by mentioning each with its part (what to do, why, what to send back), then do your own share.)",
+    "\n\n(Also asked: @bubby-antigravity. You lead, and they wait for you: start your reply by mentioning each with a distinct part (what to do, why, what to send back), then do your own share. You own the result: name one branch where the work lands, judge what they send back, and finish with one summary for the person. Ask for the same work twice only to verify it.)",
   );
   assert.equal(teamNote(team, new Set(["<@&2>"]), name), "", "a helper starts from the lead's brief instead");
   assert.equal(teamNote(["<@&1>"], new Set(["<@&1>"]), name), "", "alone, nothing to add");
+});
+
+test("a thread's title is its request's first line, without the mentions it opens with", async () => {
+  const { threadTitle } = await import("../src/discord/mentions.js");
+  assert.equal(threadTitle("<@&1> <@&2> can you test the integration?\nmore", "New task"), "can you test the integration?");
+  assert.equal(threadTitle("@kpan-codex @bubby-agents, @nic-agents: fix the build", "New task"), "fix the build");
+  assert.equal(threadTitle("review this with @amy", "New task"), "review this with @amy", "a name later on stays");
+  assert.equal(threadTitle("<@&1>", "New task"), "New task");
 });
