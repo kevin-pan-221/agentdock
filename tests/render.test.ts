@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChatReply, paragraphEnd, splitMessage } from "../src/discord/render.js";
+import { ChatReply, paragraphEnd, splitMessage, takeAttachments } from "../src/discord/render.js";
 
 test("short text stays in one message", () => {
   assert.deepEqual(splitMessage("hello\nworld"), ["hello\nworld"]);
@@ -90,4 +90,19 @@ test("notes stand on their own line and the shaping runs on what's posted", asyn
   reply.append("on it");
   await reply.finish();
   assert.deepEqual(sent, ["-# IN WEB, WHERE BUB WORKED LAST.", "ON IT"]);
+});
+
+test("an [attach: …] line becomes a file on that paragraph's message; in code it's just text", async () => {
+  assert.deepEqual(takeAttachments("Here's the chart:\n[attach: out/chart.png]\n\nDone."), { text: "Here's the chart:\n\nDone.", files: ["out/chart.png"] });
+  assert.deepEqual(takeAttachments("```\n[attach: x.png]\n```").files, []);
+  assert.equal(takeAttachments("a\n\n\n\nb").text, "a\n\n\n\nb", "text without a marker is left as it was");
+
+  const posts: { content: string; files?: string[] }[] = [];
+  const reply = new ChatReply({ send: async (content, files) => (posts.push({ content, ...(files ? { files } : {}) }), { edit: async () => {} }) }, 60_000, (text) => text.toUpperCase());
+  reply.append("The report:\n[attach: /abs/project/report.pdf]\n\n[attach: a.png]\n[attach: `b.png`]");
+  await reply.finish();
+  assert.deepEqual(posts, [
+    { content: "THE REPORT:", files: ["/abs/project/report.pdf"] },
+    { content: "", files: ["a.png", "b.png"] },
+  ], "paths are taken before shaping; files alone still post");
 });

@@ -465,6 +465,7 @@ export class Router {
       `[AgentDock: you are ${agent.name}${own ? ` (people mention you as @${own.name})` : ""}, working for people in a Discord thread, where your replies are posted.`,
       "Discord can't show Markdown tables or links to local files: use short lists, and paths relative to the repository.",
       "To notify someone in the server, write @ and their name in plain text, like @amy (not <@...>).",
+      "To post a file from your working directory (an image, a PDF, a chart; up to 10 MB), put [attach: path/to/file] on a line of its own in your reply. Files people attach to their messages are saved in your working directory and listed with their request.",
       ...(project === NO_DIRECTORY ? ["This thread isn't about any repository: you're in an empty scratch folder."] : []),
       ...(allows === "read" ? ["You can only read here: you can't run commands or change files, so say so rather than trying."] : []),
       ...(this.siblings(agent).some((other) => !this.store.agentOff(other.id))
@@ -561,6 +562,7 @@ export class Router {
     const directory = this.threadDirectory(thread.id);
     if (!session.project && directory) this.store.saveSession((session = { ...session, project: directory }));
     if (!host || !session.project) return;
+    const project = session.project;
     const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], started: Date.now(), steps: 0 };
     void acknowledge(ping.messages);
     this.active.set(key, turn);
@@ -577,14 +579,22 @@ export class Router {
     save("working");
     void thread.sendTyping().catch(() => {});
     const people = new MemberNames(thread.guild, []);
-    const [asked, known, sink] = await Promise.all([
+    const attached = (ping.messages ?? []).flatMap((message) => [...(message.attachments?.values() ?? [])]).map(({ name, url, size }) => ({ name, url, size }));
+    const [asked, known, files] = await Promise.all([
       this.withContext(thread, agent, session, ping),
       this.mentionables(thread, agent, ping.userId, [...new Set((ping.messages ?? []).flatMap((message) => [...(message.mentions?.users.keys() ?? [])]))]),
-      threadSink(thread, (mention) => people.list.some((entry) => entry.mention === mention)),
+      attached.length ? host.saveAttachments(project, attached) : { saved: [], problems: [] },
     ]);
+    const sink = threadSink(
+      thread,
+      (mention) => people.list.some((entry) => entry.mention === mention),
+      (path) => host.readShared(project, path),
+    );
     people.list.push(...known);
+    if (files.problems.length) void thread.send({ content: `-# Not passed on: ${files.problems.join("; ")}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
+    const withFiles = files.saved.length ? `${asked}\n\n(Files attached to this request, saved in your working directory: ${files.saved.map((path) => `\`${path}\``).join(", ")})` : asked;
     // A new session learns once where its replies go, so it writes for Discord from the start.
-    const prompt = session.sessionId ? asked : `${this.briefing(agent, thread.guildId, session.project)}\n\n${asked}`;
+    const prompt = session.sessionId ? withFiles : `${this.briefing(agent, thread.guildId, session.project)}\n\n${withFiles}`;
     const reply = new ChatReply(
       sink,
       1000,
