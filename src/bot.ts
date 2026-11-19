@@ -169,13 +169,16 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
    */
   async function joined(guild: Guild, isNew = false) {
     await guild.commands.set(COMMANDS).catch((error: unknown) => console.error(`Couldn't add my commands in ${guild.name}: ${error instanceof Error ? error.message : error}`));
-    for (const problem of await aliases.apply(guild, store.agents(), isNew)) console.warn(problem);
+    const roleProblems = await aliases.apply(guild, store.agents(), isNew);
+    for (const problem of roleProblems) console.warn(problem);
+    // Shown to the owner in /agents settings too, since the log is easy to miss.
+    channelNotes.set(guild.id, roleProblems);
     void loadBots(guild);
     // In the background: making a channel waits a moment in case another bot is making it too.
     void ensureSharedChannels(guild)
       .catch((error: unknown) => [`Couldn't check for #tasks and #alerts: ${error instanceof Error ? error.message : String(error)}`])
       .then((problems) => {
-        channelNotes.set(guild.id, problems);
+        channelNotes.set(guild.id, [...roleProblems, ...problems]);
         for (const note of problems) console.warn(`${guild.name}: ${note}`);
       });
   }
