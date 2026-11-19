@@ -61,12 +61,12 @@ Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 
 ## GitHub alerts
 
-`/alerts connect repo:<link> channel:#alerts` posts a repo's pull request activity to the channel you pick, using your `gh` login. Alerts are instant when the bot has **Manage Webhooks** in that channel and your login is an admin of the repo (`gh auth refresh -s admin:repo_hook`); otherwise the bot checks every couple of minutes while it runs, and says which side is missing what. `/alerts list` and `/alerts disconnect` manage them.
+`/alerts connect repo:<link> channel:#alerts` posts a repo's pull request activity to the channel you pick, using your `gh` login. Alerts are instant when the bot has **Manage Webhooks** (the invite asks for it) and your login is an admin of the repo (`gh auth refresh -s admin:repo_hook`); otherwise the bot checks every couple of minutes while it runs, and says which side is missing what. `/alerts list` and `/alerts disconnect` manage them.
 
 ## Good to know
 
 - Agents run as you, on your machine. Only let in people you'd trust in your repos, and at the Full level an agent can run commands outside its directory.
-- The invite asks for Manage Roles (for the agents' @names), Manage Channels (to create `#tasks` and `#alerts` if missing) and Attach Files (for files agents post). A bot added before then needs them granted to its role once.
+- The invite asks for Manage Roles (for the agents' @names), Manage Channels (to create `#tasks` and `#alerts` if missing), Manage Webhooks (for instant GitHub alerts) and Attach Files (for files agents post). A bot added before then needs them granted to its role once.
 - Claude Code and Codex are used as you've installed them. For Claude, AgentDock adds Anthropic's Agent SDK to `~/.agentdock` the first time (about 60 MB).
 - Set `AGENTDOCK_HOME` to run a second bot with its own settings.
 
