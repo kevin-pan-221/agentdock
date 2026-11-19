@@ -115,14 +115,17 @@ export class Prompts {
    * A message in a thread where a card is waiting for its author. Returns true when it answered
    * one (or was told how to), so it isn't handled as anything else.
    */
-  async answer(message: Message): Promise<boolean> {
+  async answer(message: Message, repliedCardOnly = false): Promise<boolean> {
     const waiting = [...this.pending.entries()].filter(
       ([, pending]) => pending.threadId === message.channelId && pending.audience.userIds.includes(message.author.id),
     );
     if (!waiting.length) return false;
-    // A Discord reply picks its card; otherwise the newest card gets it.
+    // A Discord reply picks its card; otherwise the newest card gets it. A Discord reply to some
+    // other message of the bot's (`repliedCardOnly`) is a request, not an answer.
     const replyTo = message.reference?.messageId;
-    const [id, pending] = waiting.find(([, candidate]) => candidate.message.id === replyTo) ?? waiting.at(-1)!;
+    const replied = waiting.find(([, candidate]) => candidate.message.id === replyTo);
+    if (repliedCardOnly && !replied) return false;
+    const [id, pending] = replied ?? waiting.at(-1)!;
     const read = pending.read(message.content);
     if ("retry" in read) {
       await message.reply({ content: read.retry, allowedMentions: { parse: [] } }).catch(() => {});
