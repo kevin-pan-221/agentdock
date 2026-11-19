@@ -5,7 +5,7 @@ import { Access } from "../src/access.js";
 import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
 import type { AgentHost, HostTurn } from "../src/hosts/types.js";
-import { autoApproves, describeStep, Router, timingLine, untilStopped } from "../src/router.js";
+import { autoApproves, describeStep, MAX_HANDOFFS, Router, timingLine, untilStopped } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
 const amysCodex: Agent = { id: "codex", ownerId: "amy", provider: "codex", name: "amy's Codex", model: null };
@@ -375,8 +375,38 @@ test("read only is told to the agent and shown in its status", async () => {
   assert.match(h.turns[0]!.prompt, /You can only read here: you can't run commands or change files/);
 });
 
-test("one bot's agents work in several threads at once: the same agent twice, or two agents side by side", async () => {
+test("one agent at a time changes a directory on this machine; the next starts when it's done", async () => {
+  const h = harness(["api", "web"]);
+  const claude: Agent = { id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null };
+  h.store.saveAgent(claude);
+  const inDirectory = (threadId: string, agentId: string, project: string) =>
+    h.store.saveSession({ threadId, agentId, project, sessionId: null, status: "done", seenMessageId: null });
+  inDirectory("thread1", "codex", "api");
+  inDirectory("thread2", "claude", "api");
+  inDirectory("thread3", "codex", "web");
+  const ask = (agent: Agent, id: string, text: string) =>
+    h.router.handle(
+      { id: String(Math.random()).slice(2, 12), author: { id: "amy" }, member: { roles: ["role"] }, channel: { ...h.thread, id }, reply: async () => {}, react: async () => {} } as unknown as Message,
+      agent,
+      text,
+      { id: "amy", member: { roles: ["role"] } as never },
+      async () => ({ ...h.thread, id }) as never,
+    );
+  await ask(h.store.agent("codex")!, "thread1", "fix the login test");
+  await ask(claude, "thread2", "refactor the API");
+  await ask(h.store.agent("codex")!, "thread3", "update the site");
+  await h.settle();
+  assert.deepEqual(h.turns.map((turn) => `${turn.provider}:${turn.project}`), ["codex:api", "codex:web"], "web runs alongside; the second in api waits");
+  assert.ok(h.sent.some((message) => /\*\*Claude Code\*\* waits for \*\*amy's Codex\*\*, which is changing `api` in <#thread1>/.test(message.content)));
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.equal(h.turns[2]?.provider, "claude", "it starts once the directory is free");
+  assert.equal(h.turns[2]?.project, "api");
+});
+
+test("read-only agents don't wait for each other, even in one directory", async () => {
   const h = harness(["api"]);
+  h.access.chosenLevel = "read";
   const claude: Agent = { id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null };
   h.store.saveAgent(claude);
   const second = { ...h.thread, id: "thread2" };
@@ -438,9 +468,27 @@ test("agents on the same bot hand work to each other by @name, labelled, up to t
     h.finishers[index]?.({ status: "completed", sessionId: "s" });
     for (let i = 0; i < 4; i++) await h.settle();
   }
-  assert.equal(h.turns.length, 4, "three hand-offs in a row, then it waits for a person");
-  assert.ok(h.sent.some((message) => /handed off 3 times in a row/.test(message.content)));
+  assert.equal(h.turns.length, 5, "four hand-offs in a row, until a reply mentions no one");
+  assert.ok(!h.sent.some((message) => /handed off/.test(message.content)), "well under the safety cap");
   assert.ok(h.voiced.some((message) => message.startsWith("-# Claude Code\n")), "with two agents in the thread, replies say whose they are");
+  assert.match(h.turns[0]!.prompt, /mention one only when you need it to do something/, "agents are told when to stop handing off");
+});
+
+test("past the safety cap of hand-offs in a row, the chain waits for a person", async () => {
+  const h = harness(["api"]);
+  h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
+  h.says.push("Done. @Claude review it");
+  await h.ping("amy", "refactor auth");
+  await h.settle();
+  // The agents have already passed work back and forth up to the cap since amy last posted.
+  for (let i = 0; i < MAX_HANDOFFS; i++) h.router.handOff("thread1");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.equal(h.turns.length, 1);
+  assert.ok(h.sent.some((message) => message.content === `-# Not passing this to **Claude Code**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`));
+
+  h.router.personPosted("thread1");
+  assert.equal(h.router.handOff("thread1"), 1, "a person posting starts the count over");
 });
 
 test("with @name roles, agents know each other by them and a mention of one shows the role and hands it over", async () => {
@@ -532,6 +580,8 @@ test("every agent in a thread works in the thread's directory, however it joins"
   await h.say("amy", "shieldy");
   await h.settle();
   assert.equal(h.turns[0]?.project, "shieldy");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
 
   // Another agent tagged in the same thread later lands there without being asked, even when
   // its message names another repo; only "switch directory" moves a thread.

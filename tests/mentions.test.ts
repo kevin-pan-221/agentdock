@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Collection } from "discord.js";
 import { leadingMentions, readableRequest } from "../src/discord/mentions.js";
 
 const names: Record<string, string> = {
@@ -39,4 +40,22 @@ test("addressed agents come off the start and the end, with what joins them", ()
   assert.equal(readableRequest("review this <@&601>", new Set(["<@&601>"]), name), "review this");
   assert.equal(readableRequest("<@!111>, status", new Set(["<@111>"]), name), "status");
   assert.equal(readableRequest("<@111> ask <@333> to review", new Set(["<@111>"]), name), "ask <@333> to review", "an unknown mention stays as it is");
+});
+
+test("a #tasks note says who asked and links to their message; only that shape counts", async () => {
+  const { readTaskNote, taskNote } = await import("../src/discord/mentions.js");
+  const note = taskNote("42", "https://discord.com/channels/1/2/3", "fix the login test");
+  assert.deepEqual(readTaskNote(note), { userId: "42", channelId: "2", messageId: "3" });
+  assert.equal(readTaskNote("<@42> said hi"), undefined);
+  assert.equal(readTaskNote("hey <@42> asked in https://discord.com/channels/1/2/3:"), undefined, "the note starts with the mention");
+});
+
+test("a message addresses an agent when it mentions a bot or an agent's @name, or replies to a bot", async () => {
+  const { addressesAgent } = await import("../src/discord/mentions.js");
+  const message = (users: { bot: boolean }[], roles: { name: string; tags?: { botId?: string } }[] = [], repliedUser?: { bot: boolean }) =>
+    ({ mentions: { users: new Collection(users.map((user, index) => [String(index), user])), roles: new Collection(roles.map((role, index) => [String(index), role])), repliedUser } }) as never;
+  assert.equal(addressesAgent(message([{ bot: true }])), true);
+  assert.equal(addressesAgent(message([], [{ name: "kpan-codex" }])), true);
+  assert.equal(addressesAgent(message([], [], { bot: true })), true);
+  assert.equal(addressesAgent(message([{ bot: false }], [{ name: "devs" }])), false, "talking to people isn't asking an agent");
 });
