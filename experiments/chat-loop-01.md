@@ -1,7 +1,7 @@
 # Live chat improvement experiment: chat-loop-01
 
-Status: delayed round 1 pseudo-task report received and scored.
-Round 2 is already assigned; its report and comparison remain pending.
+Status: complete. Both live pseudo-task reports were reviewed; no further rounds
+are scheduled. Checkpoints were triggered by reports, not a timer.
 Integration branch: `codex/recursive-improvement-loop`.
 
 ## Purpose
@@ -70,7 +70,7 @@ read tokens or use private Discord APIs to reconstruct a transcript.
 Assignment: the lead asked the helper to challenge the latest-received-event rule,
 return a corrected rule and cite one coordination problem from visible messages.
 
-Helper report received: branch `antigravity/recursive-improvement-loop`, commit
+Initial checkpoint (before the delayed pseudo-task answer): branch `antigravity/recursive-improvement-loop`, commit
 `3949c92`, implementing cycle detection, diagnostics and per-scenario regression
 checks. It reports 190 passing tests. It does not address the status-rule pseudo task
 or cite chat observations. This matches an earlier assignment; delivery ordering and
@@ -100,8 +100,8 @@ become an explicit conflict requiring resolution. Check delayed events, duplicat
 independent tasks and equal-sequence conflicts; provide one concrete event trace for
 each. Include one observation comparing this brief with earlier visible briefs.
 
-Helper report and comparative result: pending. Stop after this round. No further
-implementation or retrospective rounds are authorized by this experiment protocol.
+Helper report received and accepted; see final evaluation below. The experiment
+stops after this round. No third round is scheduled.
 
 
 ## Delayed round 1 report and checkpoint
@@ -137,3 +137,58 @@ scoped issues. Adaptive budgets overlap #16; retain an absolute cap and require
 measured progress before considering an adaptive policy, rather than replacing the
 cap based on a single simulated result. The helper's branch was already integrated
 in `782c259`; reviewed validation passed lint, typecheck and all 193 tests.
+
+
+## Round 2 evaluation and closeout
+
+The returned report explicitly identified `chat-loop-01/r2` and supplied all four
+requested traces, with no new implementation or branch proposal:
+
+- Delayed delivery: A sequence 2 completed followed by sequence 1 running retains
+  sequence 2 completed. Pass.
+- Duplicate: repeated A sequence 1 running is a no-op. Pass at the rule/trace level;
+  no executable reducer or side-effect test was performed.
+- Independence: A sequence 1 running and B sequence 1 failed remain separate. Pass.
+- Conflict: A sequence 2 completed followed by A sequence 2 failed exposes an explicit
+  conflict with both statuses. Pass for the requested trace; conflict persistence,
+  repeated events after conflict and later resolution were outside this pseudo task.
+
+Score: 4/4 criteria satisfied at the proposed-rule/trace level. This is a manual
+assessment, not execution evidence. Conflict values should be treated as an unordered
+set if an implementation later needs arrival-order-independent serialization.
+
+The helper explicitly identified replacement semantics, bounded scope (no code,
+four traces, one observation), and an explicit return-and-stop instruction as clearer
+than previous briefs. This is participant feedback, not independent causal evidence.
+
+Comparison:
+- Round 1: three clearly satisfied task criteria; conflict handling partial. A delayed
+  combined report mixed older assignments with experiment work; no concrete chat
+  observation appeared beneath its checkpoint heading.
+- Round 2: four task criteria satisfied, one relevant clarity observation, and an
+  explicit assignment ID matching the open task. No clarification request or fresh
+  unrelated assignment appeared in this report.
+- Both rounds produced concrete reasoning that the lead could review. Reports
+  successfully re-invoked the lead for monitoring without another human prompt.
+- The lead's overlapping briefs contributed to unclear task state in round 1.
+  The replacement brief was a practical improvement for this exercise.
+
+Limits: round 2 supplied the corrected rule and built on round 1 feedback. It was
+therefore easier and was not a controlled A/B comparison. Replacement wording, scope
+and acceptance criteria also changed together, so their individual effects cannot be
+separated. The fixed rubric's conflict item did not explicitly demand one selected
+policy; the conservative round 1 score should be read with that ambiguity in mind.
+There is no defensible measurement of elapsed time, usage, complete message counts
+or a general performance improvement. Full transcript access was unavailable.
+
+Outcome: completed the live assign -> report -> observe -> revise -> repeat loop
+in this thread. Adopt one active assignment ID, explicit replacement semantics,
+bounded deliverables and report-to-lead stopping instructions as a provisional
+briefing convention. Do not create further tasks just to acknowledge completion.
+This demonstrated report-triggered check-ins; silent-helper monitoring still needs
+#19 and was not scheduled or implemented.
+
+Tracking: #15 actual-router/held-out evaluation; #16 durable budgets; #19 timed
+observer checkpoints; #20 assignment lifecycle; #21 worktree isolation; #22 scoped
+validation evidence. Code and records land together in PR #17 on
+`codex/recursive-improvement-loop`. No production router behavior changed.

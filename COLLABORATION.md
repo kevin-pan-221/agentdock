@@ -54,8 +54,7 @@ permissions, creates follow-on tasks, or deploys changes automatically.
 
 Kevin's requested live exercise is tracked in `experiments/chat-loop-01.md`: agents
 solve a small task, critique the actual visible coordination messages, change one
-briefing rule and repeat for at most two rounds. Results remain pending until real
-reports arrive. Thread context is partial, so this is not a complete transcript audit.
+briefing rule and repeat for at most two rounds. Both reports were received and reviewed; the two-round exercise is complete. Thread context is partial, so this is not a complete transcript audit.
 
 
 Peer review added per-scenario non-regression checks, structured failure diagnostics,
@@ -63,3 +62,11 @@ a cloned proposal history, and structural cycle detection (including the baselin
 Repeated candidates stop with `cycle`. `npm run check`, rather than tests alone, is
 the acceptance command for contributed code. See the live record for observations
 about overlapping assignments and the next bounded round.
+
+
+The live exercise completed with a fully scoped round 2 report. The provisional
+briefing convention is: assignment ID, explicit replacement when needed, bounded
+deliverables, acceptance criteria, and one report to the lead followed by stopping.
+The comparison is confounded by an easier second task and prior feedback; it does
+not establish a general performance gain. Report-triggered monitoring worked; timed
+silent-helper monitoring remains proposed in #19.
