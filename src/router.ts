@@ -130,10 +130,6 @@ export class Router {
     private readonly log: Log = () => {},
   ) {}
 
-  /** The directory a thread works in, if it has one yet. */
-  directoryOf(threadId: string): string | undefined {
-    return this.threadDirectory(threadId);
-  }
 
   /**
    * A request for an agent, from `requester`: whoever wrote it, or, when another agent's bot
@@ -598,14 +594,12 @@ export class Router {
       .filter((other) => !this.store.agentOff(other.id))
       .map((other) => this.atName(guildId, other));
     const others = otherAgentBots(thread);
-    const relative = project !== NO_DIRECTORY;
     // Only what changes how the agent works here; it already knows how to code.
     return [
       `[AgentDock: you're ${agent.name}${own ? ` (@${own.name})` : ""}, working for people in a Discord thread where your replies are posted.`,
       "Discord shows no Markdown tables, LaTeX or links to local files: use lists, and paths relative to the repository. Keep updates short, and don't narrate waiting.",
       "To notify someone, write @ and their name, like @amy.",
       "To post a file from your working directory (up to 10 MB), put [attach: path/to/file] on its own line.",
-      `This bot logs what happens in this thread (what started each turn, hand-offs, waits, timings) to ${relative ? `.agentdock/log/${thread.id}.jsonl in your working directory` : "its log"}: read it when asked how a collaboration went. Other bots log their own side.`,
       ...(project === NO_DIRECTORY ? ["There's no repository here: you're in an empty scratch folder."] : []),
       ...(allows === "read" ? ["You can only read here, with no commands or file changes, so say so rather than trying."] : []),
       `Other agents you can work with: ${siblings.length ? `${siblings.join(", ")} on this bot, sharing this machine and folder; and ` : ""}other people's, ${others.length ? `like ${others.join(", ")}` : "like @amy-agents"}.`,

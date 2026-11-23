@@ -62,11 +62,6 @@ export class LocalHost implements AgentHost {
     return folder ? readShared(folder.path, path) : `there's no project folder called \`${project}\` here`;
   }
 
-  /** Where a project's folder is on this machine, for files AgentDock keeps there. */
-  folderOf(project: string): string | undefined {
-    return this.folder(project)?.path;
-  }
-
   private folder(project: string): { path: string } | undefined {
     if (project === NO_DIRECTORY && this.scratch) {
       mkdirSync(this.scratch, { recursive: true });

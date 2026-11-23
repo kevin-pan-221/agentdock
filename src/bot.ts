@@ -119,11 +119,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const me = () => (client.user ? `<@${client.user.id}>` : "me");
   const prompts = new Prompts();
   const aliases = new Aliases(store, () => client.user?.username ?? "agents");
-  // Each day in ~/.agentdock/logs, and each thread's in its working directory for its agents.
-  const log = eventLog(join(home, "logs"), (threadId) => {
-    const directory = router.directoryOf(threadId);
-    return directory ? host.folderOf(directory) : undefined;
-  });
+  const log = eventLog(join(home, "logs"));
   const router = new Router(store, host, prompts, access, me, aliases, log);
   /** Other bots whose report this bot is collecting now, by thread and bot. */
   const collecting = new Set<string>();

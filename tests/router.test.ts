@@ -777,7 +777,7 @@ test("agents are told which other people's AgentDock bots are in the server", as
   assert.deepEqual(otherAgentBots({ client: { user: { id: "me" } }, guild: { members: { cache: members } } } as never), ["@bubby-agents", "@nic-agents"]);
 });
 
-test("each turn logs what started it and how it ended, so agents can review their own collaboration", async () => {
+test("each turn logs what started it and how it ended", async () => {
   const h = harness(["api"]);
   h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
   h.says.push("Split it. @Claude review the tests");
@@ -794,5 +794,4 @@ test("each turn logs what started it and how it ended, so agents can review thei
   assert.equal(turns[1]!.fields.steps, 1);
   assert.deepEqual(turns[1]!.fields.handsTo, ["claude"]);
   assert.equal(turns[3]!.fields.because, "an agent on this bot");
-  assert.match(h.turns[0]!.prompt, /logs what happens in this thread .* to \.agentdock\/log\/thread1\.jsonl in your working directory/);
 });

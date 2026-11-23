@@ -83,7 +83,7 @@ Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 - The invite asks for Manage Roles (for the agents' @names), Manage Channels (to create `#tasks` and `#alerts` if missing), Manage Webhooks (for instant GitHub alerts) and Attach Files (for files agents post). A bot added before then needs them granted to its role once.
 - Claude Code and Codex are used as you've installed them. For Claude, AgentDock adds Anthropic's Agent SDK to `~/.agentdock` the first time (about 60 MB).
 - Set `AGENTDOCK_HOME` to run a second bot with its own settings.
-- The bot logs what happens (what started each turn, hand-offs, waits, approvals, timings; never what anyone wrote) to `~/.agentdock/logs/`, one JSON line per event. Each thread's events also go to `.agentdock/log/<thread>.jsonl` in its directory (git ignores it), where its agents can read them when asked how a collaboration went.
+- The bot logs what happens (what started each turn, hand-offs, waits, approvals, timings; never what anyone wrote) to `~/.agentdock/logs/`, one JSON line per event, for when you want to see what your agents did.
 
 ## Development
 
