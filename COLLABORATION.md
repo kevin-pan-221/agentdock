@@ -56,3 +56,10 @@ Kevin's requested live exercise is tracked in `experiments/chat-loop-01.md`: age
 solve a small task, critique the actual visible coordination messages, change one
 briefing rule and repeat for at most two rounds. Results remain pending until real
 reports arrive. Thread context is partial, so this is not a complete transcript audit.
+
+
+Peer review added per-scenario non-regression checks, structured failure diagnostics,
+a cloned proposal history, and structural cycle detection (including the baseline).
+Repeated candidates stop with `cycle`. `npm run check`, rather than tests alone, is
+the acceptance command for contributed code. See the live record for observations
+about overlapping assignments and the next bounded round.
