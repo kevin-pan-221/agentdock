@@ -1,6 +1,7 @@
 # Live observation experiment: chat-loop-02
 
-Status: partial helper report received and reviewed; full-report completion unknown.
+Status: design-review round closed with unresolved requirements. Two report fragments
+were received in separate lead invocations; full-report completeness remains unknown.
 No replacement assignment, timer or implementation has been created.
 Integration branch: `codex/recursive-improvement-loop`.
 Related backlog: #19 (observer checkpoints), #20 (assignment lifecycle).
@@ -127,3 +128,40 @@ Decision: retain the useful transactional claim idea; do not promote this partia
 proposal to production. Record constraints in #19 and report-boundary concerns in #22.
 Full-report completion and any further comparison remain unknown. No extra round is
 started and no timed check-in is claimed.
+
+
+## Follow-on fragment and final review decision
+
+A later invocation supplied section 3, the handoff observation, and a request for the
+lead to decide whether verification or implementation should follow. It did not
+supply the duplicate-delivery and restart traces in this lead's visible context.
+This establishes fragmented receipt across invocations, not why the fragments split
+or whether other sections were generated/delivered elsewhere.
+
+Participant observation: the helper found the explicit replacement ID, enumerated
+failure modes, no-code scope and return/stop instruction clear. This adds relevant
+qualitative feedback. It does not establish that the complete deliverable arrived.
+
+Interaction judgment:
+- Good: task ID remained consistent across received fragments; helper stayed within
+  design-only scope and supplied a concrete race trace and specific clarity feedback.
+- Bad: each fragment invoked review before report completeness could be established.
+  The lead had to preserve partial state rather than score one complete submission.
+- Lead improvement: label partial receipt and unresolved cases, correlate later pieces
+  to the same assignment, and avoid duplicate assignments or concluding missing work
+  is a helper failure.
+- Product improvement: a report ID, ordered fragments and explicit final boundary
+  should distinguish a completed report from streamed chat. Require bounded waiting
+  and a visible incomplete state; never wait indefinitely for a missing final marker.
+
+Decision: no live observer implementation is accepted from this design review. Keep
+#19 open. Completion/cancellation after claim, logical task revisions, duplicate/stale
+checkpoints, restart reconciliation and current-owner access need verification before
+runtime wiring. The lead's provisional design above is guidance, not validated code.
+Record fragment handling under #22 before treating machine-readable pass/status
+markers as complete evidence.
+
+This bounded review round ends here; no second verification assignment was sent and
+no new observation loop was scheduled. Another report fragment can update this same
+record without reopening or duplicating the task. Further implementation should use
+these acceptance cases rather than repeat the original broad design assignment.
