@@ -35,3 +35,9 @@ test("a registered secret is masked wherever it appears, whatever it looks like"
   registerSecret("plain-looking-value-123");
   assert.equal(maskSecrets("found plain-looking-value-123 in .env"), "found plai…[hidden] in .env");
 });
+
+test("plain English after a secret-sounding word isn't masked", () => {
+  for (const text of ["Idempotent token consumption-guarantees apply", "the password reset-requirements page", "a secret management-strategy"])
+    assert.equal(maskSecrets(text), text, text);
+  assert.doesNotMatch(maskSecrets("password: hunter2-correct-horse"), /hunter2-correct-horse/, "a value with a digit still is");
+});

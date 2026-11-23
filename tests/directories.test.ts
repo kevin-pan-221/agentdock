@@ -12,6 +12,8 @@ test("an answer is a number from the list, an exact name, 'none' or 'new …'", 
   assert.deepEqual(readDirectoryAnswer("docs", listed, projects), { project: "docs" }, "one past the list, by name");
   assert.deepEqual(readDirectoryAnswer("new my-app", listed, projects), { create: "my-app" });
   assert.deepEqual(readDirectoryAnswer("new directory called scratch", listed, projects), { create: "scratch" });
+  assert.deepEqual(readDirectoryAnswer("clone kevin-pan-221/agentdock", listed, projects), { clone: "kevin-pan-221/agentdock" });
+  assert.deepEqual(readDirectoryAnswer("clone <https://github.com/OpiusCorp/shieldy>", listed, projects), { clone: "https://github.com/OpiusCorp/shieldy" });
   for (const none of ["none", "None.", "`none`"]) assert.deepEqual(readDirectoryAnswer(none, listed, projects), { project: ".none" }, none);
 });
 
@@ -27,6 +29,7 @@ test("the question offers none and new first, then the directories by number, mo
       "Which directory is this task in for @kpan-codex? Every agent here on this bot works there. Reply with one of these:",
       "- `none`: no directory, for work that doesn't need one",
       "- `new my-app`: a new directory, called whatever follows `new`",
+      "- `clone owner/repo`: copy a GitHub repo here, with this machine's GitHub login",
       "",
       "1. `shieldy`",
       "2. `api`",

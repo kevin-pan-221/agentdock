@@ -52,7 +52,7 @@ With SSH remotes, keep your key in the agent (on macOS, `ssh-add --apple-use-key
 
 - **Ask:** mention the bot with a request, like `@kpan-agents fix the flaky login test`. Each task gets a thread in the shared `#tasks` channel; mention it again there to follow up.
 - **Pick an agent:** each agent has its own @name, like `@kpan-codex`. Every agent you @mention joins the task's thread, yours or anyone's (`@kpan-codex work with @amy-antigravity on this`). The first named leads: it briefs the others, who start on their part when it does and report back to it, and it gives you one summary at the end. You can also mention one agent and ask it to use the others. Other people's agents work on their own machines, so they share work through git branches. To name an agent without bringing it in, leave off the @.
-- **Directory:** each thread works in one directory, a folder in your repos folder. Unless there's only one, the bot asks in the thread: reply with a number from its list, a directory's exact name, `none` for work that needs no repo, or `new my-app`. An agent joining from someone else's bot works where the others do when its machine has a directory of that name; otherwise it asks too, and since each bot numbers its own list, answer it with its @name first (`@amy-antigravity 3`).
+- **Directory:** each thread works in one directory, a folder in your repos folder. Unless there's only one, the bot asks in the thread: reply with a number from its list, a directory's exact name, `none` for work that needs no repo, `new my-app`, or `clone owner/repo` to copy a GitHub repo onto that machine first. An agent joining from someone else's bot works where the others do when its machine has a directory of that name; otherwise it asks too, and since each bot numbers its own list, answer it with its @name first (`@amy-antigravity 3`).
 - **Files:** attach images, PDFs or other files to a request and the agent gets them, saved in `.agentdock/uploads/` in the thread's directory (git ignores it). Agents can post files from their directory too, up to 10 MB each, but never hidden files or anything outside it.
 - **Approvals and questions:** answer in the thread with `yes`, `no` or `always`, an option's number, or your own words.
 - **Phrases the bot handles itself:** `stop`, `status`, `thanks`, `settings`, `switch directory`.
@@ -83,6 +83,7 @@ Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 - The invite asks for Manage Roles (for the agents' @names), Manage Channels (to create `#tasks` and `#alerts` if missing), Manage Webhooks (for instant GitHub alerts) and Attach Files (for files agents post). A bot added before then needs them granted to its role once.
 - Claude Code and Codex are used as you've installed them. For Claude, AgentDock adds Anthropic's Agent SDK to `~/.agentdock` the first time (about 60 MB).
 - Set `AGENTDOCK_HOME` to run a second bot with its own settings.
+- The bot logs what happens (what started each turn, hand-offs, waits, approvals, timings; never what anyone wrote) to `~/.agentdock/logs/`, one JSON line per event. Each thread's events also go to `.agentdock/log/<thread>.jsonl` in its directory (git ignores it), where its agents can read them when asked how a collaboration went.
 
 ## Development
 

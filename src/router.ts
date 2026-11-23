@@ -19,6 +19,7 @@ export interface Requester {
 import { clip, LEVEL_NAMES, type Level } from "./agents/types.js";
 import { isAliasName, type Aliases } from "./discord/aliases.js";
 import { threadTitle } from "./discord/mentions.js";
+import type { Log } from "./log.js";
 import type { Prompts } from "./discord/prompts.js";
 import { WorkingCard } from "./discord/card.js";
 import { ChatReply } from "./discord/render.js";
@@ -125,7 +126,14 @@ export class Router {
     private readonly me: () => string,
     /** Each agent's @name role in a server, when it has one. */
     private readonly aliases?: Pick<Aliases, "role">,
+    /** What happened and why, for the owner and for agents reviewing how they worked together. */
+    private readonly log: Log = () => {},
   ) {}
+
+  /** The directory a thread works in, if it has one yet. */
+  directoryOf(threadId: string): string | undefined {
+    return this.threadDirectory(threadId);
+  }
 
   /**
    * A request for an agent, from `requester`: whoever wrote it, or, when another agent's bot
@@ -190,7 +198,7 @@ export class Router {
     const answer = readDirectoryAnswer(text, waiting[0]!.entry.choices, projects);
     if (!answer) {
       if (strict || shared) return false;
-      await reply("That isn't one of the directories. Reply with a number from the list, a directory's exact name, `none`, or `new my-app` to make one.");
+      await reply("That isn't one of the directories. Reply with a number from the list, a directory's exact name, `none`, `new my-app` to make one, or `clone owner/repo` to copy one from GitHub.");
       return true;
     }
     let project: string;
@@ -201,10 +209,19 @@ export class Router {
         await reply(`Couldn't create \`${answer.create}\`: ${error instanceof Error ? error.message : String(error)}`);
         return true;
       }
+    } else if ("clone" in answer) {
+      await reply(`-# Cloning \`${answer.clone}\`…`);
+      try {
+        project = await this.host.cloneProject(answer.clone);
+      } catch (error) {
+        await reply(error instanceof Error ? error.message : String(error));
+        return true;
+      }
     } else project = answer.project;
     for (const { key } of waiting) this.asking.delete(key);
     await this.setThreadDirectory(thread, project, userId);
-    const made = "create" in answer ? "a new directory, " : "";
+    this.log("directory", { thread: thread.id, how: "create" in answer ? "created" : "clone" in answer ? "cloned" : "answered", directory: project, agents: waiting.map(({ agent }) => agent.id) });
+    const made = "create" in answer ? "a new directory, " : "clone" in answer ? "a copy of the repo, " : "";
     // A waiting request starts now, and its card shows where; without one, say so.
     if (waiting.some(({ entry }) => entry.ping)) await message.react("✅").catch(() => {});
     else await reply(`This thread works in ${made}${directoryLabel(project)}, for every agent here.`);
@@ -228,6 +245,7 @@ export class Router {
     if (intent.kind === "stop") {
       const stopped = this.stopAgent(agent, requester, thread?.id);
       const working = thread && this.active.get(`${thread.id}:${agent.id}`);
+      this.log("stop", { thread: thread?.id, agent: agent.id, by: requester.id, stopped });
       await reply(
         stopped
           ? `Stopping **${agent.name}**.`
@@ -477,6 +495,7 @@ export class Router {
       // anything, is part of the same request: start over with both rather than queue it.
       if (!ping.from && ping.userId === turn.userId && !turn.restarting && turn.steps === 0 && Date.now() - turn.started < RESTART_WITHIN_MS) {
         turn.restarting = true;
+        this.log("restart", { thread: thread.id, agent: agent.id, reason: "a follow-up came before any step" });
         turn.queue.unshift(turn.ping);
         turn.queue.push(ping);
         turn.abort.abort();
@@ -484,6 +503,7 @@ export class Router {
         return;
       }
       turn.queue.push(ping);
+      this.log("queued", { thread: thread.id, agent: agent.id, from: ping.from ?? "person", waiting: turn.queue.length, busyMs: Date.now() - turn.started });
       await queued(turn);
       return;
     }
@@ -503,6 +523,7 @@ export class Router {
     const project = inUse && (inUse === NO_DIRECTORY || projects.includes(inUse)) ? inUse : projects.length === 1 ? projects[0] : undefined;
     if (project) {
       await this.setThreadDirectory(thread, project, ping.userId);
+      this.log("directory", { thread: thread.id, how: project === inUse ? "reused another bot's" : "only one", directory: project, agents: [agent.id] });
       this.store.saveSession({ ...this.session(thread.id, agent), project });
       return void this.run(thread, agent, ping);
     }
@@ -518,6 +539,7 @@ export class Router {
     // Agents joining a question already asked share its list, so its numbers mean one thing.
     const choices = asked?.choices ?? projects.slice(0, LISTED);
     this.asking.set(key, { userId: waiting?.userId ?? ping.userId, ping, choices });
+    if (!asked) this.log("directory", { thread: thread.id, how: "asked", agents: [agent.id] });
     if (!asked) await thread.send({ content: directoryQuestion(choices, projects.length, this.mentionOf(thread.guildId, agent)), allowedMentions: NO_MENTIONS });
     else await reply(`**${agent.name}** will start too, once you say where. ${still}`);
   }
@@ -576,12 +598,14 @@ export class Router {
       .filter((other) => !this.store.agentOff(other.id))
       .map((other) => this.atName(guildId, other));
     const others = otherAgentBots(thread);
+    const relative = project !== NO_DIRECTORY;
     // Only what changes how the agent works here; it already knows how to code.
     return [
       `[AgentDock: you're ${agent.name}${own ? ` (@${own.name})` : ""}, working for people in a Discord thread where your replies are posted.`,
       "Discord shows no Markdown tables, LaTeX or links to local files: use lists, and paths relative to the repository. Keep updates short, and don't narrate waiting.",
       "To notify someone, write @ and their name, like @amy.",
       "To post a file from your working directory (up to 10 MB), put [attach: path/to/file] on its own line.",
+      `This bot logs what happens in this thread (what started each turn, hand-offs, waits, timings) to ${relative ? `.agentdock/log/${thread.id}.jsonl in your working directory` : "its log"}: read it when asked how a collaboration went. Other bots log their own side.`,
       ...(project === NO_DIRECTORY ? ["There's no repository here: you're in an empty scratch folder."] : []),
       ...(allows === "read" ? ["You can only read here, with no commands or file changes, so say so rather than trying."] : []),
       `Other agents you can work with: ${siblings.length ? `${siblings.join(", ")} on this bot, sharing this machine and folder; and ` : ""}other people's, ${others.length ? `like ${others.join(", ")}` : "like @amy-agents"}.`,
@@ -654,6 +678,7 @@ export class Router {
     if (this.store.agentOff(to.id)) return note(`Not passing this to **${to.name}**: it's turned off.`);
     if (!this.host.online) return;
     await note(`Passed to **${to.name}**.`);
+    this.log("handoff", { thread: thread.id, from: from.id, to: to.id, chars: said.length, inARow: this.handoffs.get(thread.id) ?? 0 });
     const next: WaitingForProject = {
       text: said.length > 6_000 ? `${said.slice(0, 6_000)}…` : said,
       from: `${from.name} (an agent on this bot)`,
@@ -716,6 +741,8 @@ export class Router {
     if (project === NO_DIRECTORY || this.access.level === "read") return () => {};
     const line = this.writers.get(project) ?? { tail: Promise.resolve() };
     const ahead = line.tail;
+    const waitedFor = line.holder;
+    const waitStarted = Date.now();
     let release!: () => void;
     const mine = new Promise<void>((resolve) => (release = resolve));
     const tail = ahead.then(() => mine);
@@ -741,6 +768,7 @@ export class Router {
       free();
       return undefined;
     }
+    if (waitedFor) this.log("directory wait", { thread: thread.id, agent: agent.id, directory: project, for: waitedFor.agent, inThread: waitedFor.threadId, waitedMs: Date.now() - waitStarted });
     line.holder = { agent: agent.name, threadId: thread.id };
     return () => {
       if (line.holder?.threadId === thread.id && line.holder.agent === agent.name) line.holder = undefined;
@@ -791,6 +819,19 @@ export class Router {
       },
     );
     const started = Date.now();
+    this.log("turn start", {
+      thread: thread.id,
+      agent: agent.id,
+      // What started it: a person, an agent on this bot or another bot, or follow-ups queued while it worked.
+      because: ping.from ? (ping.messages?.[0]?.author?.bot ? "another bot's agent" : "an agent on this bot") : (ping.messages?.length ?? 0) > 1 ? "queued follow-ups" : "a person",
+      from: ping.from,
+      for: ping.userId,
+      inARow: this.handoffs.get(thread.id) ?? 0,
+      directory: project,
+      model: this.store.agent(agent.id)?.model ?? "default",
+      resumed: Boolean(session.sessionId),
+      promptChars: prompt.length,
+    });
     let firstWords: number | undefined;
     let steps = 0;
     // Discord's own "is typing…" shows the agent is at work; it lasts ten seconds per call.
@@ -851,7 +892,11 @@ export class Router {
           if (autoApproves(level, request)) return Promise.resolve("allow");
           // The card must show what will run, but paths start at the directory, as in replies.
           const shown = { ...request, detail: toDiscord(request.detail, { project: session.project === NO_DIRECTORY ? undefined : session.project }) };
-          return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId, ping.userId]), shown, signal));
+          const asked = Date.now();
+          return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId, ping.userId]), shown, signal)).then((decision) => {
+            this.log("approval", { thread: thread.id, agent: agent.id, kind: request.kind, decision, waitedMs: Date.now() - asked });
+            return decision;
+          });
         },
         ask: (questions, signal) =>
           over ? Promise.resolve({}) : waitForPerson(() => this.prompts.questions(thread, audience([ping.userId, agent.ownerId]), questions, signal)),
@@ -864,7 +909,8 @@ export class Router {
     console.log(timingLine(agent.name, ping.messageId, started, firstWords));
     const took = formatDuration(Date.now() - started);
     // After a long task, whoever asked is mentioned under the reply, so they hear it's done.
-    const long = Date.now() - started >= DONE_PING_AFTER_MS;
+    // Not for work another agent handed over: that reports back to it, and the person hears from the lead.
+    const long = Date.now() - started >= DONE_PING_AFTER_MS && !ping.from;
     if (result.status === "completed") await reply.finish(long ? `<@${ping.userId}> done` : undefined);
     else if (result.status === "interrupted") await reply.finish();
     else {
@@ -881,8 +927,19 @@ export class Router {
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
     seen = thread.lastMessageId ?? seen;
     save(status, result.sessionId ?? session.sessionId);
-    if (result.status === "completed")
-      for (const other of this.mentionedSiblings(reply.text, agent, thread.guildId)) await this.handOver(thread, agent, other, reply.text, ping);
+    const handTo = result.status === "completed" ? this.mentionedSiblings(reply.text, agent, thread.guildId) : [];
+    this.log("turn end", {
+      thread: thread.id,
+      agent: agent.id,
+      outcome: turn.restarting ? "restarted" : status,
+      ms: Date.now() - started,
+      firstWordsMs: firstWords === undefined ? null : firstWords - started,
+      steps,
+      replyChars: reply.text.length,
+      handsTo: handTo.map((other) => other.id),
+      ...(result.status === "failed" ? { error: clip(result.error ?? "unknown", 200) } : {}),
+    });
+    for (const other of handTo) await this.handOver(thread, agent, other, reply.text, ping);
     // Pings that came in while the agent worked go to it together, in order.
     const last = turn.queue.at(-1);
     if (last)

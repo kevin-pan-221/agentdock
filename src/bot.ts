@@ -28,6 +28,8 @@ import { resolveOwner } from "./discord/identity.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
 import { Prompts } from "./discord/prompts.js";
 import { LocalHost } from "./hosts/local.js";
+import { eventLog } from "./log.js";
+import { collectReport } from "./discord/reports.js";
 import { parseAgentChoice, parseIntent } from "./intents.js";
 import { acquireLock } from "./lock.js";
 import { Projects } from "./projects.js";
@@ -64,8 +66,6 @@ export function answeringAgent(store: Store, channelId: string): Agent | undefin
   return thread ?? defaultAgent(store.setting("defaultAgent"), on);
 }
 
-/** A bot that mentions this one is usually still posting the rest of its reply. */
-const HANDOFF_SETTLE_MS = 4_000;
 
 /**
  * One person's bot: it runs on their machine with their own bot token, answers when mentioned,
@@ -119,7 +119,14 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const me = () => (client.user ? `<@${client.user.id}>` : "me");
   const prompts = new Prompts();
   const aliases = new Aliases(store, () => client.user?.username ?? "agents");
-  const router = new Router(store, host, prompts, access, me, aliases);
+  // Each day in ~/.agentdock/logs, and each thread's in its working directory for its agents.
+  const log = eventLog(join(home, "logs"), (threadId) => {
+    const directory = router.directoryOf(threadId);
+    return directory ? host.folderOf(directory) : undefined;
+  });
+  const router = new Router(store, host, prompts, access, me, aliases, log);
+  /** Other bots whose report this bot is collecting now, by thread and bot. */
+  const collecting = new Set<string>();
   const alerts = new Alerts(store);
   // Watched repos post as this bot, in the channel each was connected in.
   const watcher = new RepoWatcher(
@@ -164,6 +171,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     // Listing models can mean starting an agent's CLI, so have them ready for /agents.
     for (const agent of store.agents()) void router.models(agent).catch(() => {});
     const guilds = [...ready.guilds.cache.values()].map((guild) => guild.name);
+    log("start", { as: ready.user.tag, version: versionLabel(), agents: store.agents().map((agent) => agent.id), servers: guilds.length });
     console.log(
       `Ready as ${ready.user.tag} (${versionLabel()}): ${store.agents().map((agent) => agent.name).join(", ") || "no agents"}, in ${guilds.join(", ") || `no servers yet (use the invite link from \`${agentdock("invite")}\`)`}.`,
     );
@@ -214,12 +222,19 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     // A Discord reply that pings the bot counts, unless the message opens by addressing other agents.
     const repliedTo = !to.opened && message.mentions.repliedUser?.id === client.user.id && message.mentions.users.has(client.user.id);
     const mentioned = to.bots.includes(client.user.id) || repliedTo;
+    let reportKey: string | undefined;
+    log("mention", { thread: message.channelId, from: message.author.bot ? `bot ${message.author.username}` : "person", agents: named.map((agent) => agent.id), viaReply: repliedTo && !to.bots.includes(client.user.id) });
     try {
       let requester: Requester;
       if (message.author.bot) {
         // Another agent's bot bringing this one in. It acts for the person driving the thread, so
         // their access applies; and bots may only pass work along so many times in a row.
         if (!mentioned) return;
+        // One report is one hand-off, however many of its messages mention this bot: later ones
+        // join the report already being collected.
+        reportKey = `${message.channelId}:${message.author.id}`;
+        if (collecting.has(reportKey)) return void (reportKey = undefined);
+        collecting.add(reportKey);
         const person = await drivingPerson(message);
         if (!person) return;
         requester = person;
@@ -251,11 +266,21 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       }
       // Only this bot's own mentions come off the request; other agents stay in it as names.
       let text = readableRequest(message.content, new Set(to.mine), (token) => mentionName(message, token));
-      if (message.author.bot) text = await restOfReply(message, text);
+      if (message.author.bot) {
+        const report = await collectReport(message, async () =>
+          [...((await message.channel.messages.fetch({ after: message.id, limit: 50 }).catch(() => null))?.values() ?? [])].filter((other) => other.author.id === message.author.id),
+        );
+        const pieces = report.pieces.map((piece) => readableRequest(piece.content, new Set(), (token) => mentionName(piece as Message, token)));
+        text = [text, ...pieces].filter(Boolean).join("\n\n");
+        log("handoff in", { thread: message.channelId, from: message.author.username, pieces: 1 + pieces.length, chars: text.length, waitedMs: report.waitedMs, turnEnded: report.ended });
+      }
       await request(message, text, requester, named, message.author.bot ? undefined : to.tokens);
     } catch (error) {
+      log("error", { thread: message.channelId, where: "message", error: error instanceof Error ? error.message : String(error) });
       console.error("Message handling failed", error);
       await message.reply("Something went wrong; the details are in my owner's log.").catch(() => {});
+    } finally {
+      if (reportKey) collecting.delete(reportKey);
     }
   });
 
@@ -471,19 +496,6 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     return starter && !starter.author.bot ? { id: starter.author.id, member: starter.member, startedWith: said(starter) } : undefined;
   }
 
-  /**
-   * Agents post long replies as several messages, and the mention is in just one of them. Waits
-   * a moment, then adds what the same bot posted after it, so the whole reply comes along.
-   */
-  async function restOfReply(message: Message, text: string): Promise<string> {
-    await new Promise((resolve) => setTimeout(resolve, HANDOFF_SETTLE_MS));
-    const later = await message.channel.messages.fetch({ after: message.id, limit: 20 }).catch(() => null);
-    const rest = [...(later?.values() ?? [])]
-      .filter((other) => other.author.id === message.author.id && other.content.trim())
-      .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
-      .map((other) => readableRequest(other.content, new Set(), (token) => mentionName(other, token)));
-    return [text, ...rest].filter(Boolean).join("\n\n");
-  }
 
   let stopping = false;
   async function shutdown(code = 0) {

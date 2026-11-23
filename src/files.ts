@@ -45,9 +45,7 @@ export async function saveAttachments(folder: string, files: Attachment[], downl
       const data = Buffer.from(await response.arrayBuffer());
       if (data.length > MAX_SAVE_BYTES) throw new Error(`it's over ${MAX_SAVE_BYTES / 1024 / 1024} MB`);
       mkdirSync(dir, { recursive: true });
-      // Keeps uploads out of git without touching the repo's own .gitignore.
-      const ignore = join(folder, ".agentdock", ".gitignore");
-      if (!existsSync(ignore)) writeFileSync(ignore, "*\n");
+      keepOutOfGit(folder);
       const target = unusedPath(dir, name);
       writeFileSync(target, data);
       saved.push(relative(folder, target));
@@ -79,6 +77,14 @@ export function readShared(folder: string, path: string): { name: string; data: 
   if (!stats.isFile()) return "it isn't a file";
   if (stats.size > MAX_SHARE_BYTES) return `it's over Discord's ${MAX_SHARE_BYTES / 1024 / 1024} MB limit`;
   return { name: basename(full), data: readFileSync(full) };
+}
+
+/** Keeps AgentDock's own folder in a repo (uploads, logs) out of git, without touching the repo's .gitignore. */
+export function keepOutOfGit(folder: string) {
+  const ignore = join(folder, ".agentdock", ".gitignore");
+  if (existsSync(ignore)) return;
+  mkdirSync(join(folder, ".agentdock"), { recursive: true });
+  writeFileSync(ignore, "*\n");
 }
 
 function safeName(name: string): string {

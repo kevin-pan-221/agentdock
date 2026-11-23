@@ -49,3 +49,32 @@ test("a projects folder that is itself a git repo is the only directory, not its
   assert.equal(projects.get(name)?.path, repo);
   assert.match(projects.create("x") as string, /single repo/);
 });
+
+test("git repos are listed before other folders, and app bundles not at all", () => {
+  const root = mkdtempSync(join(tmpdir(), "projects-"));
+  for (const name of ["notes", "Visual Studio Code.app", "shieldy"]) mkdirSync(join(root, name));
+  mkdirSync(join(root, "shieldy", ".git"));
+  utimesSync(join(root, "notes"), new Date(), new Date(Date.now() + 60_000));
+  assert.deepEqual(new Projects(root).list().map((project) => project.name), ["shieldy", "notes"], "the repo first though older; no .app");
+  assert.equal(new Projects(root).get("Visual Studio Code.app"), undefined);
+});
+
+test("cloning copies a GitHub repo into the root under its name, with gh, else git", async () => {
+  const root = mkdtempSync(join(tmpdir(), "projects-"));
+  const ran: string[] = [];
+  const cloned = await new Projects(root).clone("https://github.com/OpiusCorp/shieldy", async (command, args) => {
+    ran.push(`${command} ${args.slice(0, 3).join(" ")}`);
+    if (command === "gh") throw Object.assign(new Error("not found"), { code: "ENOENT" });
+    mkdirSync(args.at(-1)!);
+  });
+  assert.deepEqual(cloned, { name: "shieldy", path: join(root, "shieldy") });
+  assert.deepEqual(ran, ["gh repo clone OpiusCorp/shieldy", "git clone -q https://github.com/OpiusCorp/shieldy.git"]);
+  assert.match(String(await new Projects(root).clone("OpiusCorp/shieldy", async () => {})), /already a `shieldy` here/);
+  assert.match(String(await new Projects(root).clone("not a repo")), /owner\/name/);
+  const failed = await new Projects(root).clone("amy/private", async (_command, args) => {
+    mkdirSync(args[3]!, { recursive: true });
+    throw Object.assign(new Error("exit 1"), { stderr: "GraphQL: Could not resolve to a Repository" });
+  });
+  assert.match(String(failed), /Couldn't clone `amy\/private`: GraphQL: Could not resolve to a Repository\. Check that this machine's GitHub login can see it/);
+  assert.equal(new Projects(root).get("private"), undefined, "a failed clone leaves nothing behind");
+});

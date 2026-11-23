@@ -22,6 +22,8 @@ export interface AgentHost {
   models(provider: Provider): Promise<ModelOption[]>;
   /** Makes a new directory in the machine's projects folder; rejects with why it can't. */
   createProject(name: string): Promise<string>;
+  /** Copies a GitHub repo ("owner/name" or its link) into the projects folder; rejects with why it can't. */
+  cloneProject(spec: string): Promise<string>;
   /** undefined when the agent's CLI doesn't report usage. */
   usage(provider: Provider): Promise<Usage | undefined>;
   /** Saves files people attached into the project, returning their paths relative to it. */

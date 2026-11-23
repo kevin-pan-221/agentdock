@@ -27,6 +27,11 @@ function harness(
     allows: options.allows ?? "full",
     projects: async () => projects,
     models: async () => [{ value: "gpt-6", label: "GPT-6" }],
+    cloneProject: async (spec: string) => {
+      const name = spec.split("/").at(-1)!;
+      projects.push(name);
+      return name;
+    },
     createProject: async (name: string) => {
       if (projects.includes(name)) throw new Error("already there");
       projects.push(name);
@@ -49,7 +54,11 @@ function harness(
   const access = new Access(() => "amy", store);
   access.set("allowedRoles", ["role"]);
   const aliases = options.aliases;
-  const router = new Router(store, host, new Prompts(), access, () => "<@999>", aliases && { role: (_guildId, agentId) => aliases[agentId] });
+  /** Everything the router logged, in order. */
+  const logged: { event: string; fields: Record<string, unknown> }[] = [];
+  const router = new Router(store, host, new Prompts(), access, () => "<@999>", aliases && { role: (_guildId, agentId) => aliases[agentId] }, (event, fields = {}) =>
+    void logged.push({ event, fields }),
+  );
 
   const history = new Map<string, unknown>([
     ["100", { id: "100", content: "the login page 500s", cleanContent: "the login page 500s", author: { displayName: "Kevin" }, createdTimestamp: 1 }],
@@ -131,7 +140,7 @@ function harness(
     return router.answerDirectory(message);
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
+  return { logged, history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -570,7 +579,7 @@ test("with several directories, the agent asks in chat, listing them by number, 
   const h = harness(["api", "web"]);
   await h.ping("amy", "tidy the styles");
   assert.equal(h.turns.length, 0);
-  assert.match(h.sent[0]?.content ?? "", /^Which directory is this task in for amy's Codex\?.*\n- `none`: .*\n- `new my-app`: .*\n\n1\. `api`\n2\. `web`$/);
+  assert.match(h.sent[0]?.content ?? "", /^Which directory is this task in for amy's Codex\?.*\n- `none`: .*\n- `new my-app`: .*\n- `clone owner\/repo`: .*\n\n1\. `api`\n2\. `web`$/);
   assert.equal((h.sent[0] as { components?: unknown[] }).components, undefined, "no menu");
 
   assert.equal(await h.say("bob", "2"), false, "someone else's reply isn't an answer");
@@ -766,4 +775,24 @@ test("agents are told which other people's AgentDock bots are in the server", as
     [member("me", "kpan-agents", true), member("b", "bubby-agents", true, ["bubby-antigravity"]), member("n", "nic-agents", true), member("x", "MEE6", true), member("p", "amy", false)].map((m) => [m.id, m]),
   );
   assert.deepEqual(otherAgentBots({ client: { user: { id: "me" } }, guild: { members: { cache: members } } } as never), ["@bubby-agents", "@nic-agents"]);
+});
+
+test("each turn logs what started it and how it ended, so agents can review their own collaboration", async () => {
+  const h = harness(["api"]);
+  h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
+  h.says.push("Split it. @Claude review the tests");
+  await h.ping("amy", "refactor auth");
+  await h.settle();
+  h.turns[0]!.handlers.onActivity("Reading auth.ts");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.deepEqual(h.logged[0], { event: "directory", fields: { thread: "thread1", how: "only one", directory: "api", agents: ["codex"] } });
+  const turns = h.logged.filter(({ event }) => ["turn start", "turn end", "handoff"].includes(event));
+  assert.ok(h.logged.some(({ event, fields }) => event === "directory wait" && fields.agent === "claude" && fields.for === "amy's Codex"), "the hand-off waited for the directory");
+  assert.deepEqual(turns.slice(0, 4).map(({ event, fields }) => `${event}:${fields.agent ?? fields.from}`), ["turn start:codex", "turn end:codex", "handoff:codex", "turn start:claude"]);
+  assert.equal(turns[0]!.fields.because, "a person");
+  assert.equal(turns[1]!.fields.steps, 1);
+  assert.deepEqual(turns[1]!.fields.handsTo, ["claude"]);
+  assert.equal(turns[3]!.fields.because, "an agent on this bot");
+  assert.match(h.turns[0]!.prompt, /logs what happens in this thread .* to \.agentdock\/log\/thread1\.jsonl in your working directory/);
 });

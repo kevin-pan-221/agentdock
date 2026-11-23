@@ -31,6 +31,12 @@ export class LocalHost implements AgentHost {
     return this.folders.list().map((project) => project.name);
   }
 
+  async cloneProject(spec: string): Promise<string> {
+    const cloned = await this.folders.clone(spec);
+    if (typeof cloned === "string") throw new Error(cloned);
+    return cloned.name;
+  }
+
   async createProject(name: string): Promise<string> {
     const created = this.folders.create(name);
     if (typeof created === "string") throw new Error(created);
@@ -54,6 +60,11 @@ export class LocalHost implements AgentHost {
   async readShared(project: string, path: string) {
     const folder = this.folder(project);
     return folder ? readShared(folder.path, path) : `there's no project folder called \`${project}\` here`;
+  }
+
+  /** Where a project's folder is on this machine, for files AgentDock keeps there. */
+  folderOf(project: string): string | undefined {
+    return this.folder(project)?.path;
   }
 
   private folder(project: string): { path: string } | undefined {

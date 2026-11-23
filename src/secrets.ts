@@ -27,7 +27,8 @@ const PATTERNS: [RegExp, (match: string, ...groups: string[]) => string][] = [
   // key = value, key: "value" and --key value for names that mean a secret.
   [
     /\b((?:api[_-]?key|apikey|secret|client[_-]?secret|access[_-]?token|auth[_-]?token|refresh[_-]?token|token|password|passwd|private[_-]?key)["']?\s*(?:[:=]|\s)\s*["']?)([A-Za-z\d_\-./+=]{12,})/gi,
-    (match: string, prefix: string, value: string) => (/^(?:process\.env|os\.environ|\$\{?)/.test(value) ? match : `${prefix}${keep(value)}`),
+    // A value with no digit is a word, not a key ("password reset-requirements", "token consumption").
+    (match: string, prefix: string, value: string) => (/^(?:process\.env|os\.environ|\$\{?)/.test(value) || !/\d/.test(value) ? match : `${prefix}${keep(value)}`),
   ],
 ];
 
