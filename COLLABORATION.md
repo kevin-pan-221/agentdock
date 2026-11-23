@@ -49,3 +49,10 @@ changes, runs the checks and produces one final report. New findings become issu
 with reproduction, suggested improvement and acceptance checks. Proposals to improve
 AgentDock remain reviewable changes: the experiment never edits its own runtime or
 permissions, creates follow-on tasks, or deploys changes automatically.
+
+## Live observation loop
+
+Kevin's requested live exercise is tracked in `experiments/chat-loop-01.md`: agents
+solve a small task, critique the actual visible coordination messages, change one
+briefing rule and repeat for at most two rounds. Results remain pending until real
+reports arrive. Thread context is partial, so this is not a complete transcript audit.
