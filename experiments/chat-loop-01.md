@@ -1,6 +1,7 @@
 # Live chat improvement experiment: chat-loop-01
 
-Status: round 1 assigned; helper report and round 2 pending.
+Status: infrastructure report received and reviewed; pseudo-task result still absent.
+Round 2 will test a single active assignment with explicit acceptance criteria.
 Integration branch: `codex/recursive-improvement-loop`.
 
 ## Purpose
@@ -69,10 +70,35 @@ read tokens or use private Discord APIs to reconstruct a transcript.
 Assignment: the lead asked the helper to challenge the latest-received-event rule,
 return a corrected rule and cite one coordination problem from visible messages.
 
-Helper report: pending.
-Lead judgment: pending.
+Helper report received: branch `antigravity/recursive-improvement-loop`, commit
+`3949c92`, implementing cycle detection, diagnostics and per-scenario regression
+checks. It reports 190 passing tests. It does not address the status-rule pseudo task
+or cite chat observations. This matches an earlier assignment; delivery ordering and
+the helper's visible context are unknown, so this is not attributed to helper intent.
+
+Lead judgment:
+- Useful: pushed branch, specific files, actionable findings and test command.
+- Useful: report mention invoked the lead without another human prompt.
+- Problem: several lead briefs overlapped without an explicit replacement ID. The
+  visible response answered the infrastructure brief while the pseudo task remained open.
+- Problem: `npm test` alone missed five TypeScript errors detected by `npm run check`.
+- Review fixes: clone proposer history, seed cycle detection with the initial policy,
+  use structural equality for structured-clone values, and fix the test types.
+- Task rubric score: unscored, because no pseudo-task answer was supplied. This is
+  not evidence that the helper attempted and failed its four correctness cases.
+
+No timing, token, complete-message-count or independent-writer claims were verified.
 
 ## Round 2
 
-Changed coordination rule: pending round 1 evidence.
-Assignment, helper report and comparative result: pending.
+Changed coordination rule: one active assignment, explicitly replacing earlier
+briefs, with the task ID and acceptance criteria repeated in the assignment.
+
+Next assignment: `chat-loop-01/r2`. Review a task-status reducer rule: keep the greatest
+sequence per task; identical duplicates are no-ops; equal-sequence conflicting statuses
+become an explicit conflict requiring resolution. Check delayed events, duplicates,
+independent tasks and equal-sequence conflicts; provide one concrete event trace for
+each. Include one observation comparing this brief with earlier visible briefs.
+
+Helper report and comparative result: pending. Stop after this round. No further
+implementation or retrospective rounds are authorized by this experiment protocol.
