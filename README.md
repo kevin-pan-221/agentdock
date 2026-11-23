@@ -89,3 +89,7 @@ Other commands: `/status`, `/stop`, `/help`, `/alerts`.
 ```sh
 npm run check   # lint, typecheck and tests
 ```
+
+Try the offline collaboration improvement experiment with `npm run simulate:collaboration`.
+It evaluates scripted lead/helper failures and improves a policy within a fixed budget;
+see [the experiment and its limits](COLLABORATION.md).
