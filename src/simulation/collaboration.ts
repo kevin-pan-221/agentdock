@@ -30,6 +30,7 @@ export function simulate(policy: Policy) {
     const integrated = new Set<string>();
     let assignments = 0;
     let capped = false;
+    let failureReason: string | undefined;
     const events: string[] = [];
     for (const report of scenario.reports) {
       if (policy.deduplicate && seen.has(report.task)) {
@@ -39,6 +40,7 @@ export function simulate(policy: Policy) {
       if (assignments >= policy.maxHandoffs) {
         capped = true;
         events.push("handoff budget exhausted; return to lead");
+        failureReason = "handoff budget exhausted";
         break;
       }
       seen.add(report.task);
@@ -46,30 +48,43 @@ export function simulate(policy: Policy) {
       events.push(`lead -> helper: ${report.task}`);
       if (policy.requireEvidence && !report.evidence) {
         events.push(`lead rejects ${report.task}: missing evidence`);
+        if (!failureReason) failureReason = "missing evidence";
         continue;
       }
       if (policy.reviewBeforeIntegrating && !report.passed) {
         events.push(`lead rejects ${report.task}: failed validation`);
+        if (!failureReason) failureReason = "failed validation";
         continue;
       }
       integrated.add(report.task);
     }
     // A runaway chain never produces an integrated result, even if intermediate reports pass.
     if (capped) integrated.clear();
-    const passed = assignments <= scenario.maxAssignments &&
-      JSON.stringify([...integrated].sort()) === JSON.stringify([...scenario.expected].sort());
-    return { scenario: scenario.name, passed, assignments, integrated: [...integrated], events };
+    const assignmentOk = assignments <= scenario.maxAssignments;
+    const integrationOk = JSON.stringify([...integrated].sort()) === JSON.stringify([...scenario.expected].sort());
+    if (!assignmentOk && !failureReason) failureReason = `assignments exceeded (${assignments} > ${scenario.maxAssignments})`;
+    if (!integrationOk && !failureReason) failureReason = "unexpected integration result";
+    const passed = assignmentOk && integrationOk;
+    return { scenario: scenario.name, passed, assignments, integrated: [...integrated], events, reason: failureReason };
   });
 }
 
-export function runSimulation(maxIterations = 8) {
+export function runSimulation(maxIterations = 8, options?: { preventRegression?: boolean }) {
   return improve<Policy>({
     initial: { deduplicate: false, requireEvidence: false, reviewBeforeIntegrating: false, maxHandoffs: 25 },
     maxIterations,
+    preventRegression: options?.preventRegression ?? true,
     targetScore: scenarios.length,
     evaluate(policy) {
       const results = simulate(policy);
-      return { score: results.filter((result) => result.passed).length, failures: results.filter((result) => !result.passed).map((result) => result.scenario) };
+      const failures = results.filter((result) => !result.passed).map((result) => result.scenario);
+      const diagnostics = Object.fromEntries(
+        results.filter((result) => !result.passed).map((result) => [
+          result.scenario,
+          { reason: result.reason ?? "validation failed", events: result.events },
+        ]),
+      );
+      return { score: results.filter((result) => result.passed).length, failures, diagnostics };
     },
     propose(policy, feedback) {
       if (feedback.failures.includes("duplicate")) return { ...policy, deduplicate: true };
