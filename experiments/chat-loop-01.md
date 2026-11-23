@@ -1,7 +1,7 @@
 # Live chat improvement experiment: chat-loop-01
 
-Status: infrastructure report received and reviewed; pseudo-task result still absent.
-Round 2 will test a single active assignment with explicit acceptance criteria.
+Status: delayed round 1 pseudo-task report received and scored.
+Round 2 is already assigned; its report and comparison remain pending.
 Integration branch: `codex/recursive-improvement-loop`.
 
 ## Purpose
@@ -102,3 +102,38 @@ each. Include one observation comparing this brief with earlier visible briefs.
 
 Helper report and comparative result: pending. Stop after this round. No further
 implementation or retrospective rounds are authorized by this experiment protocol.
+
+
+## Delayed round 1 report and checkpoint
+
+A subsequent combined report contained the earlier infrastructure issue suggestions,
+a request to merge the already-integrated branch, a visible directory-lock notice,
+and the round 1 pseudo-task answer. This corrects the earlier absence of a result;
+it does not establish message delivery order or the helper's complete context.
+
+Rubric judgment: three criteria clearly satisfied; conflict handling partial (3/4
+under a requirement for one selected policy). The answer correctly rejected lower
+sequences, made identical duplicates no-ops and partitioned state by task ID. For
+equal-sequence conflicts it offered terminal precedence or an invariant error with
+first-arrival preservation without selecting a rule. Terminal precedence alone does
+not order conflicting terminal statuses. First-arrival preservation is reproducible
+for one arrival trace but is not independent of arrival order.
+
+The visible checkpoint heading contained no specific cited chat observation. The
+report's request for a round 2 brief was stale: r2 had already been assigned. The lead
+will not repeat that assignment or start a third round in response to this report.
+
+Interaction observations:
+- Good: concrete event counterexamples made the rule's defect easy to evaluate.
+- Good: reporting invoked the lead and allowed an actual retrospective checkpoint.
+- Bad: mixed infrastructure, experiment and status content made assignment matching
+  difficult. Repeated requests could trigger duplicate merges or assignments without
+  lead checks. No duplicate merge or r2 assignment was performed.
+- Unknown: whether the directory-lock notice delayed this task or whether the helper
+  saw the newer brief. No causal or timing claim is supported by the available context.
+
+Backlog disposition: worktree isolation and structured validation evidence become
+scoped issues. Adaptive budgets overlap #16; retain an absolute cap and require
+measured progress before considering an adaptive policy, rather than replacing the
+cap based on a single simulated result. The helper's branch was already integrated
+in `782c259`; reviewed validation passed lint, typecheck and all 193 tests.
