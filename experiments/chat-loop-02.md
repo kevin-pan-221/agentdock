@@ -1,6 +1,7 @@
 # Live observation experiment: chat-loop-02
 
-Status: first assignment issued; helper report pending.
+Status: partial helper report received and reviewed; full-report completion unknown.
+No replacement assignment, timer or implementation has been created.
 Integration branch: `codex/recursive-improvement-loop`.
 Related backlog: #19 (observer checkpoints), #20 (assignment lifecycle).
 
@@ -63,12 +64,66 @@ be used to call the helper noncompliant with an unstated requirement.
 
 The brief used one ID, explicit replacement, distinct lead/helper roles and a defined
 report/stopping condition. Unlike the earlier overlapping briefs, the lead will not
-send a second assignment while this report is pending. No helper response or timing
-measurement has been observed yet. Thread context remains partial.
+send a second assignment while this report is pending. A first helper message has now arrived; no end marker or timing
+measurement is available. Thread context remains partial.
 
 ## Review checkpoint
 
-Helper report: pending.
-Rubric evaluation: pending.
-Observed strengths/problems of the exchange: pending report.
-Decision and next step: pending. Do not automatically start another round.
+Received report: `chat-loop-02/r1` with durable checkpoint rows, pending/fired/cancelled
+states, an in-memory due timer and a conditional atomic update against a proposed
+logical tasks table. Only the first race case is visible. Do not treat missing sections
+as omitted work until delivery completion is known.
+
+Predeclared rubric assessment of this received portion:
+1. Silent helper: partial. A due timer exists, but helper completion versus logical task
+   completion is ambiguous, and there is no task/revision lifecycle definition.
+2. Terminal task first: satisfied at the proposed transaction/trace level. The conditional
+   claim prevents dispatch when task completion commits first. Completion must cancel
+   pending checkpoints in the same transaction, including when no turn is active.
+3. Race: partial. Claim-first then immediate post is described, but cancellation between
+   claim and observer execution is not addressed. Already-posted text cannot be retracted
+   by aborting a future turn.
+4. Duplicate/stale events: partial. A pending-only conditional update should reject a
+   duplicate claim, but there is no revision fence or duplicate/stale trace in this message.
+5. Restart/crash: unresolved. SQLite storage is proposed; startup reconciliation and the
+   claimed-before-post crash window are not visible in the received portion.
+6. Permission/bounds integration: unresolved; not included in the helper's original scope.
+
+Good interaction: matching assignment ID and a concrete atomic race trace make this
+report reviewable. Limitation: absence of a completion marker makes a partial message
+hard to distinguish from an incomplete answer. This is not evidence of helper refusal.
+Do not send a replacement task or rerun the original work in response.
+
+Additional integration finding: Store currently drops a legacy table named `tasks` at
+startup. The proposal's query against `tasks` requires a new versioned lifecycle table
+or removal/migration of that cleanup first. The SQL is a design sketch, not runnable
+against current storage. Use `collaboration_tasks` or another explicit non-legacy name.
+
+Lead's provisional completion of the design (not implemented):
+- Persist logical task/revision, requester, receiving agent, checkpoint ID, due time and
+  checkpoint state separately from provider sessions. A helper report need not finish
+  the entire collaboration task.
+- Atomically claim only an active matching task revision at/after due time. Deduplicate
+  by checkpoint ID; recheck task state and permissions before starting an observer turn.
+- Authorized stop terminates the logical task, cancels pending checkpoints and aborts a
+  claimed observer where possible, including when no ordinary turn is active.
+- For the first implementation, prefer at-most-one dispatch attempt: durably claim before
+  enqueueing. After an uncertain crash, expose claimed delivery as uncertain and do not
+  automatically retry. This can lose a check-in but avoids pretending that SQLite and
+  Discord share an exactly-once transaction. Any reliable retry design needs additional
+  downstream idempotency/reconciliation.
+- On restart, reconcile overdue pending rows only for active matching revisions under
+  current permissions. Interrupted task policy must be explicit; never infer active
+  collaboration from an interrupted provider session. Do not revive terminal tasks.
+- One observer is allowed for this assignment; its output cannot reschedule itself.
+
+Transport inspection: `restOfReply` waits four seconds, then fetches at most 20 later
+messages from the same bot. Long replies can be streamed in separate messages.
+There is no explicit report-end boundary in that function. This is a plausible partial
+handoff risk, not a demonstrated cause for this particular message. A controlled
+split-message test is needed before changing the transport.
+
+Decision: retain the useful transactional claim idea; do not promote this partial
+proposal to production. Record constraints in #19 and report-boundary concerns in #22.
+Full-report completion and any further comparison remain unknown. No extra round is
+started and no timed check-in is claimed.
