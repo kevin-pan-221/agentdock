@@ -496,9 +496,11 @@ test("agents on the same bot hand work to each other by @name, labelled, and rep
   }
   assert.equal(h.turns.length, 5, "four hand-offs in a row, until a reply mentions no one");
   assert.match(h.turns[3]!.prompt, /Amy's request, which you're working on:\nrefactor auth\n/, "the person's request stays the goal down the chain");
-  assert.match(h.turns[1]!.prompt, /If this asks you to do something, mention @amy's Codex once when your part is done/, "a helper reports back to whoever handed it the work");
+  assert.match(h.turns[1]!.prompt, /If this asks you to do something, mention @amy's Codex once when you've finished your part or can't/, "a helper reports back to whoever handed it the work");
+  assert.match(h.turns[1]!.prompt, /Start with done, blocked \(on what\), looks wrong \(why\) or ran out, then give the branch and commit you pushed, the check you ran/, "a report says how it went, with evidence");
+  assert.match(h.turns[0]!.prompt, /count a report as done only when it names a pushed commit and a check that passed/, "whoever hands out work trusts evidence, not claims");
   assert.match(h.turns[0]!.prompt, /share work with them through git: push a branch and name it, and pull theirs/, "other people's agents are on other machines");
-  assert.match(h.turns[0]!.prompt, /written as a brief: what to do, why, and what to send back/, "agents are told to hand off with a brief");
+  assert.match(h.turns[0]!.prompt, /written as a brief: what to do, why, what's known or already tried, and what to send back/, "agents are told to hand off with a brief");
   assert.ok(!h.sent.some((message) => /handed off/.test(message.content)), "well under the safety cap");
   assert.ok(h.voiced.some((message) => message.startsWith("-# Claude Code\n")), "with two agents in the thread, replies say whose they are");
   assert.match(h.turns[0]!.prompt, /agents only work when mentioned, so one stops when you stop mentioning it/, "agents are told stopping is just not mentioning");

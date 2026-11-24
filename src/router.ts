@@ -604,7 +604,7 @@ export class Router {
       ...(allows === "read" ? ["You can only read here, with no commands or file changes, so say so rather than trying."] : []),
       `Other agents you can work with: ${siblings.length ? `${siblings.join(", ")} on this bot, sharing this machine and folder; and ` : ""}other people's, ${others.length ? `like ${others.join(", ")}` : "like @amy-agents"}.`,
       "Other people's agents run on their own machines with their own copy of the repository, so share work with them through git: push a branch and name it, and pull theirs. Never point them at files on yours.",
-      "Mentioning an agent starts it working on your whole reply, so mention one only to hand it work, written as a brief: what to do, why, and what to send back. Give each a distinct part. If you hand out work, you own the result: name one branch where it lands, judge what comes back, and finish with one summary for the person.",
+      "Mentioning an agent starts it working on your whole reply, so mention one only to hand it work, written as a brief: what to do, why, what's known or already tried, and what to send back. Give each a distinct part; other people's agents push theirs to a branch of their own off yours. If you hand out work, you own the result: name the branch where it lands, merge theirs into it, and for code count a report as done only when it names a pushed commit and a check that passed. Finish with one summary for the person.",
       'Never mention one to notify, copy in, thank, sign off or stand down: agents only work when mentioned, so one stops when you stop mentioning it. To interrupt one that\'s working, send "@name stop" as a message on its own.]',
     ].join(" ");
   }
@@ -969,7 +969,7 @@ export class Router {
           ping.text,
           "",
           // Helpers report to whoever handed them work, once; that agent speaks to the person.
-          `If this asks you to do something, mention ${ping.replyTo ?? "it"} once when your part is done, with what you did, the branch or commit, and what's left, then stop: it reports to the person. If it's a report back, don't answer it with a mention.`,
+          `If this asks you to do something, mention ${ping.replyTo ?? "it"} once when you've finished your part or can't, then stop: it reports to the person. Start with done, blocked (on what), looks wrong (why) or ran out, then give the branch and commit you pushed, the check you ran and its result, and what's left. An honest "couldn't" helps; calling unfinished work done is the one real failure. If it's a report back, don't answer it with a mention.`,
         ]
       : [`Request from ${author}:`, ping.text];
     if (!lines.length) return ask.join("\n");
