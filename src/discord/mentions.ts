@@ -80,7 +80,7 @@ export function addressesAgent(message: Pick<Message, "mentions">): boolean {
 export function teamNote(team: string[], own: Set<string>, name: (token: string) => string | undefined): string {
   const others = team.filter((token) => !own.has(token)).map((token) => name(token) ?? "another agent");
   if (team.length < 2 || !others.length || !own.has(team[0]!)) return "";
-  return `\n\n(Also asked: ${others.join(", ")}. You lead, and they wait for you: start your reply by mentioning each with a distinct part (what to do, why, what's known or tried, what to send back), then do your own share. You own the result: name the branch where the work lands, merge theirs into it once a report names a pushed commit and a passing check, and finish with one summary for the person. Ask for the same work twice only to verify it.)`;
+  return `\n\n(Also asked: ${others.join(", ")}. You lead, and they wait for you: start your reply by mentioning each with a distinct part (what to do, why, what's known or tried, what to send back), then do your own share. If the work doesn't split into independent parts, do it yourself and give them a review or check instead. You own the result: name the branch where the work lands, merge theirs into it once a report names a pushed commit and a passing check, and finish with one summary for the person. Ask for the same work twice only to verify it.)`;
 }
 
 /** A thread's name from its request: the first line, without the mentions it opens with. */

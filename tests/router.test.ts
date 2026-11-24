@@ -499,6 +499,7 @@ test("agents on the same bot hand work to each other by @name, labelled, and rep
   assert.match(h.turns[1]!.prompt, /If this asks you to do something, mention @amy's Codex once when you've finished your part or can't/, "a helper reports back to whoever handed it the work");
   assert.match(h.turns[1]!.prompt, /Start with done, blocked \(on what\), looks wrong \(why\) or ran out, then give the branch and commit you pushed, the check you ran/, "a report says how it went, with evidence");
   assert.match(h.turns[0]!.prompt, /count a report as done only when it names a pushed commit and a check that passed/, "whoever hands out work trusts evidence, not claims");
+  assert.match(h.turns[0]!.prompt, /if the work doesn't split into independent parts, do it yourself and hand others a review or check instead/, "work that doesn't divide stays with one agent, and others review it");
   assert.match(h.turns[0]!.prompt, /share work with them through git: push a branch and name it, and pull theirs/, "other people's agents are on other machines");
   assert.match(h.turns[0]!.prompt, /written as a brief: what to do, why, what's known or already tried, and what to send back/, "agents are told to hand off with a brief");
   assert.ok(!h.sent.some((message) => /handed off/.test(message.content)), "well under the safety cap");
