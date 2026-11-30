@@ -1,3 +1,4 @@
+import { parseRepo } from "./alerts.js";
 import { parseIntent } from "./intents.js";
 
 /**
@@ -26,7 +27,7 @@ export const LISTED = 15;
  * so a request never lands somewhere by a guess.
  */
 export function readDirectoryAnswer(text: string, choices: string[], projects: string[]): { project: string } | { create: string } | { clone: string } | undefined {
-  const reply = text.trim().replace(/[.!]+$/, "").replace(/^`|`$/g, "");
+  const reply = text.trim().replace(/[.!]+$/, "").replace(/^(?:dir|repo):/i, "").replace(/^`|`$/g, "");
   if (meansNoDirectory(reply)) return { project: NO_DIRECTORY };
   if (/^\d+$/.test(reply)) {
     const chosen = choices[Number(reply) - 1];
@@ -57,4 +58,29 @@ export function directoryQuestion(choices: string[], total = choices.length, who
     ...(choices.length ? ["", ...choices.map((project, index) => `${index + 1}. \`${project}\``)] : []),
     ...(total > choices.length ? [`-# Or any of the other ${total - choices.length} by name.`] : []),
   ].join("\n");
+}
+
+/**
+ * `dir:web` or `repo:owner/web` anywhere in a request names its directory up front, so nobody is
+ * asked. Only this exact form counts: the request's other words never pick one.
+ */
+export function takeDirectory(text: string): { text: string; directory?: string } {
+  const match = /(?:^|\s)(?:dir|repo):(`?)([^\s`]+)\1(?=\s|$)/i.exec(text);
+  if (!match) return { text };
+  const rest = `${text.slice(0, match.index)} ${text.slice(match.index + match[0].length)}`;
+  return { text: rest.replace(/[ \t]{2,}/g, " ").trim(), directory: match[2]!.replace(/[.,;!?]+$/, "") };
+}
+
+/**
+ * What a named directory means on this machine: one it has (by name, any case), a GitHub repo
+ * it lacks and can clone, or neither, with the names that look close.
+ */
+export function resolveDirectory(spec: string, projects: string[]): { project: string } | { clone: string } | { similar: string[] } {
+  if (meansNoDirectory(spec)) return { project: NO_DIRECTORY };
+  const repo = spec.includes("/") ? parseRepo(spec) : undefined;
+  const name = (repo ? repo.split("/")[1]! : spec).toLowerCase();
+  const exact = projects.find((project) => project.toLowerCase() === name);
+  if (exact) return { project: exact };
+  if (repo) return { clone: repo };
+  return { similar: projects.filter((project) => project.toLowerCase().includes(name) || name.includes(project.toLowerCase())).slice(0, 5) };
 }

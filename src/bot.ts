@@ -31,6 +31,7 @@ import { LocalHost } from "./hosts/local.js";
 import { ownerLog } from "./log.js";
 import { collectReport } from "./discord/reports.js";
 import { parseAgentChoice, parseIntent } from "./intents.js";
+import { takeDirectory } from "./directories.js";
 import { acquireLock } from "./lock.js";
 import { Projects } from "./projects.js";
 import { MAX_HANDOFFS, Router, type Requester } from "./router.js";
@@ -313,7 +314,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     // Every agent named in the message works in the same thread, opened once.
     let opening: Promise<AnyThreadChannel> | undefined;
     const thread = () =>
-      (opening ??= threadFor(message, text).then((opened) => {
+      (opening ??= threadFor(message, takeDirectory(text).text).then((opened) => {
         if (chosen[0]) store.setSetting(`agent:${opened.id}`, chosen[0].id);
         return opened;
       }));
@@ -323,13 +324,13 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     for (const agent of targets) {
       const role = aliases.role(message.guild!.id, agent.id);
       const own = new Set([`<@${client.user!.id}>`, ...(role ? [`<@&${role.id}>`] : [])]);
-      if (lead && !own.has(lead)) await joinAndWait(message, agent, mentionName(message, lead) ?? "the first agent named", requester, thread);
+      if (lead && !own.has(lead)) await joinAndWait(message, agent, mentionName(message, lead) ?? "the first agent named", text, requester, thread);
       else await router.handle(message, agent, `${text}${lead ? teamNote(team!, own, (token) => mentionName(message, token)) : ""}`, requester, thread);
     }
   }
 
   /** A helper agent joins the task's thread and says who it's waiting for; the lead's brief starts it. */
-  async function joinAndWait(message: Message, agent: Agent, leadName: string, requester: Requester, thread: () => Promise<AnyThreadChannel>) {
+  async function joinAndWait(message: Message, agent: Agent, leadName: string, text: string, requester: Requester, thread: () => Promise<AnyThreadChannel>) {
     if (!access.canUse(requester.id, requester.member, agent.id)) {
       await message.reply({ content: `**${agent.name}** isn't open to you, so it won't join this one.`, allowedMentions: { parse: [] } }).catch(() => {});
       return;
@@ -337,6 +338,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     const where = message.channel.isThread() ? message.channel : await thread();
     // The lead's name stays plain text: a bot's @mention in a thread hands work over.
     await where.send({ content: `-# **${agent.name}** is in, and starts when ${leadName} hands it a part.`, allowedMentions: { parse: [] } }).catch(() => {});
+    await router.joinDirectory(where, agent, text, requester.id, (content) => message.reply({ content, allowedMentions: { parse: [] } }).catch(() => {}));
   }
 
   /**

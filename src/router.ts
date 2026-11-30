@@ -30,7 +30,7 @@ import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
 import type { Agent, Session, SessionStatus, Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
-import { directoryLabel, directoryQuestion, LISTED, NO_DIRECTORY, readDirectoryAnswer } from "./directories.js";
+import { directoryLabel, directoryQuestion, LISTED, NO_DIRECTORY, readDirectoryAnswer, resolveDirectory, takeDirectory } from "./directories.js";
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
@@ -95,6 +95,8 @@ interface WaitingForProject {
   parts?: QueuedPart[];
   /** From AgentDock itself (a check-in on a helper), not from a person or an agent. */
   system?: boolean;
+  /** The directory the request named up front (`dir:web`, `repo:owner/web`), for a thread that has none yet. */
+  directory?: string;
 }
 
 type QueuedPart = Pick<WaitingForProject, "text" | "userId" | "from" | "replyTo" | "system">;
@@ -515,7 +517,8 @@ export class Router {
           ...(requester.startedWith ? { origin: { userId: requester.id, text: requester.startedWith } } : {}),
         }
       : {};
-    const ping: WaitingForProject = { text, userId: requester.id, messageId: message.id, messages: [message], ...handedOver };
+    const named = takeDirectory(text);
+    const ping: WaitingForProject = { text: named.text, userId: requester.id, messageId: message.id, messages: [message], ...handedOver, ...(named.directory ? { directory: named.directory } : {}) };
     await this.begin(thread, agent, ping, reply, async (turn) => {
       await message.react("⏳").catch(() => {});
       // The first follow-up during a long turn hears why nothing happens yet; later ones just get ⏳.
@@ -560,18 +563,29 @@ export class Router {
     // Every agent in a thread works in the thread's directory, so one joining later lands there too.
     const current = this.threadDirectory(thread.id);
     if (current && (current === NO_DIRECTORY || projects.includes(current))) {
+      // A thread keeps its directory; naming another only moves it through "switch directory".
+      const named = ping.directory && !ping.from ? resolveDirectory(ping.directory, projects) : undefined;
+      if (named && !("project" in named && named.project === current))
+        await reply(`-# This thread already works in ${directoryLabel(current)}; say "${this.mentionOf(thread.guildId, agent)} switch directory" to move it.`);
+      else if (!ping.text) await reply(`This thread works in ${directoryLabel(current)}, for every agent here.`);
+      if (!ping.text) return;
       if (session.project !== current) this.store.saveSession({ ...session, project: current, ...(session.project ? { sessionId: null, seenMessageId: null } : {}) });
       return void this.run(thread, agent, ping);
     }
     if (current) await reply(`The directory ${directoryLabel(current)} is gone from this machine.`);
-    // A new task's directory: the one another bot's agent already works in here, when this machine
-    // has it too; else the only one there is; else ask. Never a guess from the request's wording.
-    const inUse = await this.directoryInUse(thread);
-    const project = inUse && (inUse === NO_DIRECTORY || projects.includes(inUse)) ? inUse : projects.length === 1 ? projects[0] : undefined;
+    // A new task's directory: the one its request named; else the one another bot's agent already
+    // works in here, when this machine has it too; else the only one there is; else ask. Never a
+    // guess from the request's wording, and a name this machine lacks asks rather than falls back.
+    const named = ping.directory ? await this.namedDirectory(ping.directory, projects, reply) : undefined;
+    const inUse = ping.directory ? undefined : await this.directoryInUse(thread);
+    const fallback = ping.directory ? undefined : inUse && (inUse === NO_DIRECTORY || projects.includes(inUse)) ? inUse : projects.length === 1 ? projects[0] : undefined;
+    const project = named?.project ?? fallback;
     if (project) {
       await this.setThreadDirectory(thread, project, ping.userId);
-      this.log("directory", { thread: thread.id, how: project === inUse ? "reused another bot's" : "only one", directory: project, agents: [agent.id] });
+      const how = named ? named.how : project === inUse ? "reused another bot's" : "only one";
+      this.log("directory", { thread: thread.id, how, directory: project, agents: [agent.id] });
       this.store.saveSession({ ...this.session(thread.id, agent), project });
+      if (!ping.text) return void (await reply(`This thread works in ${directoryLabel(project)}, for every agent here.`));
       return void this.run(thread, agent, ping);
     }
     // Otherwise ask, once per thread: one answer serves every agent waiting there. Anything said
@@ -585,10 +599,45 @@ export class Router {
     }
     // Agents joining a question already asked share its list, so its numbers mean one thing.
     const choices = asked?.choices ?? projects.slice(0, LISTED);
-    this.asking.set(key, { userId: waiting?.userId ?? ping.userId, ping, choices });
+    // A bare "dir:x" this machine lacks has no request to start once answered.
+    this.asking.set(key, { userId: waiting?.userId ?? ping.userId, ping: ping.text ? ping : undefined, choices });
     if (!asked) this.log("directory", { thread: thread.id, how: "asked", agents: [agent.id] });
     if (!asked) await thread.send({ content: directoryQuestion(choices, projects.length, this.mentionOf(thread.guildId, agent)), allowedMentions: NO_MENTIONS });
     else await reply(`**${agent.name}** will start too, once you say where. ${still}`);
+  }
+
+  /**
+   * The directory a request named, on this machine: one it has, or a GitHub repo cloned for it.
+   * A name it lacks says so, with any close ones, and the thread asks instead.
+   */
+  private async namedDirectory(spec: string, projects: string[], reply: (content: string) => Promise<unknown>): Promise<{ project: string; how: string } | undefined> {
+    const found = resolveDirectory(spec, projects);
+    if ("project" in found) return { project: found.project, how: "named" };
+    if ("clone" in found) {
+      await reply(`-# Cloning \`${found.clone}\`…`);
+      try {
+        return { project: await this.host.cloneProject(found.clone), how: "cloned" };
+      } catch (error) {
+        await reply(error instanceof Error ? error.message : String(error));
+        return undefined;
+      }
+    }
+    const close = found.similar.length ? ` Close: ${found.similar.map((name) => `\`${name}\``).join(", ")}.` : "";
+    await reply(`There's no \`${spec}\` directory on this machine.${close}`);
+    return undefined;
+  }
+
+  /**
+   * An agent that joins to wait for its part takes the directory its request named right away,
+   * so it starts there when handed work, and any clone happens while the lead works.
+   */
+  async joinDirectory(thread: AnyThreadChannel, agent: Agent, text: string, userId: string, reply: (content: string) => Promise<unknown>): Promise<void> {
+    const spec = takeDirectory(text).directory;
+    if (!spec || this.threadDirectory(thread.id) || !this.host.online) return;
+    const named = await this.namedDirectory(spec, await this.host.projects(), reply);
+    if (!named) return;
+    await this.setThreadDirectory(thread, named.project, userId);
+    this.log("directory", { thread: thread.id, how: named.how, directory: named.project, agents: [agent.id] });
   }
 
   /** How an agent writes another of this bot's agents to hand it work: "@kpan-claude", or "@Claude Code" without a role. */
@@ -655,6 +704,7 @@ export class Router {
       ...(allows === "read" ? ["You can only read here, with no commands or file changes, so say so rather than trying."] : []),
       `Other agents you can work with: ${siblings.length ? `${siblings.join(", ")} on this bot, sharing this machine and folder; and ` : ""}other people's, ${others.length ? `like ${others.join(", ")}` : "like @amy-agents"}.`,
       "Other people's agents run on their own machines with their own copy of the repository, so share work with them through git: push a branch and name it, and pull theirs. Never point them at files on yours.",
+      ...(project === NO_DIRECTORY ? [] : ["When you first brief one, add repo:owner/name (this repository's GitHub name) to the brief, so its machine works in its own copy, or clones one."]),
       "Mentioning an agent starts it working on your whole reply, so mention one only to hand it work, written as a brief: what to do, why, what's known or already tried, and what to send back. Give each a distinct part, and if the work doesn't split into independent parts, do it yourself and hand others a review or check instead; other people's agents push theirs to a branch of their own off yours. If you hand out work, you own the result: name the branch where it lands, merge theirs into it, and for code count a report as done only when it names a pushed commit and a check that passed. Finish with one summary for the person.",
       'Never mention one to notify, copy in, thank, sign off or stand down: agents only work when mentioned, so one stops when you stop mentioning it. To interrupt one that\'s working, send "@name stop" as a message on its own.]',
     ].join(" ");

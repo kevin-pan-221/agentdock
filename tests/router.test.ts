@@ -585,6 +585,59 @@ test("with several directories, the agent asks in chat, listing them by number, 
   assert.equal(await h.say("amy", "web"), false, "nothing is waiting any more");
 });
 
+test("a request that names its directory with dir: starts there without asking", async () => {
+  const h = harness(["api", "shieldy", "web"]);
+  await h.ping("amy", "dir:web tidy the styles");
+  await h.settle();
+  assert.ok(!h.sent.some((message) => /Which directory/.test(message.content)));
+  assert.equal(h.turns[0]?.project, "web");
+  assert.match(h.turns[0]!.prompt, /\ntidy the styles$/, "the agent gets the request without the directive");
+  assert.deepEqual(h.logged.find(({ event }) => event === "directory")?.fields, { thread: "thread1", how: "named", directory: "web", agents: ["codex"] });
+});
+
+test("repo:owner/name clones a repo this machine lacks, then starts in it", async () => {
+  const h = harness(["api", "web"]);
+  await h.ping("amy", "repo:kevin-pan-221/autotrader add a backtest");
+  await h.settle();
+  assert.match(h.replies.join("\n"), /Cloning `kevin-pan-221\/autotrader`/);
+  assert.equal(h.turns[0]?.project, "autotrader");
+});
+
+test("a named directory this machine lacks says so, with close names, and asks rather than guess", async () => {
+  const h = harness(["shieldy"]);
+  await h.ping("amy", "dir:shield fix the login");
+  await h.settle();
+  assert.equal(h.turns.length, 0, "not even the only directory there is");
+  assert.match(h.replies.at(-1) ?? "", /There's no `shield` directory on this machine\. Close: `shieldy`\./);
+  assert.equal(h.sent.filter((message) => /Which directory/.test(message.content)).length, 1);
+  assert.equal(await h.say("amy", "shieldy"), true);
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /\nfix the login$/);
+});
+
+test("naming another directory in a thread that has one doesn't move it", async () => {
+  const h = harness(["api", "web"]);
+  await h.ping("amy", "dir:api refactor the router");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  await h.ping("amy", "dir:web carry on");
+  await h.settle();
+  assert.match(h.replies.at(-1) ?? "", /This thread already works in `api`; say "amy's Codex switch directory" to move it\./);
+  assert.equal(h.turns[1]?.project, "api");
+});
+
+test("an agent that joins to wait takes the named directory at once", async () => {
+  const h = harness(["api", "web"]);
+  const replies: string[] = [];
+  await h.router.joinDirectory(h.thread as never, amysCodex, "@lead @me repo:someone/web build the store", "amy", async (content) => void replies.push(content));
+  await h.ping("amy", "here's your part");
+  await h.settle();
+  assert.ok(!h.sent.some((message) => /Which directory/.test(message.content)));
+  assert.equal(h.turns[0]?.project, "web", "its machine's own copy");
+  assert.deepEqual(replies, []);
+});
+
 test("a request that mentions a directory still asks: the wording never picks one", async () => {
   const h = harness(["api", "shieldy", "web"]);
   await h.ping("amy", "fix the login bug in shieldy");
