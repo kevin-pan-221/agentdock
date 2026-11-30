@@ -5,7 +5,7 @@ import { Access } from "../src/access.js";
 import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
 import type { AgentHost, HostTurn } from "../src/hosts/types.js";
-import { autoApproves, describeStep, MAX_HANDOFFS, otherAgentBots, Router, timingLine, untilStopped } from "../src/router.js";
+import { autoApproves, describeStep, MAX_HANDOFFS, otherAgentBots, Router, untilStopped } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
 const amysCodex: Agent = { id: "codex", ownerId: "amy", provider: "codex", name: "amy's Codex", model: null };
@@ -375,17 +375,6 @@ test("steps are described in plain words, without commands or paths", () => {
   assert.equal(describeStep("Edit `src/a.ts`"), "editing files");
   assert.equal(describeStep("Grep `TODO`"), "looking through the code");
   assert.equal(describeStep("Searching the web"), "looking something up online");
-});
-
-test("each reply logs where the time went", async () => {
-  const { SnowflakeUtil } = await import("discord.js");
-  const sentAt = Date.UTC(2026, 10, 13, 23, 0, 0);
-  const id = SnowflakeUtil.generate({ timestamp: sentAt }).toString();
-  assert.equal(
-    timingLine("bub", id, sentAt + 300, sentAt + 2_100, sentAt + 4_500),
-    "[bub] turn took 4.2s · agent started 0.3s after the message · first words after 1.8s",
-  );
-  assert.equal(timingLine("bub", "0", 1_000, undefined, 2_000), "[bub] turn took 1.0s · no text");
 });
 
 test("read only is told to the agent and shown in its status", async () => {
@@ -797,4 +786,58 @@ test("each turn logs what started it and how it ended", async () => {
   assert.equal(turns[1]!.fields.steps, 1);
   assert.deepEqual(turns[1]!.fields.handsTo, ["claude"]);
   assert.equal(turns[3]!.fields.because, "an agent on this bot");
+});
+
+test("what queues from several senders while an agent works is credited to each, and each agent is answered", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "build the thing");
+  await h.settle();
+  h.turns[0]!.handlers.onActivity("Editing src/app.ts");
+  const fromBot = (id: string, name: string, text: string) =>
+    h.router.handle(
+      {
+        id,
+        author: { id: `bot-${name}`, bot: true, username: name, displayName: name },
+        member: { displayName: name },
+        channel: h.thread,
+        reply: async () => {},
+        react: async () => {},
+        mentions: { users: new Map() },
+        reactions: { cache: new Map() },
+      } as unknown as Message,
+      h.store.agent("codex")!,
+      text,
+      { id: "amy", member: { roles: ["role"] } as never, startedWith: "build the thing" },
+      async () => h.thread as never,
+    );
+  await fromBot("401", "bub-agents", "done: tests pass on b/B1");
+  await fromBot("402", "nic-agents", "blocked (on the store schema)");
+  await h.ping("amy", "also update the docs");
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.equal(h.turns.length, 2, "one turn for everything that queued");
+  const prompt = h.turns[1]!.prompt;
+  assert.match(
+    prompt,
+    /While you worked, these came in, in order:\n\nbub-agents \(another person's agent\) handed you this:\ndone: tests pass on b\/B1\n\nnic-agents \(another person's agent\) handed you this:\nblocked \(on the store schema\)\n\nAmy asked:\nalso update the docs/,
+  );
+  assert.match(prompt, /mention whoever sent it \(@bub-agents, @nic-agents\) once/);
+});
+
+test("a queue from one sender reads as one message; a person's message among others makes it theirs", async () => {
+  const { mergeQueue } = await import("../src/router.js");
+  const one = mergeQueue([
+    { text: "a", userId: "amy", messageId: "1" },
+    { text: "b", userId: "amy", messageId: "2" },
+  ]);
+  assert.equal(one.text, "a\n\nb");
+  assert.equal(one.parts, undefined);
+  const mixed = mergeQueue([
+    { text: "report", userId: "amy", messageId: "1", from: "bub-agents", replyTo: "@bub-agents" },
+    { text: "question", userId: "bob", messageId: "2" },
+    { text: "another report", userId: "amy", messageId: "3", from: "nic-agents", replyTo: "@nic-agents" },
+  ]);
+  assert.equal(mixed.userId, "bob", "runs for the person who asked");
+  assert.equal(mixed.from, undefined, "a person's request, not a hand-off");
+  assert.deepEqual(mixed.parts?.map((part) => part.from ?? part.userId), ["bub-agents", "bob", "nic-agents"]);
 });

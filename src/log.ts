@@ -23,3 +23,62 @@ export function eventLog(dir: string, now = () => new Date()): Log {
     }
   };
 }
+
+const seconds = (ms: unknown) => (typeof ms === "number" ? (ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`) : "?");
+
+/** One line for the terminal running the bot, or nothing for events not worth a line there. */
+export function terminalLine(event: string, fields: LogFields): string | undefined {
+  const who = fields.agent ?? fields.from;
+  switch (event) {
+    case "turn start": {
+      const because = fields.because === "a person" ? "" : `, from ${fields.from ?? fields.because}`;
+      return `▶ ${fields.agent} starts in ${fields.directory}${because}${fields.inARow ? ` (hand-off ${fields.inARow} in a row)` : ""}`;
+    }
+    case "step":
+      return `  ${fields.agent}: ${fields.step}`;
+    case "turn end":
+      return `■ ${fields.agent} ${fields.outcome} after ${seconds(fields.ms)}, ${fields.steps} step${fields.steps === 1 ? "" : "s"}${fields.firstWordsMs === null ? ", no reply" : ""}${fields.error ? `: ${fields.error}` : ""}`;
+    case "queued":
+      return `  ${fields.agent} is busy; a message from ${fields.from} waits (${fields.waiting} waiting)`;
+    case "approval":
+      return `  ${fields.agent}: ${fields.kind} ${fields.decision === "allow" || fields.decision === "always" ? "approved" : "denied"} after ${seconds(fields.waitedMs)}`;
+    case "handoff":
+      return `  ${fields.from} hands to ${fields.to}`;
+    case "directory wait":
+      return typeof fields.waitedMs === "number" && fields.waitedMs >= 1000 ? `  ${fields.agent} waited ${seconds(fields.waitedMs)} for ${fields.for} to finish in ${fields.directory}` : undefined;
+    case "directory":
+      return fields.how === "asked" ? `  asked which directory, for ${fields.agents}` : `  directory ${fields.directory} (${fields.how})`;
+    case "stop":
+      return `  ${who ?? "an agent"} ${fields.stopped ? "stopped" : "had nothing to stop"}`;
+    case "restart":
+      return `  ${fields.agent} starts over: ${fields.reason}`;
+    case "error":
+      return `✖ ${fields.where ?? "error"}: ${fields.error}`;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The owner's view while the bot runs: the day's file, plus a line in the terminal for each
+ * turn, step, wait and approval. Steps go only to the terminal; the file keeps one line per event.
+ */
+export function ownerLog(dir: string, write: (line: string) => void = (line) => console.log(line), now = () => new Date()): Log {
+  const file = eventLog(dir, now);
+  // An agent often reports the same kind of step many times in a row; one line says it.
+  const lastStep = new Map<string, unknown>();
+  return (event, fields = {}) => {
+    if (event !== "step") file(event, fields);
+    const key = `${fields.thread}:${fields.agent}`;
+    if (event === "step" && lastStep.get(key) === fields.step) return;
+    if (event === "step") lastStep.set(key, fields.step);
+    if (event === "turn end") lastStep.delete(key);
+    const line = terminalLine(event, fields);
+    if (!line) return;
+    try {
+      write(maskSecrets(`${now().toTimeString().slice(0, 8)} ${line}`));
+    } catch {
+      // A closed terminal must not stop the agents.
+    }
+  };
+}

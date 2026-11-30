@@ -28,7 +28,7 @@ import { resolveOwner } from "./discord/identity.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
 import { Prompts } from "./discord/prompts.js";
 import { LocalHost } from "./hosts/local.js";
-import { eventLog } from "./log.js";
+import { ownerLog } from "./log.js";
 import { collectReport } from "./discord/reports.js";
 import { parseAgentChoice, parseIntent } from "./intents.js";
 import { acquireLock } from "./lock.js";
@@ -119,7 +119,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const me = () => (client.user ? `<@${client.user.id}>` : "me");
   const prompts = new Prompts();
   const aliases = new Aliases(store, () => client.user?.username ?? "agents");
-  const log = eventLog(join(home, "logs"));
+  const log = ownerLog(join(home, "logs"));
   const router = new Router(store, host, prompts, access, me, aliases, log);
   /** Other bots whose report this bot is collecting now, by thread and bot. */
   const collecting = new Set<string>();
@@ -219,7 +219,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     const repliedTo = !to.opened && message.mentions.repliedUser?.id === client.user.id && message.mentions.users.has(client.user.id);
     const mentioned = to.bots.includes(client.user.id) || repliedTo;
     let reportKey: string | undefined;
-    log("mention", { thread: message.channelId, from: message.author.bot ? `bot ${message.author.username}` : "person", agents: named.map((agent) => agent.id), viaReply: repliedTo && !to.bots.includes(client.user.id) });
+    // Only messages for this bot: a busy thread's other traffic would bury what matters.
+    if (mentioned || named.length) log("mention", { thread: message.channelId, from: message.author.bot ? `bot ${message.author.username}` : "person", agents: named.map((agent) => agent.id), viaReply: repliedTo && !to.bots.includes(client.user.id) });
     try {
       let requester: Requester;
       if (message.author.bot) {

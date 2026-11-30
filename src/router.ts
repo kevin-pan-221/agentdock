@@ -1,7 +1,6 @@
 import {
   ForumChannel,
   MessageFlags,
-  SnowflakeUtil,
   type AnyThreadChannel,
   type Collection,
   type Interaction,
@@ -90,6 +89,34 @@ interface WaitingForProject {
   replyTo?: string;
   /** For a hand-off: the person's request the chain started from, which stays the goal. */
   origin?: { userId: string; text: string };
+  /** Messages from different senders that queued while the agent worked, each kept with its sender. */
+  parts?: QueuedPart[];
+}
+
+type QueuedPart = Pick<WaitingForProject, "text" | "userId" | "from" | "replyTo">;
+
+/**
+ * What queued while an agent worked, as one request. From one sender it reads as one message;
+ * from several, each part keeps its sender, so a report is credited to whoever sent it and the
+ * agent knows whom to answer. A person's message among them makes it that person's request.
+ */
+export function mergeQueue(queue: WaitingForProject[]): WaitingForProject {
+  const last = queue.at(-1)!;
+  const merged = { text: queue.map((queued) => queued.text).join("\n\n"), messages: queue.flatMap((queued) => queued.messages ?? []) };
+  if (new Set(queue.map((queued) => queued.from ?? `person ${queued.userId}`)).size === 1) return { ...last, ...merged };
+  const person = queue.findLast((queued) => !queued.from);
+  const origin = queue.find((queued) => queued.origin)?.origin;
+  return {
+    ...(person ?? last),
+    ...merged,
+    ...(origin ? { origin } : {}),
+    parts: queue.map(({ text, userId, from, replyTo }) => ({ text, userId, from, replyTo })),
+  };
+}
+
+/** How a helper reports back to whoever handed it work, once; that agent speaks to the person. */
+function reportBack(to: string, subject: string): string {
+  return `If ${subject} asks you to do something, mention ${to} once when you've finished your part or can't, then stop: it reports to the person. Start with done, blocked (on what), looks wrong (why) or ran out, then give the branch and commit you pushed, the check you ran and its result, and what's left. An honest "couldn't" helps; calling unfinished work done is the one real failure. If it's a report back, don't answer it with a mention.`;
 }
 
 /** An agent asked "which directory?" in a thread: who asked it to work, and the request waiting on the answer. */
@@ -877,6 +904,7 @@ export class Router {
           turn.steps = ++steps;
           turn.lastStep = describeStep(summary);
           card.stepped(turn.lastStep);
+          this.log("step", { thread: thread.id, agent: agent.id, step: turn.lastStep });
         },
         approve: (request, signal) => {
           if (over) return Promise.resolve("deny");
@@ -900,7 +928,6 @@ export class Router {
     over = true;
 
     clearInterval(typingTimer);
-    console.log(timingLine(agent.name, ping.messageId, started, firstWords));
     const took = formatDuration(Date.now() - started);
     // After a long task, whoever asked is mentioned under the reply, so they hear it's done.
     // Not for work another agent handed over: that reports back to it, and the person hears from the lead.
@@ -935,13 +962,7 @@ export class Router {
     });
     for (const other of handTo) await this.handOver(thread, agent, other, reply.text, ping);
     // Pings that came in while the agent worked go to it together, in order.
-    const last = turn.queue.at(-1);
-    if (last)
-      void this.run(thread, agent, {
-        ...last,
-        text: turn.queue.map((queued) => queued.text).join("\n\n"),
-        messages: turn.queue.flatMap((queued) => queued.messages ?? []),
-      });
+    if (turn.queue.length) void this.run(thread, agent, mergeQueue(turn.queue));
   }
 
   /**
@@ -959,17 +980,30 @@ export class Router {
       .filter((message) => message.content.trim())
       .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
       .map((message) => `${message.member?.displayName ?? message.author.displayName}: ${message.cleanContent}`);
-    const author = (await thread.guild.members.fetch(ping.userId).catch(() => null))?.displayName ?? "Someone";
+    const nameOf = async (userId: string) => (await thread.guild.members.fetch(userId).catch(() => null))?.displayName ?? "Someone";
+    const author = await nameOf(ping.userId);
     // A hand-off names the person's own request as the goal, apart from the background, so it
     // can't scroll out of a long thread; the other agent's message is what's asked of this one.
-    const ask = ping.from
+    const handedOver = (ping.parts ?? []).filter((part) => part.from);
+    const ask = ping.parts
+      ? [
+          ...(ping.origin ? [`${await nameOf(ping.origin.userId)}'s request, which you're working on:`, ping.origin.text, ""] : []),
+          "While you worked, these came in, in order:",
+          "",
+          ...(
+            await Promise.all(ping.parts.map(async (part) => [part.from ? `${part.from} handed you this:` : `${await nameOf(part.userId)} asked:`, part.text, ""]))
+          ).flat(),
+          ...(handedOver.length
+            ? [reportBack(`whoever sent it (${[...new Set(handedOver.map((part) => part.replyTo ?? part.from))].join(", ")})`, "an agent's message here")]
+            : []),
+        ]
+      : ping.from
       ? [
           ...(ping.origin ? [`${author}'s request, which you're working on:`, ping.origin.text, ""] : []),
           `${ping.from} handed you this:`,
           ping.text,
           "",
-          // Helpers report to whoever handed them work, once; that agent speaks to the person.
-          `If this asks you to do something, mention ${ping.replyTo ?? "it"} once when you've finished your part or can't, then stop: it reports to the person. Start with done, blocked (on what), looks wrong (why) or ran out, then give the branch and commit you pushed, the check you ran and its result, and what's left. An honest "couldn't" helps; calling unfinished work done is the one real failure. If it's a report back, don't answer it with a mention.`,
+          reportBack(ping.replyTo ?? "it", "this"),
         ]
       : [`Request from ${author}:`, ping.text];
     if (!lines.length) return ask.join("\n");
@@ -1047,20 +1081,6 @@ export function untilStopped<T>(work: Promise<T>, signal: AbortSignal, graceMs: 
 /** Whether an action goes ahead without asking, at the bot's level. Read only never gets this far. */
 export function autoApproves(level: Level, request: Pick<ApprovalRequest, "kind">): boolean {
   return level === "full" || (level === "edits" && request.kind === "edit");
-}
-
-/**
- * One log line per reply: how long AgentDock took to hand the message to the agent, how long the
- * agent took to start answering, and the whole turn.
- */
-export function timingLine(agentName: string, messageId: string, started: number, firstWords: number | undefined, now = Date.now()): string {
-  const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
-  const sent = /^\d{15,}$/.test(messageId) ? Number(SnowflakeUtil.timestampFrom(messageId)) : undefined;
-  return [
-    `[${agentName}] turn took ${seconds(now - started)}`,
-    ...(sent && sent <= started ? [`agent started ${seconds(started - sent)} after the message`] : []),
-    firstWords ? `first words after ${seconds(firstWords - started)}` : "no text",
-  ].join(" · ");
 }
 
 /**
