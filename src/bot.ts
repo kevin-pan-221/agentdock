@@ -270,6 +270,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         );
         const pieces = report.pieces.map((piece) => readableRequest(piece.content, new Set(), (token) => mentionName(piece as Message, token)));
         text = [text, ...pieces].filter(Boolean).join("\n\n");
+        requester = { ...requester, carried: report.pieces.map((piece) => (piece as Message).id) };
         log("handoff in", { thread: message.channelId, from: message.author.username, pieces: 1 + pieces.length, chars: text.length, waitedMs: report.waitedMs, turnEnded: report.ended });
       }
       await request(message, text, requester, named, message.author.bot ? undefined : to.tokens);

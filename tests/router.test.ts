@@ -14,7 +14,7 @@ type Card = { data: { title?: string; description?: string; footer?: { text: str
 
 function harness(
   projects: string[],
-  options: { online?: boolean; allows?: "read" | "edits" | "full"; aliases?: Record<string, { id: string; name: string }> } = {},
+  options: { online?: boolean; allows?: "read" | "edits" | "full"; aliases?: Record<string, { id: string; name: string }>; recordSent?: boolean } = {},
 ) {
   const store = new Store(":memory:");
   store.saveAgent(amysCodex);
@@ -65,6 +65,7 @@ function harness(
     ["101", { id: "101", content: "Fixed it, see auth.ts", cleanContent: "Fixed it, see auth.ts", webhookId: "w", author: { username: "kevin.pan's Claude", displayName: "kevin.pan's Claude" }, createdTimestamp: 2 }],
   ]);
   const sent: { content: string }[] = [];
+  let nextSent = 600;
   /** Names of files posted with any message. */
   const uploaded: string[] = [];
   /** Each edit of the working card, latest last. */
@@ -94,7 +95,13 @@ function harness(
         voiced.push(message.content);
         pinged.push(...(message.allowedMentions?.users ?? []), ...(message.allowedMentions?.roles ?? []).map((id) => `&${id}`));
       } else sent.push(message);
-      return { id: "picker", edit: async (update: { embeds?: unknown[] }) => void (update.embeds && cardEdits.push(update.embeds[0] as Card)), delete: async () => {} };
+      const id = String(nextSent++);
+      // Optionally, what the bot posts lands in the thread's history, as it would on Discord.
+      if (options.recordSent && message.content) {
+        history.set(id, { id, content: message.content, cleanContent: message.content, author: { id: "999", bot: true, displayName: "amy's bot" }, createdTimestamp: Number(id) });
+        thread.lastMessageId = id;
+      }
+      return { id, edit: async (update: { embeds?: unknown[] }) => void (update.embeds && cardEdits.push(update.embeds[0] as Card)), delete: async () => {} };
     },
     setName: async (name: string) => void (thread.name = name),
     sendTyping: async () => {},
@@ -875,6 +882,57 @@ test("what queues from several senders while an agent works is credited to each,
     /While you worked, these came in, in order:\n\nbub-agents \(another person's agent\) handed you this:\ndone: tests pass on b\/B1\n\nnic-agents \(another person's agent\) handed you this:\nblocked \(on the store schema\)\n\nAmy asked:\nalso update the docs/,
   );
   assert.match(prompt, /mention whoever sent it \(@bub-agents, @nic-agents\) once/);
+});
+
+test("the background leaves out what the request already carries, and AgentDock's own notes", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "build the thing");
+  await h.settle();
+  h.turns[0]!.handlers.onActivity("Editing src/app.ts");
+  h.thread.lastMessageId = "140";
+  h.history.clear();
+  const bubReport = { id: "150", content: "done: tests pass on b/B1", cleanContent: "done: tests pass on b/B1", author: { id: "bot-bub", bot: true, displayName: "bub-agents" }, createdTimestamp: 150 };
+  h.history.set("150", bubReport);
+  h.history.set("151", { id: "151", content: "pushed as abc123", cleanContent: "pushed as abc123", author: { id: "bot-bub", bot: true, displayName: "bub-agents" }, createdTimestamp: 151 });
+  h.history.set("152", { id: "152", content: "-# Passed to **Claude Code**.", cleanContent: "-# Passed to **Claude Code**.", author: { id: "999", bot: true, displayName: "amy's bot" }, createdTimestamp: 152 });
+  h.history.set("153", { id: "153", content: "lunch at noon?", cleanContent: "lunch at noon?", author: { id: "bob", displayName: "Bob" }, createdTimestamp: 153 });
+  await h.router.handle(
+    { ...bubReport, member: { displayName: "bub-agents" }, author: { ...bubReport.author, username: "bub-agents" }, channel: h.thread, reply: async () => {}, react: async () => {}, mentions: { users: new Map() }, reactions: { cache: new Map() } } as unknown as Message,
+    h.store.agent("codex")!,
+    "done: tests pass on b/B1\n\npushed as abc123",
+    { id: "amy", member: { roles: ["role"] } as never, startedWith: "build the thing", carried: ["151"] },
+    async () => h.thread as never,
+  );
+  await h.ping("amy", "also update the docs");
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  const prompt = h.turns[1]!.prompt;
+  assert.equal(prompt.split("done: tests pass").length - 1, 1, "the report once, as what was handed over");
+  assert.equal(prompt.split("pushed as abc123").length - 1, 1);
+  assert.doesNotMatch(prompt, /Passed to/);
+  assert.match(prompt, /since you last looked[^\n]*\nBob: lunch at noon\?\n/);
+});
+
+test("a hand-off to an agent on this bot gives it the lead's reply once, as the brief", async () => {
+  const h = harness(["api"], { recordSent: true, aliases: { codex: { id: "60", name: "amy-codex" }, claude: { id: "61", name: "amy-claude" } } });
+  h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
+  h.says.push("Refactored the session store.\n\n@amy-claude can you review src/auth.ts?");
+  await h.ping("amy", "refactor auth");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 6; i++) await h.settle();
+  assert.equal(h.turns[1]?.provider, "claude");
+  const prompt = h.turns[1]!.prompt;
+  assert.equal(prompt.split("Refactored the session store").length - 1, 1, prompt);
+  assert.match(prompt, /handed you this:\nRefactored the session store/);
+});
+
+test("AgentDock's notes are told apart from agents' replies", async () => {
+  const { isNote } = await import("../src/router.js");
+  assert.equal(isNote("-# Passed to **Claude Code**."), true);
+  assert.equal(isNote("Which directory is this task in for @amy-codex? …"), true);
+  assert.equal(isNote("-# amy's Codex\nHere's the fix."), false, "a reply headed with its agent's name");
+  assert.equal(isNote("Done, see auth.ts"), false);
 });
 
 test("a queue from one sender reads as one message; a person's message among others makes it theirs", async () => {

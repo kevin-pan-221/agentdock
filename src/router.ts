@@ -15,6 +15,8 @@ export interface Requester {
   member: Member;
   /** For a hand-off from another bot: what this person asked when they started the chain. */
   startedWith?: string;
+  /** For a hand-off from another bot: the messages of its report after the one that mentioned us. */
+  carried?: string[];
 }
 import { clip, LEVEL_NAMES, type Level } from "./agents/types.js";
 import { isAliasName, type Aliases } from "./discord/aliases.js";
@@ -22,7 +24,7 @@ import { threadTitle } from "./discord/mentions.js";
 import type { Log } from "./log.js";
 import type { Prompts } from "./discord/prompts.js";
 import { WorkingCard } from "./discord/card.js";
-import { ChatReply } from "./discord/render.js";
+import { ChatReply, type MessageSink } from "./discord/render.js";
 /** Tags a forum post can carry, when an agent works in one. */
 type StatusTag = "New" | "Working" | "Needs you" | "Done" | "Stopped" | "Failed";
 import { threadSink } from "./discord/voices.js";
@@ -97,6 +99,8 @@ interface WaitingForProject {
   system?: boolean;
   /** The directory the request named up front (`dir:web`, `repo:owner/web`), for a thread that has none yet. */
   directory?: string;
+  /** Messages whose words this request already carries (the rest of a report, a lead's reply), kept out of its background. */
+  carried?: string[];
 }
 
 type QueuedPart = Pick<WaitingForProject, "text" | "userId" | "from" | "replyTo" | "system">;
@@ -121,7 +125,11 @@ interface Awaiting {
  */
 export function mergeQueue(queue: WaitingForProject[]): WaitingForProject {
   const last = queue.at(-1)!;
-  const merged = { text: queue.map((queued) => queued.text).join("\n\n"), messages: queue.flatMap((queued) => queued.messages ?? []) };
+  const merged = {
+    text: queue.map((queued) => queued.text).join("\n\n"),
+    messages: queue.flatMap((queued) => queued.messages ?? []),
+    carried: queue.flatMap((queued) => queued.carried ?? []),
+  };
   if (new Set(queue.map((queued) => queued.from ?? `person ${queued.userId}`)).size === 1) return { ...last, ...merged };
   const person = queue.findLast((queued) => !queued.from);
   const origin = queue.find((queued) => queued.origin)?.origin;
@@ -518,7 +526,7 @@ export class Router {
         }
       : {};
     const named = takeDirectory(text);
-    const ping: WaitingForProject = { text: named.text, userId: requester.id, messageId: message.id, messages: [message], ...handedOver, ...(named.directory ? { directory: named.directory } : {}) };
+    const ping: WaitingForProject = { text: named.text, userId: requester.id, messageId: message.id, messages: [message], ...handedOver, ...(named.directory ? { directory: named.directory } : {}), ...(requester.carried?.length ? { carried: requester.carried } : {}) };
     await this.begin(thread, agent, ping, reply, async (turn) => {
       await message.react("⏳").catch(() => {});
       // The first follow-up during a long turn hears why nothing happens yet; later ones just get ⏳.
@@ -853,7 +861,7 @@ export class Router {
    * same person. Agents on one bot can't hear each other through Discord (a bot ignores its own
    * messages), so this is how they work together; it stops after a few hand-offs in a row.
    */
-  private async handOver(thread: AnyThreadChannel, from: Agent, to: Agent, said: string, ping: WaitingForProject) {
+  private async handOver(thread: AnyThreadChannel, from: Agent, to: Agent, said: string, ping: WaitingForProject, posted: string[]) {
     const note = (content: string) => thread.send({ content: `-# ${content}`, allowedMentions: NO_MENTIONS }).catch(() => {});
     if (this.handOff(thread.id) > MAX_HANDOFFS) return note(`Not passing this to **${to.name}**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`);
     if (this.store.agentOff(to.id)) return note(`Not passing this to **${to.name}**: it's turned off.`);
@@ -868,6 +876,8 @@ export class Router {
       origin: ping.origin ?? (ping.from ? undefined : { userId: ping.userId, text: ping.text }),
       userId: ping.userId,
       messageId: thread.lastMessageId ?? "0",
+      // The reply is the brief, so its messages stay out of the background.
+      carried: posted,
     };
     await this.begin(thread, to, next, note, async () => note(`**${to.name}** will see it when it's done.`));
   }
@@ -974,16 +984,34 @@ export class Router {
     void thread.sendTyping().catch(() => {});
     const people = new MemberNames(thread.guild, []);
     const attached = (ping.messages ?? []).flatMap((message) => [...(message.attachments?.values() ?? [])]).map(({ name, url, size }) => ({ name, url, size }));
+    // Read fresh, so a model change applies from the next turn on.
+    const model = this.store.agent(agent.id)?.model ?? null;
+    const card = new WorkingCard(thread, {
+      agent: agent.name,
+      model: model ?? this.defaultModelName(agent),
+      project,
+    });
+    // The card posts while the context loads; it's up before the agent can say anything.
     const [asked, known, files] = await Promise.all([
       this.withContext(thread, agent, session, ping),
       this.mentionables(thread, agent, ping.userId, [...new Set((ping.messages ?? []).flatMap((message) => [...(message.mentions?.users.keys() ?? [])]))]),
       attached.length ? host.saveAttachments(project, attached) : { saved: [], problems: [] },
+      card.start(),
     ]);
-    const sink = threadSink(
+    const base = threadSink(
       thread,
       (mention) => people.list.some((entry) => entry.mention === mention),
       (path) => host.readShared(project, path),
     );
+    /** The reply's messages, so an agent it hands work to isn't given them twice. */
+    const posted: string[] = [];
+    const sink: MessageSink = {
+      send: async (content, paths) => {
+        const sent = await base.send(content, paths);
+        if (sent.id) posted.push(sent.id);
+        return sent;
+      },
+    };
     people.list.push(...known);
     if (files.problems.length) void thread.send({ content: `-# Not passed on: ${files.problems.join("; ")}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
     const withFiles = files.saved.length ? `${asked}\n\nAttached, in your working directory: ${files.saved.map((path) => `\`${path}\``).join(", ")}` : asked;
@@ -1020,14 +1048,6 @@ export class Router {
     const typing = () => void (waitingForPerson ? undefined : thread.sendTyping().catch(() => {}));
     const typingTimer = setInterval(typing, 8_000);
     typingTimer.unref();
-    // Read fresh, so a model change applies from the next turn on.
-    const model = this.store.agent(agent.id)?.model ?? null;
-    const card = new WorkingCard(thread, {
-      agent: agent.name,
-      model: model ?? this.defaultModelName(agent),
-      project,
-    });
-    await card.start();
     const audience = (userIds: string[]) => ({ agentName: agent.name, userIds: [...new Set(userIds)] });
     const waitForPerson = async <T>(ask: () => Promise<T>): Promise<T> => {
       await reply.flush();
@@ -1120,7 +1140,7 @@ export class Router {
       handsTo: handTo.map((other) => other.id),
       ...(result.status === "failed" ? { error: clip(result.error ?? "unknown", 200) } : {}),
     });
-    for (const other of handTo) await this.handOver(thread, agent, other, reply.text, ping);
+    for (const other of handTo) await this.handOver(thread, agent, other, reply.text, ping, posted);
     if (result.status === "completed") this.awaitHelpers(thread, agent, reply.text, ping, started);
     // Pings that came in while the agent worked go to it together, in order.
     if (turn.queue.length) void this.run(thread, agent, mergeQueue(turn.queue));
@@ -1131,14 +1151,18 @@ export class Router {
    * another can see that agent's replies and the people's messages in between.
    */
   private async withContext(thread: AnyThreadChannel, agent: Agent, session: Session, ping: WaitingForProject): Promise<string> {
-    // Discord fetches either before or after an ID, not between two, so take the latest and trim.
-    const fetched: Collection<string, Message> | null = await thread.messages
-      .fetch({ limit: CONTEXT_MESSAGES, before: ping.messageId })
-      .catch(() => null);
+    // Discord fetches either before or after an ID, not between two: what came after the agent
+    // last looked, usually a few messages, else the latest page before the request, trimmed.
+    const page = (options: { after: string } | { before: string }) =>
+      thread.messages.fetch({ limit: CONTEXT_MESSAGES, ...options }).catch((): Collection<string, Message> | null => null);
+    let fetched = session.seenMessageId ? await page({ after: session.seenMessageId }) : null;
+    if (!fetched || fetched.size >= CONTEXT_MESSAGES) fetched = await page({ before: ping.messageId });
     const seen = session.seenMessageId ? BigInt(session.seenMessageId) : 0n;
+    const before = BigInt(ping.messageId);
+    const carried = new Set([...(ping.messages ?? []).map((message) => message.id), ...(ping.carried ?? [])]);
     const lines = [...(fetched?.values() ?? [])]
-      .filter((message) => BigInt(message.id) > seen)
-      .filter((message) => message.content.trim())
+      .filter((message) => BigInt(message.id) > seen && BigInt(message.id) < before && !carried.has(message.id))
+      .filter((message) => message.content.trim() && !(message.author.bot && isNote(message.content)))
       .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
       .map((message) => `${message.member?.displayName ?? message.author.displayName}: ${message.cleanContent}`);
     const nameOf = async (userId: string) => (await thread.guild.members.fetch(userId).catch(() => null))?.displayName ?? "Someone";
@@ -1197,6 +1221,14 @@ export class Router {
       }
     })();
   }
+}
+
+/**
+ * AgentDock's own lines in a thread ("-# Passed to …", "Which directory …?"): about the bots,
+ * not the work, so agents aren't given them as background.
+ */
+export function isNote(content: string): boolean {
+  return (content.startsWith("-# ") && !content.includes("\n")) || content.startsWith("Which directory is this task in");
 }
 
 /** What people call each kind of agent, besides its name. */

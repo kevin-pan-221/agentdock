@@ -45,6 +45,8 @@ export function splitMessage(text: string, limit = MESSAGE_LIMIT): string[] {
 }
 
 export interface Editable {
+  /** The posted message's ID, so what a reply posted can be told apart in the thread later. */
+  id?: string;
   edit(content: string): Promise<unknown>;
 }
 
