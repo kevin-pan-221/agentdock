@@ -52,6 +52,8 @@ export function terminalLine(event: string, fields: LogFields): string | undefin
       return `  ${who ?? "an agent"} ${fields.stopped ? "stopped" : "had nothing to stop"}`;
     case "restart":
       return `  ${fields.agent} starts over: ${fields.reason}`;
+    case "check-in":
+      return `  ${fields.helper} ${fields.state === "silent" ? "never answered" : "finished without reporting"} after ${seconds(fields.waitedMs)}; telling ${fields.agent}`;
     case "error":
       return `✖ ${fields.where ?? "error"}: ${fields.error}`;
     default:

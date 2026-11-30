@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Message } from "discord.js";
+import { Collection, type Message } from "discord.js";
 import { Access } from "../src/access.js";
 import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
@@ -840,4 +840,99 @@ test("a queue from one sender reads as one message; a person's message among oth
   assert.equal(mixed.userId, "bob", "runs for the person who asked");
   assert.equal(mixed.from, undefined, "a person's request, not a hand-off");
   assert.deepEqual(mixed.parts?.map((part) => part.from ?? part.userId), ["bub-agents", "bob", "nic-agents"]);
+});
+
+/** A thread where another person's bot, @nic-agents (id 777), is a member. */
+function withHelper(firstMs = 0) {
+  const h = harness(["api"]);
+  h.router.checkIns = { firstMs, againMs: 0, maxChecks: 2 };
+  (h.thread.guild.members as unknown as { cache: Collection<string, unknown> }).cache = new Collection([
+    ["777", { id: "777", user: { bot: true, username: "nic-agents" }, roles: { cache: new Collection() } }],
+  ]);
+  const wait = async () => {
+    for (let i = 0; i < 6; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await h.settle();
+    }
+  };
+  return { ...h, wait };
+}
+
+test("a helper that never answers a brief: a note in the thread, and the lead hears once and carries on", async () => {
+  const h = withHelper();
+  h.says.push("@nic-agents please build the store and report back. I'll do the API.", "@nic-agents still there?");
+  await h.ping("amy", "build the platform with nic");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  await h.wait();
+  assert.ok(h.sent.some((message) => /^-# No word from @nic-agents \d+s after \*\*amy's Codex\*\*'s brief; its bot may be offline/.test(message.content)));
+  assert.equal(h.turns.length, 2, "the lead was woken");
+  assert.match(h.turns[1]!.prompt, /AgentDock check-in:\n@nic-agents hasn't answered your brief after \d+s/);
+  h.finishers[1]!({ status: "completed", sessionId: "s" });
+  await h.wait();
+  assert.equal(h.turns.length, 2, "told once: briefing it again doesn't wake the lead again");
+  assert.ok(h.logged.some(({ event, fields }) => event === "check-in" && fields.state === "silent"));
+});
+
+test("an agent the lead is only answering isn't checked on", async () => {
+  const h = withHelper();
+  h.says.push("@nic-agents got it, thanks: merging a/A1.");
+  await h.router.handle(
+    {
+      id: "402",
+      author: { id: "777", bot: true, username: "nic-agents", displayName: "nic-agents" },
+      member: { displayName: "nic-agents" },
+      channel: h.thread,
+      reply: async () => {},
+      react: async () => {},
+      mentions: { users: new Map() },
+      reactions: { cache: new Map() },
+    } as unknown as Message,
+    h.store.agent("codex")!,
+    "done: pushed a/A1",
+    { id: "amy", member: { roles: ["role"] } as never, startedWith: "build the platform" },
+    async () => h.thread as never,
+  );
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  await h.wait();
+  assert.equal(h.turns.length, 1);
+});
+
+test("a helper that reported isn't checked on", async () => {
+  const h = withHelper();
+  h.says.push("@nic-agents please build the store");
+  await h.ping("amy", "build the platform with nic");
+  await h.settle();
+  h.history.set("600", { id: "600", content: "<@999> done: pushed a/A1", author: { id: "777", bot: true }, embeds: [], createdTimestamp: Date.now() + 1 });
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  await h.wait();
+  assert.equal(h.turns.length, 1);
+  assert.ok(!h.sent.some((message) => /No word from/.test(message.content)));
+});
+
+test("a helper that finished without reporting: the lead reads what it posted", async () => {
+  const h = withHelper();
+  h.says.push("@nic-agents please build the store");
+  await h.ping("amy", "build the platform with nic");
+  await h.settle();
+  h.history.set("601", { id: "601", content: "", author: { id: "777", bot: true }, embeds: [{ title: "Done" }], createdTimestamp: Date.now() + 1 });
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  await h.wait();
+  assert.equal(h.turns.length, 2);
+  assert.match(h.turns[1]!.prompt, /@nic-agents finished \(its card says Done\) but didn't mention you with a report/);
+});
+
+test("stopping the work in a thread drops its check-ins", async () => {
+  const h = withHelper(40);
+  h.says.push("@nic-agents please build the store");
+  await h.ping("amy", "build the platform with nic");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  await h.settle();
+  await h.ping("amy", "stop");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await h.wait();
+  assert.equal(h.turns.length, 1);
+  assert.ok(!h.sent.some((message) => /No word from/.test(message.content)));
 });

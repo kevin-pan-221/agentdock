@@ -1,4 +1,5 @@
 import {
+  SnowflakeUtil,
   ForumChannel,
   MessageFlags,
   type AnyThreadChannel,
@@ -33,6 +34,7 @@ import { directoryLabel, directoryQuestion, LISTED, NO_DIRECTORY, readDirectoryA
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
+import { checkInText, helperState, type HelperState } from "./checkins.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
 const UNTITLED = "New task";
@@ -91,9 +93,24 @@ interface WaitingForProject {
   origin?: { userId: string; text: string };
   /** Messages from different senders that queued while the agent worked, each kept with its sender. */
   parts?: QueuedPart[];
+  /** From AgentDock itself (a check-in on a helper), not from a person or an agent. */
+  system?: boolean;
 }
 
-type QueuedPart = Pick<WaitingForProject, "text" | "userId" | "from" | "replyTo">;
+type QueuedPart = Pick<WaitingForProject, "text" | "userId" | "from" | "replyTo" | "system">;
+
+/** A brief this bot's agent sent another person's agent, until it hears back. Kept in memory only. */
+interface Awaiting {
+  lead: Agent;
+  helper: string;
+  helperId: string;
+  userId: string;
+  since: number;
+  checks: number;
+  /** It has posted since the brief, so later silence means only that it scrolled out of view. */
+  alive?: boolean;
+  timer: ReturnType<typeof setTimeout>;
+}
 
 /**
  * What queued while an agent worked, as one request. From one sender it reads as one message;
@@ -110,7 +127,7 @@ export function mergeQueue(queue: WaitingForProject[]): WaitingForProject {
     ...(person ?? last),
     ...merged,
     ...(origin ? { origin } : {}),
-    parts: queue.map(({ text, userId, from, replyTo }) => ({ text, userId, from, replyTo })),
+    parts: queue.map(({ text, userId, from, replyTo, system }) => ({ text, userId, from, replyTo, system })),
   };
 }
 
@@ -137,6 +154,12 @@ export class Router {
   private readonly asking = new Map<string, Asking>();
   /** Hand-offs in a row per thread, between this bot's agents or from other bots; a person's message resets it. */
   private readonly handoffs = new Map<string, number>();
+  /** Briefs to other people's agents awaiting an answer, by thread and helper bot. */
+  private readonly awaiting = new Map<string, Awaiting>();
+  /** Helpers the lead already heard went silent, by thread and helper bot: once until they speak or a person does. */
+  private readonly toldSilent = new Set<string>();
+  /** When to look at a helper after a brief, and how long to keep looking while it works. */
+  checkIns = { firstMs: 3 * 60_000, againMs: 10 * 60_000, maxChecks: 6 };
   /** Per directory: the line of agents waiting to change it, and who is changing it now. */
   private readonly writers = new Map<string, { tail: Promise<void>; holder?: { agent: string; threadId: string } }>();
   private readonly modelCache = new Map<string, { at: number; models: ModelOption[] }>();
@@ -267,6 +290,7 @@ export class Router {
     }
     if (intent.kind === "stop") {
       const stopped = this.stopAgent(agent, requester, thread?.id);
+      if (thread) this.dropCheckIns(thread.id);
       const working = thread && this.active.get(`${thread.id}:${agent.id}`);
       this.log("stop", { thread: thread?.id, agent: agent.id, by: requester.id, stopped });
       await reply(
@@ -670,6 +694,92 @@ export class Router {
   /** A person posted in this thread, so the agents' run of hand-offs starts over. */
   personPosted(threadId: string) {
     this.handoffs.delete(threadId);
+    for (const key of this.toldSilent) if (key.startsWith(`${threadId}:`)) this.toldSilent.delete(key);
+  }
+
+  /** Stops watching for helpers' answers in a thread, when its work is stopped. */
+  private dropCheckIns(threadId: string) {
+    for (const [key, awaiting] of this.awaiting)
+      if (key.startsWith(`${threadId}:`)) {
+        clearTimeout(awaiting.timer);
+        this.awaiting.delete(key);
+      }
+  }
+
+  /** Other people's agents a reply mentions, by their bot, apart from any it only answers or stops. */
+  private helpersMentioned(thread: AnyThreadChannel, text: string, ping: WaitingForProject): { helperId: string; helper: string }[] {
+    const me = thread.client?.user?.id;
+    const lower = text.toLowerCase();
+    const named = (name: string) => new RegExp(`(^|[^\\w])@${escapeRegExp(name.toLowerCase())}(?![\\w]|[-.]\\w)(?!\\s+stop\\b)`).test(lower);
+    const answering = new Set([ping, ...(ping.parts ?? [])].map((part) => part.replyTo?.toLowerCase()).filter(Boolean));
+    const found: { helperId: string; helper: string }[] = [];
+    for (const member of thread.guild?.members?.cache?.values() ?? []) {
+      if (!member.user.bot || member.id === me || answering.has(`@${member.user.username.toLowerCase()}`)) continue;
+      const names = [member.user.username, ...[...member.roles.cache.values()].map((role) => role.name).filter(isAliasName)];
+      const hit = names.find(named) ?? (lower.includes(`<@${member.id}>`) ? member.user.username : undefined);
+      if (hit) found.push({ helperId: member.id, helper: `@${hit}` });
+    }
+    return found;
+  }
+
+  /** After a reply briefs other people's agents, look back at each in a while unless it answers. */
+  private awaitHelpers(thread: AnyThreadChannel, lead: Agent, text: string, ping: WaitingForProject, since: number) {
+    for (const { helperId, helper } of this.helpersMentioned(thread, text, ping)) {
+      const key = `${thread.id}:${helperId}`;
+      clearTimeout(this.awaiting.get(key)?.timer);
+      const awaiting: Awaiting = { lead, helper, helperId, userId: ping.userId, since, checks: 0, timer: undefined as never };
+      awaiting.timer = setTimeout(() => void this.checkIn(thread, key), Math.max(0, since + this.checkIns.firstMs - Date.now()));
+      this.awaiting.set(key, awaiting);
+    }
+  }
+
+  private async checkIn(thread: AnyThreadChannel, key: string) {
+    const awaiting = this.awaiting.get(key);
+    if (!awaiting) return;
+    const guildId = thread.guildId;
+    const ours = [this.me(), ...this.store.agents().map((agent) => this.aliases?.role(guildId, agent.id)?.id).filter(Boolean).map((id) => `<@&${id}>`)];
+    const recent = await thread.messages.fetch({ limit: CONTEXT_MESSAGES }).catch(() => null);
+    const seen = [...(recent?.values() ?? [])].map((message) => ({
+      authorId: message.author?.id ?? "",
+      content: message.content ?? "",
+      createdTimestamp: message.createdTimestamp,
+      embeds: message.embeds ?? [],
+    }));
+    let state: HelperState = helperState(seen, awaiting.helperId, awaiting.since, (content) => ours.some((mention) => content.includes(mention)));
+    // Silence counts only when the messages looked at reach back to the brief.
+    const reachesBrief = seen.length < CONTEXT_MESSAGES || seen.some((message) => message.createdTimestamp < awaiting.since);
+    if (state.state === "silent" && (awaiting.alive || !reachesBrief)) state = { state: "working" };
+    if (state.state !== "silent") awaiting.alive = true;
+    if (state.state !== "silent") this.toldSilent.delete(key);
+    if (state.state === "working" && ++awaiting.checks < this.checkIns.maxChecks) {
+      awaiting.timer = setTimeout(() => void this.checkIn(thread, key), this.checkIns.againMs);
+      return;
+    }
+    this.awaiting.delete(key);
+    if (state.state === "reported" || state.state === "working") return;
+    if (state.state === "silent" && this.toldSilent.has(key)) return;
+    if (state.state === "silent") this.toldSilent.add(key);
+    const waited = formatDuration(Date.now() - awaiting.since);
+    this.log("check-in", { thread: thread.id, agent: awaiting.lead.id, helper: awaiting.helper, state: state.state, waitedMs: Date.now() - awaiting.since });
+    await thread
+      .send({
+        content:
+          state.state === "silent"
+            ? `-# No word from ${awaiting.helper} ${waited} after **${awaiting.lead.name}**'s brief; its bot may be offline or running old code. **${awaiting.lead.name}** carries on without it.`
+            : `-# ${awaiting.helper} finished without reporting back; **${awaiting.lead.name}** reads what it posted.`,
+        allowedMentions: NO_MENTIONS,
+      })
+      .catch(() => {});
+    if (this.store.agentOff(awaiting.lead.id) || !this.host.online) return;
+    const ping: WaitingForProject = {
+      text: checkInText(awaiting.helper, state, waited),
+      userId: awaiting.userId,
+      messageId: SnowflakeUtil.generate().toString(),
+      from: "AgentDock",
+      system: true,
+    };
+    const note = (content: string) => thread.send({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
+    await this.begin(thread, awaiting.lead, ping, note, async () => {});
   }
 
   private siblings(agent: Agent): Agent[] {
@@ -961,6 +1071,7 @@ export class Router {
       ...(result.status === "failed" ? { error: clip(result.error ?? "unknown", 200) } : {}),
     });
     for (const other of handTo) await this.handOver(thread, agent, other, reply.text, ping);
+    if (result.status === "completed") this.awaitHelpers(thread, agent, reply.text, ping, started);
     // Pings that came in while the agent worked go to it together, in order.
     if (turn.queue.length) void this.run(thread, agent, mergeQueue(turn.queue));
   }
@@ -984,19 +1095,23 @@ export class Router {
     const author = await nameOf(ping.userId);
     // A hand-off names the person's own request as the goal, apart from the background, so it
     // can't scroll out of a long thread; the other agent's message is what's asked of this one.
-    const handedOver = (ping.parts ?? []).filter((part) => part.from);
+    const handedOver = (ping.parts ?? []).filter((part) => part.from && !part.system);
     const ask = ping.parts
       ? [
           ...(ping.origin ? [`${await nameOf(ping.origin.userId)}'s request, which you're working on:`, ping.origin.text, ""] : []),
           "While you worked, these came in, in order:",
           "",
           ...(
-            await Promise.all(ping.parts.map(async (part) => [part.from ? `${part.from} handed you this:` : `${await nameOf(part.userId)} asked:`, part.text, ""]))
+            await Promise.all(
+              ping.parts.map(async (part) => [part.system ? "AgentDock check-in:" : part.from ? `${part.from} handed you this:` : `${await nameOf(part.userId)} asked:`, part.text, ""]),
+            )
           ).flat(),
           ...(handedOver.length
             ? [reportBack(`whoever sent it (${[...new Set(handedOver.map((part) => part.replyTo ?? part.from))].join(", ")})`, "an agent's message here")]
             : []),
         ]
+      : ping.system
+      ? ["AgentDock check-in:", ping.text]
       : ping.from
       ? [
           ...(ping.origin ? [`${author}'s request, which you're working on:`, ping.origin.text, ""] : []),
