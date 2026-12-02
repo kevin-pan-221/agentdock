@@ -163,7 +163,6 @@ export class Router {
   /** Agents waiting to hear where to work, by thread and agent. */
   private readonly asking = new Map<string, Asking>();
   /** Hand-offs in a row per thread, between this bot's agents or from other bots; a person's message resets it. */
-  private readonly handoffs = new Map<string, number>();
   /** Briefs to other people's agents awaiting an answer, by thread and helper bot. */
   private readonly awaiting = new Map<string, Awaiting>();
   /** Helpers the lead already heard went silent, by thread and helper bot: once until they speak or a person does. */
@@ -770,14 +769,19 @@ export class Router {
 
   /** Counts a hand-off in this thread, from this bot's agents or another bot's; returns how many in a row. */
   handOff(threadId: string): number {
-    const count = (this.handoffs.get(threadId) ?? 0) + 1;
-    this.handoffs.set(threadId, count);
+    const count = this.handoffsInARow(threadId) + 1;
+    // Kept in the store so a restart can't hand agents a fresh run of hand-offs.
+    this.store.setSetting(`handoffs:${threadId}`, String(count));
     return count;
+  }
+
+  private handoffsInARow(threadId: string): number {
+    return Number(this.store.setting(`handoffs:${threadId}`) ?? 0);
   }
 
   /** A person posted in this thread, so the agents' run of hand-offs starts over. */
   personPosted(threadId: string) {
-    this.handoffs.delete(threadId);
+    this.store.deleteSetting(`handoffs:${threadId}`);
     for (const key of this.toldSilent) if (key.startsWith(`${threadId}:`)) this.toldSilent.delete(key);
   }
 
@@ -893,7 +897,7 @@ export class Router {
     if (this.store.agentOff(to.id)) return note(`Not passing this to **${to.name}**: it's turned off.`);
     if (!this.host.online) return;
     await note(`Passed to **${to.name}**.`);
-    this.log("handoff", { thread: thread.id, from: from.id, to: to.id, chars: said.length, inARow: this.handoffs.get(thread.id) ?? 0 });
+    this.log("handoff", { thread: thread.id, from: from.id, to: to.id, chars: said.length, inARow: this.handoffsInARow(thread.id) });
     const next: WaitingForProject = {
       text: said.length > 6_000 ? `${said.slice(0, 6_000)}…` : said,
       from: `${from.name} (an agent on this bot)`,
@@ -1063,7 +1067,7 @@ export class Router {
       because: ping.from ? (ping.messages?.[0]?.author?.bot ? "another bot's agent" : "an agent on this bot") : (ping.messages?.length ?? 0) > 1 ? "queued follow-ups" : "a person",
       from: ping.from,
       for: ping.userId,
-      inARow: this.handoffs.get(thread.id) ?? 0,
+      inARow: this.handoffsInARow(thread.id),
       directory: project,
       model: this.store.agent(agent.id)?.model ?? "default",
       resumed: Boolean(session.sessionId),
