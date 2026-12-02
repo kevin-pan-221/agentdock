@@ -559,6 +559,16 @@ test("past the safety cap of hand-offs in a row, the chain waits for a person", 
   assert.equal(h.router.handOff("thread1"), 1, "a person posting starts the count over");
 });
 
+test("a restart doesn't start the agents' run of hand-offs over", () => {
+  const h = harness(["api"]);
+  for (let i = 0; i < MAX_HANDOFFS; i++) h.router.handOff("thread1");
+  // The hand-off count only touches the store, so the restarted router needs nothing else.
+  const restarted = new Router(h.store, {} as never, new Prompts(), h.access, () => "<@999>");
+  assert.equal(restarted.handOff("thread1"), MAX_HANDOFFS + 1);
+  restarted.personPosted("thread1");
+  assert.equal(restarted.handOff("thread1"), 1);
+});
+
 test("with @name roles, agents know each other by them and a mention of one shows the role and hands it over", async () => {
   const h = harness(["api"], { aliases: { codex: { id: "60", name: "amy-codex" }, claude: { id: "61", name: "amy-claude" } } });
   h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
