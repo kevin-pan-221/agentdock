@@ -102,7 +102,7 @@ export class Voice {
       for (let line = room.queue.shift(); line !== undefined && this.rooms.get(guildId) === room; line = room.queue.shift()) {
         try {
           const audio = await speak(line);
-          room.player.play(createAudioResource(Readable.from([audio]), { inputType: StreamType.OggOpus }));
+          room.player.play(createAudioResource(Readable.from([audio]), { inputType: StreamType.Raw }));
           await entersState(room.player, AudioPlayerStatus.Playing, 5_000);
           await entersState(room.player, AudioPlayerStatus.Idle, PLAY_TIMEOUT_MS);
         } catch (error) {
