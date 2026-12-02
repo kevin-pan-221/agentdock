@@ -1047,3 +1047,26 @@ test("stopping the work in a thread drops its check-ins", async () => {
   assert.equal(h.turns.length, 1);
   assert.ok(!h.sent.some((message) => /No word from/.test(message.content)));
 });
+
+test("the bot's status shows each agent that's on and the directory it works in", async () => {
+  const h = harness(["api"]);
+  const claude: Agent = { id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null };
+  h.store.saveAgent(claude);
+  let changes = 0;
+  h.router.onBusyChange = () => void changes++;
+  assert.equal(h.router.activity(), "Claude Code: free · amy's Codex: free");
+  await h.router.handle(
+    { id: "500", author: { id: "amy" }, member: { roles: ["role"] }, channel: h.thread, reply: async () => {}, react: async () => {} } as unknown as Message,
+    h.store.agent("codex")!,
+    "fix the login test",
+    { id: "amy", member: { roles: ["role"] } as never },
+    async () => h.thread as never,
+  );
+  await h.settle();
+  assert.equal(h.router.activity(), "Claude Code: free · amy's Codex: api");
+  assert.ok(changes > 0, "a turn starting refreshes the status");
+  h.store.setAgentOff("claude", true);
+  assert.equal(h.router.activity(), "amy's Codex: api", "agents turned off aren't listed");
+  h.store.setAgentOff("codex", true);
+  assert.equal(h.router.activity(), "No agents turned on");
+});

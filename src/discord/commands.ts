@@ -184,7 +184,9 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
       if (!context.access.isOwner(userId)) return await say("Only my owner can turn agents on or off.");
       const found = agentFromMention(context, interaction);
       if ("problem" in found) return await say(found.problem);
-      return await say(setAgentOn(context, found.agent, sub === "enable"));
+      const said = setAgentOn(context, found.agent, sub === "enable");
+      context.router.onBusyChange?.();
+      return await say(said);
     }
     if (interaction.commandName === "alerts") {
       if (!context.access.isOwner(userId)) return await say("Alerts use my owner's GitHub login, so only they can set them up. You can get your own bot: see /help.");

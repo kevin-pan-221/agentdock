@@ -1,6 +1,7 @@
 import { versionLabel } from "./version.js";
 import { join } from "node:path";
 import {
+  ActivityType,
   Client,
   Events,
   GatewayIntentBits,
@@ -122,6 +123,19 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const aliases = new Aliases(store, () => client.user?.username ?? "agents");
   const log = ownerLog(join(home, "logs"));
   const router = new Router(store, host, prompts, access, me, aliases, log);
+  // The status under the bot's name: its agents and where each is working. Changes settle for a few
+  // seconds first, since Discord limits how often a bot may change it.
+  let shownStatus: string | undefined;
+  let statusTimer: NodeJS.Timeout | undefined;
+  router.onBusyChange = () => {
+    statusTimer ??= setTimeout(() => {
+      statusTimer = undefined;
+      const text = router.activity();
+      if (text === shownStatus || !client.user) return;
+      shownStatus = text;
+      client.user.setPresence({ activities: [{ name: text, type: ActivityType.Custom, state: text }] });
+    }, 5_000);
+  };
   /** Other bots whose report this bot is collecting now, by thread and bot. */
   const collecting = new Set<string>();
   const alerts = new Alerts(store);
@@ -165,6 +179,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       if (thread?.isThread()) await thread.send("-# I restarted while working here. Mention me to continue.").catch(() => {});
     }
     watcher.start();
+    router.onBusyChange?.();
     // Listing models can mean starting an agent's CLI, so have them ready for /agents.
     for (const agent of store.agents()) void router.models(agent).catch(() => {});
     const guilds = [...ready.guilds.cache.values()].map((guild) => guild.name);

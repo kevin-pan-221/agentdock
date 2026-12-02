@@ -491,6 +491,28 @@ export class Router {
     return [...this.active.keys()].filter((key) => key.endsWith(`:${agent.id}`)).map((key) => key.slice(0, key.indexOf(":")));
   }
 
+  /** Called whenever an agent starts, stops or starts waiting on someone, to refresh the bot's status. */
+  onBusyChange?: () => void;
+
+  /**
+   * The bot's Discord status: each agent that's on and the directories it's working in. It shows
+   * in every server the bot is in, so it names directories, never threads or requests.
+   */
+  activity(): string {
+    const agents = this.store.agents().filter((agent) => !this.store.agentOff(agent.id));
+    if (!agents.length) return "No agents turned on";
+    if (!this.host?.online) return "Machine offline";
+    const lines = agents.map((agent) => {
+      const work = this.busyIn(agent).map((threadId) => {
+        const session = this.store.session(threadId, agent.id);
+        const where = !session?.project || session.project === NO_DIRECTORY ? "a task" : session.project;
+        return session?.status === "waiting" ? `${where} (needs you)` : where;
+      });
+      return `${agent.name}: ${work.length ? [...new Set(work)].join(", ") : "free"}`;
+    });
+    return clip(lines.join(" · "), 128);
+  }
+
   running(): string[] {
     return [...new Set([...this.active.keys()].map((key) => key.split(":")[0]!))];
   }
@@ -907,10 +929,12 @@ export class Router {
     const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], ping, started: Date.now(), steps: 0 };
     void acknowledge(ping.messages);
     this.active.set(key, turn);
+    this.onBusyChange?.();
     const release = await this.claimDirectory(project, agent, thread, turn.abort.signal);
     if (!release) {
       // Stopped while waiting for the directory.
       this.active.delete(key);
+      this.onBusyChange?.();
       this.store.saveSession({ ...session, status: "stopped" });
       this.setTag(thread, "stopped");
       return;
@@ -1125,6 +1149,7 @@ export class Router {
     if (turn.restarting) await card.discard();
     else await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took);
     this.active.delete(key);
+    this.onBusyChange?.();
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
     seen = thread.lastMessageId ?? seen;
     save(status, result.sessionId ?? session.sessionId);
@@ -1207,6 +1232,7 @@ export class Router {
    * shows whatever happened most recently; quick changes in a row send only the last one.
    */
   private setTag(thread: AnyThreadChannel, status: SessionStatus) {
+    this.onBusyChange?.();
     const parent = thread.parent;
     if (!(parent instanceof ForumChannel)) return;
     const busy = this.tagWanted.has(thread.id);
