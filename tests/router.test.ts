@@ -1070,29 +1070,3 @@ test("the bot's status shows each agent that's on and the directory it works in"
   h.store.setAgentOff("codex", true);
   assert.equal(h.router.activity(), "No agents turned on");
 });
-
-test("in a voice channel, the bot says when an agent needs someone, finishes or can't finish, and where", async () => {
-  const h = harness(["shieldy-web"]);
-  const said: string[] = [];
-  h.router.onSpeak = (guildId, line) => void said.push(`${guildId}: ${line}`);
-  await h.ping("amy", "fix the login test");
-  await h.settle();
-  void h.turns[0]!.handlers.approve({ title: "Run a command", kind: "command", detail: "npm test" }, new AbortController().signal);
-  await h.settle();
-  h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 3; i++) await h.settle();
-  await h.ping("amy", "now the docs");
-  await h.settle();
-  h.finishers[1]!({ status: "failed", sessionId: "s1", error: "boom" });
-  for (let i = 0; i < 3; i++) await h.settle();
-  await h.ping("amy", "and the changelog");
-  await h.settle();
-  h.finishers[2]!({ status: "interrupted", sessionId: "s1" });
-  for (let i = 0; i < 3; i++) await h.settle();
-  const guild = h.thread.guildId;
-  assert.deepEqual(said, [
-    `${guild}: amy's Codex needs you in shieldy web.`,
-    `${guild}: amy's Codex is done in shieldy web.`,
-    `${guild}: amy's Codex couldn't finish in shieldy web.`,
-  ], "a stop is said by no one");
-});

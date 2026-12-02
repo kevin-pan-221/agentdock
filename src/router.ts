@@ -49,12 +49,6 @@ const CONTEXT_CHARS = 12_000;
  * each other, or another bot's agents bringing them in), the chain waits for a person.
  */
 export const MAX_HANDOFFS = 25;
-
-/** What the bot says aloud about an agent's turn: its name, the moment, and where. Never what it wrote. */
-export function spokenLine(agent: string, project: string, moment: "done" | "failed" | "needs you"): string {
-  const where = project === NO_DIRECTORY ? "" : ` in ${project.replace(/[-_.]+/g, " ")}`;
-  return `${agent} ${moment === "done" ? "is done" : moment === "failed" ? "couldn't finish" : "needs you"}${where}.`;
-}
 /** A follow-up this soon after a turn starts, before any step, restarts the turn with both messages. */
 const RESTART_WITHIN_MS = 20_000;
 /** Past this, whoever asked gets pinged when the agent finishes, so they can walk away. */
@@ -298,8 +292,8 @@ export class Router {
   private async control(message: Message, agent: Agent, intent: Intent, thread: AnyThreadChannel | undefined, requester: Requester): Promise<boolean> {
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
     const userId = requester.id;
-    // People's "settings", "join" and "leave" are answered before they get here; from another agent they're requests.
-    if (intent.kind === "settings" || intent.kind === "join" || intent.kind === "leave") return false;
+    // People's "settings" is answered before it gets here; from another agent it's a request.
+    if (intent.kind === "settings") return false;
     if (intent.kind === "thanks") {
       await message.react("❤️").catch(() => {});
       return true;
@@ -499,9 +493,6 @@ export class Router {
 
   /** Called whenever an agent starts, stops or starts waiting on someone, to refresh the bot's status. */
   onBusyChange?: () => void;
-
-  /** Called with a short line to say aloud in the server's voice channel, when the bot is in one. */
-  onSpeak?: (guildId: string, line: string) => void;
 
   /**
    * The bot's Discord status: each agent that's on and the directories it's working in. It shows
@@ -1087,7 +1078,6 @@ export class Router {
       await save("waiting");
       waitingForPerson = true;
       card.waiting(true);
-      this.onSpeak?.(thread.guildId, spokenLine(agent.name, project, "needs you"));
       try {
         return await ask();
       } finally {
@@ -1162,8 +1152,6 @@ export class Router {
     // A turn restarted by a follow-up just makes way for the next one, with no outcome to show.
     if (turn.restarting) await card.discard();
     else await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took);
-    // A stop is someone's own doing, so only finishing and failing are said aloud.
-    if (!turn.restarting && result.status !== "interrupted") this.onSpeak?.(thread.guildId, spokenLine(agent.name, project, result.status === "completed" ? "done" : "failed"));
     this.active.delete(key);
     this.onBusyChange?.();
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";

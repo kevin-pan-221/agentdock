@@ -14,9 +14,7 @@
     "check": "npm run lint && npm run typecheck && npm test"
   },
   "dependencies": {
-    "@discordjs/voice": "0.19.2",
     "discord.js": "14.28.1",
-    "opusscript": "0.1.1",
     "tsx": "4.20.6"
   },
   "devDependencies": {
