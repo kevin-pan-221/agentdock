@@ -27,58 +27,58 @@ test("@names are looked up once each, by exact username or display name", async 
   const names = new MemberNames(
     guild(
       [
-        { id: "1", username: "bubby", displayName: "Bub" },
-        { id: "2", username: "bubbles", displayName: "Bubbles" },
+        { id: "1", username: "robin", displayName: "Rob" },
+        { id: "2", username: "bubbles", displayName: "Robbie" },
         { id: "3", username: "helper", displayName: "Helper", bot: true },
       ],
       searches,
     ),
-    [{ name: "kevin.pan", mention: "<@9>" }],
+    [{ name: "sam.park", mention: "<@9>" }],
   );
-  names.scan("@bubby @Bubbles. @kevin.pan @everyone @here @helper <@123> email@bubby.com");
-  names.scan("@bubby again");
+  names.scan("@robin @Robbie. @sam.park @everyone @here @helper <@123> email@robin.com");
+  names.scan("@robin again");
   await names.settle();
-  assert.deepEqual(searches, ["bubby", "Bubbles", "helper"]);
-  assert.deepEqual(names.list.map((entry) => `${entry.name}=${entry.mention}`), ["kevin.pan=<@9>", "bubby=<@1>", "Bubbles=<@2>", "helper=<@3>"], "bots count: that's how another agent is brought in");
+  assert.deepEqual(searches, ["robin", "Robbie", "helper"]);
+  assert.deepEqual(names.list.map((entry) => `${entry.name}=${entry.mention}`), ["sam.park=<@9>", "robin=<@1>", "Robbie=<@2>", "helper=<@3>"], "bots count: that's how another agent is brought in");
 });
 
 test("punctuation in usernames doesn't stop a match, and a single search result is taken", async () => {
   const searches: string[] = [];
-  const names = new MemberNames(guild([{ id: "7", username: "_bubby.", displayName: "_bubby." }], searches), []);
-  names.scan("@bubby, the keys are exposed");
+  const names = new MemberNames(guild([{ id: "7", username: "_robin.", displayName: "_robin." }], searches), []);
+  names.scan("@robin, the keys are exposed");
   await names.settle();
-  assert.deepEqual(names.list, [{ name: "bubby", mention: "<@7>" }]);
+  assert.deepEqual(names.list, [{ name: "robin", mention: "<@7>" }]);
 });
 
 test("someone's agent by its @name is its role, without searching members", async () => {
   const searches: string[] = [];
   const names = new MemberNames(
-    guild([{ id: "1", username: "bub", displayName: "Bub" }], searches, [
-      { id: "50", name: "bub-codex", mentionable: true, managed: false },
-      { id: "51", name: "bub-agents", mentionable: false, managed: true },
+    guild([{ id: "1", username: "rob", displayName: "Rob" }], searches, [
+      { id: "50", name: "rob-codex", mentionable: true, managed: false },
+      { id: "51", name: "rob-agents", mentionable: false, managed: true },
     ]),
     [],
   );
-  names.scan("@bub-codex can you review this? thanks @bub.");
+  names.scan("@rob-codex can you review this? thanks @rob.");
   await names.settle();
-  assert.deepEqual(searches, ["bub"]);
-  assert.deepEqual(names.list.map((entry) => `${entry.name}=${entry.mention}`), ["bub-codex=<@&50>", "bub=<@1>"]);
+  assert.deepEqual(searches, ["rob"]);
+  assert.deepEqual(names.list.map((entry) => `${entry.name}=${entry.mention}`), ["rob-codex=<@&50>", "rob=<@1>"]);
 });
 
-test("@nic-agents is looked up whole, never as @nic", async () => {
+test("@lee-agents is looked up whole, never as @lee", async () => {
   const searches: string[] = [];
   const names = new MemberNames(
     guild(
       [
-        { id: "1", username: "nic", displayName: "Nic" },
-        { id: "2", username: "nic-agents", displayName: "nic-agents", bot: true },
+        { id: "1", username: "lee", displayName: "Lee" },
+        { id: "2", username: "lee-agents", displayName: "lee-agents", bot: true },
       ],
       searches,
     ),
     [],
   );
-  names.scan("@nic-agents can you review this?");
+  names.scan("@lee-agents can you review this?");
   await names.settle();
-  assert.deepEqual(searches, ["nic-agents"]);
-  assert.deepEqual(names.list, [{ name: "nic-agents", mention: "<@2>" }]);
+  assert.deepEqual(searches, ["lee-agents"]);
+  assert.deepEqual(names.list, [{ name: "lee-agents", mention: "<@2>" }]);
 });

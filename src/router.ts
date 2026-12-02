@@ -648,7 +648,7 @@ export class Router {
     this.log("directory", { thread: thread.id, how: named.how, directory: named.project, agents: [agent.id] });
   }
 
-  /** How an agent writes another of this bot's agents to hand it work: "@kpan-claude", or "@Claude Code" without a role. */
+  /** How an agent writes another of this bot's agents to hand it work: "@nova-claude", or "@Claude Code" without a role. */
   private atName(guildId: string, agent: Agent): string {
     return `@${this.aliases?.role(guildId, agent.id)?.name ?? agent.name}`;
   }

@@ -38,7 +38,7 @@ test("a database from the relay design keeps its settings and alert hooks, and s
       seen_message_id TEXT, PRIMARY KEY (thread_id, agent_id));
     CREATE TABLE alert_hooks (repo TEXT PRIMARY KEY, hook_id INTEGER NOT NULL);
     INSERT INTO settings VALUES ('tasksChannelId', '123');
-    INSERT INTO agents VALUES ('local:claude', 'local', 'kevin', 'claude', 'bub', 'r', 0);
+    INSERT INTO agents VALUES ('local:claude', 'local', 'sam', 'claude', 'rob', 'r', 0);
     INSERT INTO alert_hooks VALUES ('octo/repo', 7);
   `);
   old.close();

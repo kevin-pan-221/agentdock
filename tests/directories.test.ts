@@ -24,9 +24,9 @@ test("anything else is no answer: no guessing at close names or sentences", () =
 
 test("the question offers none and new first, then the directories by number, most recently changed first", () => {
   assert.equal(
-    directoryQuestion(["shieldy", "api"], 17, "@kpan-codex"),
+    directoryQuestion(["shieldy", "api"], 17, "@nova-codex"),
     [
-      "Which directory is this task in for @kpan-codex? Every agent here on this bot works there. Reply with one of these:",
+      "Which directory is this task in for @nova-codex? Every agent here on this bot works there. Reply with one of these:",
       "- `none`: no directory, for work that doesn't need one",
       "- `new my-app`: a new directory, called whatever follows `new`",
       "- `clone owner/repo`: copy a GitHub repo here, with this machine's GitHub login",
@@ -41,9 +41,9 @@ test("the question offers none and new first, then the directories by number, mo
 
 test("dir: or repo: names a request's directory, wherever it sits, and comes out of the request", () => {
   assert.deepEqual(takeDirectory("dir:web fix the login page"), { text: "fix the login page", directory: "web" });
-  assert.deepEqual(takeDirectory("fix the login page in repo:kevin/shieldy."), { text: "fix the login page in", directory: "kevin/shieldy" });
+  assert.deepEqual(takeDirectory("fix the login page in repo:sam/shieldy."), { text: "fix the login page in", directory: "sam/shieldy" });
   assert.deepEqual(takeDirectory("build it dir:`agent-dock` today"), { text: "build it today", directory: "agent-dock" });
-  assert.deepEqual(takeDirectory("dir:none ask bubby about schedulers"), { text: "ask bubby about schedulers", directory: "none" });
+  assert.deepEqual(takeDirectory("dir:none ask robin about schedulers"), { text: "ask robin about schedulers", directory: "none" });
   for (const text of ["fix the bug in web", "the dir: is wrong", "see http://x.dev/dir:web", "repo: the thing"])
     assert.deepEqual(takeDirectory(text), { text }, text);
 });
@@ -51,8 +51,8 @@ test("dir: or repo: names a request's directory, wherever it sits, and comes out
 test("a named directory is one this machine has, a repo to clone, or neither, with close names", () => {
   assert.deepEqual(resolveDirectory("WEB", projects), { project: "web" });
   assert.deepEqual(resolveDirectory("none", projects), { project: ".none" });
-  assert.deepEqual(resolveDirectory("kevin/shieldy", projects), { project: "shieldy" }, "a repo this machine has works in its copy");
-  assert.deepEqual(resolveDirectory("https://github.com/kevin/autotrader", projects), { clone: "kevin/autotrader" });
+  assert.deepEqual(resolveDirectory("sam/shieldy", projects), { project: "shieldy" }, "a repo this machine has works in its copy");
+  assert.deepEqual(resolveDirectory("https://github.com/sam/autotrader", projects), { clone: "sam/autotrader" });
   assert.deepEqual(resolveDirectory("shield", projects), { similar: ["shieldy"] });
   assert.deepEqual(resolveDirectory("agent", projects), { similar: ["agent-dock"] });
   assert.deepEqual(resolveDirectory("zzz", projects), { similar: [] });

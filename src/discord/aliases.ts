@@ -3,7 +3,7 @@ import { PROVIDERS } from "../agents/types.js";
 import type { Agent, Store } from "../store.js";
 
 /**
- * Each of a bot's agents gets a mentionable role, "@kpan-codex" for "kpan-agents", so people can
+ * Each of a bot's agents gets a mentionable role, "@nova-codex" for "nova-agents", so people can
  * address one agent directly from Discord's @ autocomplete. Only the bot itself holds them: that
  * marks whose agents they are for other bots, whatever they're called, and notifies no person.
  */
@@ -157,8 +157,8 @@ const ALIAS = /^(.+)-(claude|codex|antigravity)$/i;
 
 /**
  * The bot an alias role belongs to, for any bot in the server: the bot holding it, or, for bots
- * from before they held their own, the bot whose own role the name starts like ("@bub-codex" for
- * "bub-agents").
+ * from before they held their own, the bot whose own role the name starts like ("@rob-codex" for
+ * "rob-agents").
  */
 export function aliasBot(
   guild: Pick<Guild, "roles"> & { members?: Pick<Guild["members"], "cache"> },

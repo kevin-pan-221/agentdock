@@ -89,7 +89,7 @@ function localProse(line: string, options: FormatOptions): string {
     const name = escape(options.project);
     text = text.replace(new RegExp(String.raw`(?:/[\w.@~+-]+)+/(${name}(?:/[\w.@~+/-]*)?)(?=[\s"'\`),:;]|$)`, "g"), "$1");
   }
-  // A name only counts whole: "@nic" must not catch the start of "@nic-agents" or "@nic.pan".
+  // A name only counts whole: "@lee" must not catch the start of "@lee-agents" or "@lee.park".
   for (const { name, mention } of [...(options.mentions ?? [])].sort((a, b) => b.name.length - a.name.length))
     text = text.replace(new RegExp(String.raw`(^|[^\w<])@${escape(name)}(?![\w']|[-.]\w)`, "gi"), `$1${mention}`);
   return text;

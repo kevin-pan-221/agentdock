@@ -11,8 +11,8 @@ const NAME = /(?:^|[^\w<@])@([A-Za-z0-9_.-]{2,100})/g;
 const NEVER = new Set(["everyone", "here"]);
 
 /**
- * Agents sometimes copy Discord's raw syntax with a name where the ID goes ("<@bubby>"), which
- * Discord can't resolve; read it as "@bubby".
+ * Agents sometimes copy Discord's raw syntax with a name where the ID goes ("<@robin>"), which
+ * Discord can't resolve; read it as "@robin".
  */
 export function plainMentions(text: string): string {
   return text.replace(/<@!?([A-Za-z_.][\w.]{0,31})>/g, "@$1");
@@ -59,7 +59,7 @@ export class MemberNames {
     }
     try {
       const found = [...(await this.guild.members.search({ query: name, limit: 10 })).values()];
-      // Usernames often carry punctuation ("_bubby."), so compare letters and digits only; when
+      // Usernames often carry punctuation ("_robin."), so compare letters and digits only; when
       // Discord's own search finds exactly one person, that's who was meant.
       const wanted = plain(name);
       const member =

@@ -26,7 +26,7 @@ test("the terminal shows each turn and its steps, once per change of step; the f
   const logs = mkdtempSync(join(tmpdir(), "logs-"));
   const lines: string[] = [];
   const log = ownerLog(logs, (line) => lines.push(line), () => new Date("2026-11-29T15:04:05Z"));
-  log("turn start", { thread: "t1", agent: "codex", because: "another bot's agent", from: "nic-agents (another person's agent)", inARow: 2, directory: "autotrader" });
+  log("turn start", { thread: "t1", agent: "codex", because: "another bot's agent", from: "lee-agents (another person's agent)", inARow: 2, directory: "autotrader" });
   log("step", { thread: "t1", agent: "codex", step: "reading files" });
   log("step", { thread: "t1", agent: "codex", step: "reading files" });
   log("step", { thread: "t1", agent: "codex", step: "running tests" });
@@ -35,7 +35,7 @@ test("the terminal shows each turn and its steps, once per change of step; the f
   assert.deepEqual(
     lines.map((line) => line.slice(9)),
     [
-      "▶ codex starts in autotrader, from nic-agents (another person's agent) (hand-off 2 in a row)",
+      "▶ codex starts in autotrader, from lee-agents (another person's agent) (hand-off 2 in a row)",
       "  codex: reading files",
       "  codex: running tests",
       "■ codex done after 4m 12s, 2 steps",

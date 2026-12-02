@@ -15,12 +15,12 @@ function setup() {
   for (const provider of ["claude", "codex", "antigravity"] as const) store.saveAgent(agent(provider));
   store.setSetting("alias:g:codex", "601");
   store.setSetting("alias:g:claude", "602");
-  const context = { store, aliases: new Aliases(store, () => "kpan-agents") };
+  const context = { store, aliases: new Aliases(store, () => "nova-agents") };
   const roles = [
-    { id: "601", name: "kpan-codex", tags: null },
-    { id: "700", name: "kpan-agents", tags: { botId: "999" } },
-    { id: "800", name: "bub-agents", tags: { botId: "888" } },
-    { id: "801", name: "bub-codex", tags: null },
+    { id: "601", name: "nova-codex", tags: null },
+    { id: "700", name: "nova-agents", tags: { botId: "999" } },
+    { id: "800", name: "rob-agents", tags: { botId: "888" } },
+    { id: "801", name: "rob-codex", tags: null },
     { id: "900", name: "devs", tags: null },
   ];
   const interaction = (picked: { user?: { id: string; bot: boolean; toString(): string }; role?: { id: string; name: string } }) =>

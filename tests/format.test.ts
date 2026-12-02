@@ -40,15 +40,15 @@ test("local file links and paths start at the project", () => {
 
 test("@names become mentions, longest name first, and code is left alone", () => {
   const mentions = [
-    { name: "bubby", mention: "<@&2>" },
-    { name: "bub", mention: "<@&1>" },
-    { name: "kevin.pan", mention: "<@9>" },
+    { name: "robin", mention: "<@&2>" },
+    { name: "rob", mention: "<@&1>" },
+    { name: "sam.park", mention: "<@9>" },
   ];
-  assert.equal(toDiscord("@bubby please check, cc @kevin.pan.", { mentions }), "<@&2> please check, cc <@9>.");
-  assert.equal(toDiscord("Hey @Bub!", { mentions }), "Hey <@&1>!");
-  assert.equal(toDiscord("email me@bub.com", { mentions }), "email me@bub.com");
-  assert.equal(toDiscord("<@bubby> and <@!kevin.pan> and <@123>", { mentions }), "<@&2> and <@9> and <@123>", "raw mentions with names resolve; real ones stay");
-  assert.equal(toDiscord("```\n| a | b |\n|---|---|\n@bub\n```", { mentions }), "```\n| a | b |\n|---|---|\n@bub\n```");
+  assert.equal(toDiscord("@robin please check, cc @sam.park.", { mentions }), "<@&2> please check, cc <@9>.");
+  assert.equal(toDiscord("Hey @Rob!", { mentions }), "Hey <@&1>!");
+  assert.equal(toDiscord("email me@rob.com", { mentions }), "email me@rob.com");
+  assert.equal(toDiscord("<@robin> and <@!sam.park> and <@123>", { mentions }), "<@&2> and <@9> and <@123>", "raw mentions with names resolve; real ones stay");
+  assert.equal(toDiscord("```\n| a | b |\n|---|---|\n@rob\n```", { mentions }), "```\n| a | b |\n|---|---|\n@rob\n```");
 });
 
 test("remote URLs survive project path shortening in plain text, Markdown and autolinks", () => {
@@ -66,18 +66,18 @@ test("remote URLs survive project path shortening in plain text, Markdown and au
 });
 
 test("URLs keep @names and local-file links still shorten beside them", () => {
-  const url = "https://example.com/@nic/agentdock/issues/4";
-  assert.equal(toDiscord(`${url} [file](/home/amy/agentdock/src/a.ts#L3) @nic`, {
-    project: "agentdock", mentions: [{ name: "nic", mention: "<@1>" }],
+  const url = "https://example.com/@lee/agentdock/issues/4";
+  assert.equal(toDiscord(`${url} [file](/home/amy/agentdock/src/a.ts#L3) @lee`, {
+    project: "agentdock", mentions: [{ name: "lee", mention: "<@1>" }],
   }), `${url} \`agentdock/src/a.ts:3\` <@1>`);
 });
 
-test("a known @name never catches the start of a longer one, like @nic in @nic-agents", () => {
-  const mentions = [{ name: "nic", mention: "<@1>" }];
-  assert.equal(toDiscord("@nic-agents can you review? cc @nic", { mentions }), "@nic-agents can you review? cc <@1>");
-  assert.equal(toDiscord("thanks @nic.pan and @nic.", { mentions }), "thanks @nic.pan and <@1>.");
+test("a known @name never catches the start of a longer one, like @lee in @lee-agents", () => {
+  const mentions = [{ name: "lee", mention: "<@1>" }];
+  assert.equal(toDiscord("@lee-agents can you review? cc @lee", { mentions }), "@lee-agents can you review? cc <@1>");
+  assert.equal(toDiscord("thanks @lee.park and @lee.", { mentions }), "thanks @lee.park and <@1>.");
   assert.equal(
-    toDiscord("@nic-agents can you review? cc @nic", { mentions: [...mentions, { name: "nic-agents", mention: "<@2>" }] }),
+    toDiscord("@lee-agents can you review? cc @lee", { mentions: [...mentions, { name: "lee-agents", mention: "<@2>" }] }),
     "<@2> can you review? cc <@1>",
   );
 });

@@ -60,39 +60,39 @@ function fakeThread() {
 test("a card is answered by its audience replying in the thread", async () => {
   const prompts = new Prompts();
   const t = fakeThread();
-  const decision = prompts.approval(t.channel, { agentName: "bub", userIds: ["kevin"] }, { title: "Run a command", detail: "npm test" }, new AbortController().signal);
+  const decision = prompts.approval(t.channel, { agentName: "rob", userIds: ["sam"] }, { title: "Run a command", detail: "npm test" }, new AbortController().signal);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(t.cards[0]?.content, "<@kevin>");
+  assert.equal(t.cards[0]?.content, "<@sam>");
 
   assert.equal(await prompts.answer(t.say("amy", "yes")), false, "not for Amy");
-  assert.equal(await prompts.answer(t.say("kevin", "hmm")), true);
+  assert.equal(await prompts.answer(t.say("sam", "hmm")), true);
   assert.match(t.replies[0] ?? "", /yes.*no.*always/);
-  assert.equal(await prompts.answer(t.say("kevin", "always")), true);
+  assert.equal(await prompts.answer(t.say("sam", "always")), true);
   assert.equal(await decision, "allow_for_task");
-  assert.match(t.cards[0]!.edits[0]![0]!.data.footer?.text ?? "", /Approved for the rest of this task — kevin/);
-  assert.equal(await prompts.answer(t.say("kevin", "yes")), false, "nothing left waiting");
+  assert.match(t.cards[0]!.edits[0]![0]!.data.footer?.text ?? "", /Approved for the rest of this task — sam/);
+  assert.equal(await prompts.answer(t.say("sam", "yes")), false, "nothing left waiting");
 });
 
 test("with two cards waiting, a Discord reply picks one; otherwise the newest", async () => {
   const prompts = new Prompts();
   const t = fakeThread();
   const signal = new AbortController().signal;
-  const first = prompts.questions(t.channel, { agentName: "bub", userIds: ["kevin"] }, [pick], signal);
-  const second = prompts.approval(t.channel, { agentName: "duckie", userIds: ["kevin"] }, { title: "Change files", detail: "a.ts" }, signal);
+  const first = prompts.questions(t.channel, { agentName: "rob", userIds: ["sam"] }, [pick], signal);
+  const second = prompts.approval(t.channel, { agentName: "duckie", userIds: ["sam"] }, { title: "Change files", detail: "a.ts" }, signal);
   await new Promise((resolve) => setImmediate(resolve));
-  await prompts.answer(t.say("kevin", "no"));
+  await prompts.answer(t.say("sam", "no"));
   assert.equal(await second, "deny");
-  await prompts.answer(t.say("kevin", "3", "card0"));
+  await prompts.answer(t.say("sam", "3", "card0"));
   assert.deepEqual(await first, { q: ["GPS"] });
 });
 
 test("a Discord reply to a card answers it, though Discord counts that reply as mentioning the bot", async () => {
   const prompts = new Prompts();
   const t = fakeThread();
-  const decision = prompts.approval(t.channel, { agentName: "Antigravity", userIds: ["bubby"] }, { title: "Run a command", detail: "ls -la shieldy" }, new AbortController().signal);
+  const decision = prompts.approval(t.channel, { agentName: "Antigravity", userIds: ["robin"] }, { title: "Run a command", detail: "ls -la shieldy" }, new AbortController().signal);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(await prompts.answer(t.say("bubby", "also check the tests", "agent-reply"), true), false, "a reply to the agent's message is a request");
-  assert.equal(await prompts.answer(t.say("bubby", "yes", "card0"), true), true);
+  assert.equal(await prompts.answer(t.say("robin", "also check the tests", "agent-reply"), true), false, "a reply to the agent's message is a request");
+  assert.equal(await prompts.answer(t.say("robin", "yes", "card0"), true), true);
   assert.equal(await decision, "allow");
 });
 
@@ -100,10 +100,10 @@ test("stopping the task cancels its waiting card", async () => {
   const prompts = new Prompts();
   const t = fakeThread();
   const abort = new AbortController();
-  const decision = prompts.approval(t.channel, { agentName: "bub", userIds: ["kevin"] }, { title: "Run a command", detail: "rm -rf build" }, abort.signal);
+  const decision = prompts.approval(t.channel, { agentName: "rob", userIds: ["sam"] }, { title: "Run a command", detail: "rm -rf build" }, abort.signal);
   await new Promise((resolve) => setImmediate(resolve));
   abort.abort();
   assert.equal(await decision, "deny");
   assert.match(t.cards[0]!.edits[0]![0]!.data.footer?.text ?? "", /Cancelled/);
-  assert.equal(await prompts.answer(t.say("kevin", "yes")), false);
+  assert.equal(await prompts.answer(t.say("sam", "yes")), false);
 });

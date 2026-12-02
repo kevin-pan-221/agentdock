@@ -29,13 +29,13 @@ export const COMMANDS = [
       sub
         .setName("disable")
         .setDescription("Turn one agent off, keeping its setup (bot owner only)")
-        .addMentionableOption((option) => option.setName("agent").setDescription("The agent's @name, like @kpan-codex").setRequired(true)),
+        .addMentionableOption((option) => option.setName("agent").setDescription("The agent's @name, like @nova-codex").setRequired(true)),
     )
     .addSubcommand((sub) =>
       sub
         .setName("enable")
         .setDescription("Turn an agent back on (bot owner only)")
-        .addMentionableOption((option) => option.setName("agent").setDescription("The agent's @name, like @kpan-codex").setRequired(true)),
+        .addMentionableOption((option) => option.setName("agent").setDescription("The agent's @name, like @nova-codex").setRequired(true)),
     )
     .addSubcommand((sub) =>
       sub

@@ -30,8 +30,8 @@ export function leadingMentions(content: string): string[] {
 
 /**
  * A request as an agent should read it. The agents it's addressed to come off its start (and
- * end, for "review this @kpan-codex"); every other mention becomes a name the agent can read
- * and write back, "@bubby" or "@kpan-antigravity", instead of "<@2986…>" or nothing at all.
+ * end, for "review this @nova-codex"); every other mention becomes a name the agent can read
+ * and write back, "@robin" or "@nova-antigravity", instead of "<@3141…>" or nothing at all.
  */
 export function readableRequest(content: string, addressed: Set<string>, name: (token: string) => string | undefined): string {
   let text = content;

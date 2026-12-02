@@ -4,10 +4,10 @@ import { Collection } from "discord.js";
 import { leadingMentions, readableRequest } from "../src/discord/mentions.js";
 
 const names: Record<string, string> = {
-  "<@&601>": "@kpan-codex",
-  "<@&602>": "@kpan-antigravity",
-  "<@298637267046760450>": "@bubby",
-  "<@111>": "@kpan-agents",
+  "<@&601>": "@nova-codex",
+  "<@&602>": "@nova-antigravity",
+  "<@314159265358979323>": "@robin",
+  "<@111>": "@nova-agents",
   "<#900>": "#general",
 };
 const name = (token: string) => names[token];
@@ -23,16 +23,16 @@ test("the mentions before the first word are who a message is for", () => {
 test("an agent named mid-request stays in the text by name, instead of disappearing", () => {
   assert.equal(
     readableRequest("<@&601> can you work with <@&602> to review the PRs in shieldy", new Set(["<@&601>"]), name),
-    "can you work with @kpan-antigravity to review the PRs in shieldy",
+    "can you work with @nova-antigravity to review the PRs in shieldy",
   );
 });
 
 test("people become names the agent can write back, never raw IDs", () => {
   assert.equal(
-    readableRequest("<@&601> can you quiz <@298637267046760450> on virtual memory", new Set(["<@&601>"]), name),
-    "can you quiz @bubby on virtual memory",
+    readableRequest("<@&601> can you quiz <@314159265358979323> on virtual memory", new Set(["<@&601>"]), name),
+    "can you quiz @robin on virtual memory",
   );
-  assert.equal(readableRequest("<@298637267046760450> <@&601> ask him in <#900>", new Set(["<@&601>"]), name), "@bubby @kpan-codex ask him in #general", "only addressed agents come off");
+  assert.equal(readableRequest("<@314159265358979323> <@&601> ask him in <#900>", new Set(["<@&601>"]), name), "@robin @nova-codex ask him in #general", "only addressed agents come off");
 });
 
 test("addressed agents come off the start and the end, with what joins them", () => {
@@ -55,19 +55,19 @@ test("a message addresses an agent when it mentions a bot or an agent's @name, o
   const message = (users: { bot: boolean }[], roles: { name: string; tags?: { botId?: string } }[] = [], repliedUser?: { bot: boolean }) =>
     ({ mentions: { users: new Collection(users.map((user, index) => [String(index), user])), roles: new Collection(roles.map((role, index) => [String(index), role])), repliedUser } }) as never;
   assert.equal(addressesAgent(message([{ bot: true }])), true);
-  assert.equal(addressesAgent(message([], [{ name: "kpan-codex" }])), true);
+  assert.equal(addressesAgent(message([], [{ name: "nova-codex" }])), true);
   assert.equal(addressesAgent(message([], [], { bot: true })), true);
   assert.equal(addressesAgent(message([{ bot: false }], [{ name: "devs" }])), false, "talking to people isn't asking an agent");
 });
 
 test("the lead of several @mentioned agents is told the others wait for its brief", async () => {
   const { teamNote } = await import("../src/discord/mentions.js");
-  const names: Record<string, string> = { "<@&1>": "@kpan-antigravity", "<@&2>": "@bubby-antigravity" };
+  const names: Record<string, string> = { "<@&1>": "@nova-antigravity", "<@&2>": "@robin-antigravity" };
   const name = (token: string) => names[token];
   const team = ["<@&1>", "<@&2>"];
   assert.equal(
     teamNote(team, new Set(["<@&1>"]), name),
-    "\n\n(Also asked: @bubby-antigravity. You lead, and they wait for you: start your reply by mentioning each with a distinct part (what to do, why, what's known or tried, what to send back), then do your own share. If the work doesn't split into independent parts, do it yourself and give them a review or check instead. You own the result: name the branch where the work lands, merge theirs into it once a report names a pushed commit and a passing check, and finish with one summary for the person. Ask for the same work twice only to verify it.)",
+    "\n\n(Also asked: @robin-antigravity. You lead, and they wait for you: start your reply by mentioning each with a distinct part (what to do, why, what's known or tried, what to send back), then do your own share. If the work doesn't split into independent parts, do it yourself and give them a review or check instead. You own the result: name the branch where the work lands, merge theirs into it once a report names a pushed commit and a passing check, and finish with one summary for the person. Ask for the same work twice only to verify it.)",
   );
   assert.equal(teamNote(team, new Set(["<@&2>"]), name), "", "a helper starts from the lead's brief instead");
   assert.equal(teamNote(["<@&1>"], new Set(["<@&1>"]), name), "", "alone, nothing to add");
@@ -76,7 +76,7 @@ test("the lead of several @mentioned agents is told the others wait for its brie
 test("a thread's title is its request's first line, without the mentions it opens with", async () => {
   const { threadTitle } = await import("../src/discord/mentions.js");
   assert.equal(threadTitle("<@&1> <@&2> can you test the integration?\nmore", "New task"), "can you test the integration?");
-  assert.equal(threadTitle("@kpan-codex @bubby-agents, @nic-agents: fix the build", "New task"), "fix the build");
+  assert.equal(threadTitle("@nova-codex @robin-agents, @lee-agents: fix the build", "New task"), "fix the build");
   assert.equal(threadTitle("review this with @amy", "New task"), "review this with @amy", "a name later on stays");
   assert.equal(threadTitle("<@&1>", "New task"), "New task");
 });

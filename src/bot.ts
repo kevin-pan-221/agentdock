@@ -212,7 +212,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     const unplaced = message.mentions.roles.some((role) => !role.tags?.botId && isAliasName(role.name) && !aliases.agentFor(role.guild.id, role.id) && !aliasBot(role.guild, role));
     if (unplaced) await refreshBots(message.guild);
     const to = addressing(message);
-    // "@kpan-codex": a role standing for one of this bot's agents, which goes straight to it.
+    // "@nova-codex": a role standing for one of this bot's agents, which goes straight to it.
     const named = to.tokens
       .map((token) => store.agent(aliases.agentFor(message.guild!.id, /^<@&(\d+)>$/.exec(token)?.[1] ?? "") ?? ""))
       .filter((agent): agent is Agent => Boolean(agent));
@@ -252,7 +252,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         }
         if (!mentioned) return;
         requester = { id: message.author.id, member: message.member };
-        // "@me settings" or "@kpan-codex settings": anyone may ask; the panel shows each person what's theirs to see.
+        // "@me settings" or "@nova-codex settings": anyone may ask; the panel shows each person what's theirs to see.
         if (parseIntent(readableRequest(message.content, new Set(to.tokens), () => undefined))?.kind === "settings")
           return void (await panel.offer(message, named.length === 1 ? named[0] : undefined));
       }
@@ -422,7 +422,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
 
   /**
    * Which agents a message addresses: every agent @mentioned, in order, so the first named leads
-   * ("@kpan-codex work with @bubby-antigravity" starts both). `mine` are the ones that are this
+   * ("@nova-codex work with @robin-antigravity" starts both). `mine` are the ones that are this
    * bot's; `bots` (lowest ID first) are the bots behind them, one of which opens a shared thread.
    * `opened` says the message starts with a mention, so a Discord reply isn't read as one to us.
    */
@@ -442,7 +442,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     return { tokens, mine: tokens.filter((token) => botOf(token) === client.user!.id), bots, opened: leading.length > 0 };
   }
 
-  /** A mention as an agent should read it: "@bubby", "@kpan-antigravity", "#general". */
+  /** A mention as an agent should read it: "@robin", "@nova-antigravity", "#general". */
   function mentionName(message: Message, token: string): string | undefined {
     const id = /\d+/.exec(token)?.[0] ?? "";
     if (token.startsWith("<@&")) return message.mentions.roles.get(id) && `@${message.mentions.roles.get(id)!.name}`;

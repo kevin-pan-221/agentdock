@@ -86,10 +86,10 @@ test("code blocks are never cut at a blank line inside them", () => {
 test("notes stand on their own line and the shaping runs on what's posted", async () => {
   const { sent, sink } = recorder();
   const reply = new ChatReply(sink, 60_000, (text) => text.toUpperCase());
-  reply.note("In web, where bub worked last.");
+  reply.note("In web, where rob worked last.");
   reply.append("on it");
   await reply.finish();
-  assert.deepEqual(sent, ["-# IN WEB, WHERE BUB WORKED LAST.", "ON IT"]);
+  assert.deepEqual(sent, ["-# IN WEB, WHERE ROB WORKED LAST.", "ON IT"]);
 });
 
 test("an [attach: …] line becomes a file on that paragraph's message; in code it's just text", async () => {
