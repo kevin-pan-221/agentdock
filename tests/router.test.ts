@@ -1071,7 +1071,7 @@ test("the bot's status shows each agent that's on and the directory it works in"
   assert.equal(h.router.activity(), "No agents turned on");
 });
 
-test("in a voice channel, the bot says when an agent needs someone, finishes or can't finish, and where", async () => {
+test("in a voice channel, the bot reads out approvals and says when an agent finishes or can't, and where", async () => {
   const h = harness(["shieldy-web"]);
   const said: string[] = [];
   h.router.onSpeak = (guildId, line) => void said.push(`${guildId}: ${line}`);
@@ -1091,7 +1091,7 @@ test("in a voice channel, the bot says when an agent needs someone, finishes or 
   for (let i = 0; i < 3; i++) await h.settle();
   const guild = h.thread.guildId;
   assert.deepEqual(said, [
-    `${guild}: amy's Codex needs you in shieldy web.`,
+    `${guild}: amy's Codex wants to run npm test in shieldy web. Yes, no, or always?`,
     `${guild}: amy's Codex is done in shieldy web.`,
     `${guild}: amy's Codex couldn't finish in shieldy web.`,
   ], "a stop is said by no one");

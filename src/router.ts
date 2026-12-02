@@ -36,6 +36,7 @@ import { directoryLabel, directoryQuestion, LISTED, NO_DIRECTORY, readDirectoryA
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
+import { spokenApproval, spokenOutcome, spokenQuestions } from "./voice/lines.js";
 import { checkInText, helperState, type HelperState } from "./checkins.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
@@ -49,12 +50,6 @@ const CONTEXT_CHARS = 12_000;
  * each other, or another bot's agents bringing them in), the chain waits for a person.
  */
 export const MAX_HANDOFFS = 25;
-
-/** What the bot says aloud about an agent's turn: its name, the moment, and where. Never what it wrote. */
-export function spokenLine(agent: string, project: string, moment: "done" | "failed" | "needs you"): string {
-  const where = project === NO_DIRECTORY ? "" : ` in ${project.replace(/[-_.]+/g, " ")}`;
-  return `${agent} ${moment === "done" ? "is done" : moment === "failed" ? "couldn't finish" : "needs you"}${where}.`;
-}
 /** A follow-up this soon after a turn starts, before any step, restarts the turn with both messages. */
 const RESTART_WITHIN_MS = 20_000;
 /** Past this, whoever asked gets pinged when the agent finishes, so they can walk away. */
@@ -1082,12 +1077,13 @@ export class Router {
     const typingTimer = setInterval(typing, 8_000);
     typingTimer.unref();
     const audience = (userIds: string[]) => ({ agentName: agent.name, userIds: [...new Set(userIds)] });
-    const waitForPerson = async <T>(ask: () => Promise<T>): Promise<T> => {
+    /** Waits on a person's answer to a card; `spoken` is the card read out, for a voice call. */
+    const waitForPerson = async <T>(ask: () => Promise<T>, spoken: string): Promise<T> => {
       await reply.flush();
       await save("waiting");
       waitingForPerson = true;
       card.waiting(true);
-      this.onSpeak?.(thread.guildId, spokenLine(agent.name, project, "needs you"));
+      this.onSpeak?.(thread.guildId, spoken);
       try {
         return await ask();
       } finally {
@@ -1133,13 +1129,15 @@ export class Router {
           // The card must show what will run, but paths start at the directory, as in replies.
           const shown = { ...request, detail: toDiscord(request.detail, { project: session.project === NO_DIRECTORY ? undefined : session.project }) };
           const asked = Date.now();
-          return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId, ping.userId]), shown, signal)).then((decision) => {
+          return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId, ping.userId]), shown, signal), spokenApproval(agent.name, project, shown)).then((decision) => {
             this.log("approval", { thread: thread.id, agent: agent.id, kind: request.kind, decision, waitedMs: Date.now() - asked });
             return decision;
           });
         },
         ask: (questions, signal) =>
-          over ? Promise.resolve({}) : waitForPerson(() => this.prompts.questions(thread, audience([ping.userId, agent.ownerId]), questions, signal)),
+          over
+            ? Promise.resolve({})
+            : waitForPerson(() => this.prompts.questions(thread, audience([ping.userId, agent.ownerId]), questions, signal), spokenQuestions(agent.name, questions)),
       },
     });
     const result = await untilStopped(working, turn.abort.signal, STOP_GRACE_MS, { status: "interrupted", sessionId: session.sessionId });
@@ -1163,7 +1161,7 @@ export class Router {
     if (turn.restarting) await card.discard();
     else await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took);
     // A stop is someone's own doing, so only finishing and failing are said aloud.
-    if (!turn.restarting && result.status !== "interrupted") this.onSpeak?.(thread.guildId, spokenLine(agent.name, project, result.status === "completed" ? "done" : "failed"));
+    if (!turn.restarting && result.status !== "interrupted") this.onSpeak?.(thread.guildId, spokenOutcome(agent.name, project, result.status === "completed" ? "done" : "failed"));
     this.active.delete(key);
     this.onBusyChange?.();
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
