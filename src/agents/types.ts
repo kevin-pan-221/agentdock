@@ -34,8 +34,16 @@ export interface TurnHandlers {
   onModel?(model: string): void;
   /** A one-line summary of a tool call, e.g. "Running `npm test`". */
   onActivity(summary: string): void;
+  /** A picture a browser tool returned, such as a screenshot of the page the agent is on. */
+  onImage?(image: ToolImage): void;
   approve(request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision>;
   ask(questions: Question[], signal: AbortSignal): Promise<Answers>;
+}
+
+/** An image from a tool's result, decoded. */
+export interface ToolImage {
+  data: Buffer;
+  mediaType: string;
 }
 
 export interface TurnResult {

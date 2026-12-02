@@ -4,12 +4,13 @@ import { test } from "node:test";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeRunner } from "../src/agents/claude.js";
 import { CodexAppServer, CodexRunner } from "../src/agents/codex.js";
-import type { ApprovalRequest, TurnHandlers } from "../src/agents/types.js";
+import type { ApprovalRequest, ToolImage, TurnHandlers } from "../src/agents/types.js";
 
 function recorder(decision: "allow" | "allow_for_task" | "deny" = "allow") {
-  const log = { text: "", activity: [] as string[], approvals: [] as ApprovalRequest[] };
+  const log = { text: "", activity: [] as string[], approvals: [] as ApprovalRequest[], images: [] as ToolImage[] };
   const handlers: TurnHandlers = {
     onText: (delta) => void (log.text += delta),
+    onImage: (image) => void log.images.push(image),
     onActivity: (line) => void log.activity.push(line),
     approve: async (request) => {
       log.approvals.push(request);
@@ -77,6 +78,7 @@ test("CodexRunner runs a turn over the app-server protocol", async () => {
     assert.match(again.log.text, /^resumes=1 /, "no second resume");
     assert.deepEqual(log.activity, ["Running `ls`"]);
     assert.deepEqual(log.approvals, [{ title: "Run a command", kind: "command", detail: "ls", reason: "look" }]);
+    assert.deepEqual(log.images.map((image) => image.data.toString()), ["screen"], "the browser's screenshot; the other tool's picture stays out");
   } finally {
     await runner.close();
   }
@@ -167,4 +169,28 @@ test("Claude Code's not-signed-in errors become an instruction for the machine's
   for (const error of ["Not logged in · Please run /login", "Invalid API key · Please run /login", "OAuth token has expired"])
     assert.match(explainError(error), /run `claude` in a terminal there, type \/login/, error);
   assert.equal(explainError("Something else broke"), "Something else broke");
+});
+
+test("ClaudeRunner passes on a browser's screenshots, not other tools' images", async () => {
+  const picture = (data: string) => ({ type: "image", source: { type: "base64", media_type: "image/png", data } });
+  const runner = new ClaudeRunner(undefined, () =>
+    (async function* () {
+      yield fake({
+        type: "assistant",
+        parent_tool_use_id: null,
+        session_id: "s1",
+        message: { content: [{ type: "tool_use", id: "u1", name: "mcp__playwright__browser_take_screenshot", input: {} }, { type: "tool_use", id: "u2", name: "Read", input: { file_path: "logo.png" } }] },
+      });
+      yield fake({
+        type: "user",
+        parent_tool_use_id: null,
+        session_id: "s1",
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "u1", content: [picture("c2NyZWVu")] }, { type: "tool_result", tool_use_id: "u2", content: [picture("bG9nbw==")] }] },
+      });
+      yield fake({ type: "result", subtype: "success", is_error: false, result: "done", session_id: "s1" });
+    })(),
+  );
+  const { log, handlers } = recorder();
+  await runner.runTurn({ sessionId: null, cwd: "/tmp", prompt: "go", handlers, signal: new AbortController().signal });
+  assert.deepEqual(log.images.map((image) => image.data.toString()), ["screen"]);
 });

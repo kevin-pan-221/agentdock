@@ -68,6 +68,9 @@ const toSession = (row: SessionRow): Session => ({
   seenMessageId: row.seen_message_id,
 });
 
+/** The setting that's "1" when agents' browser screenshots show on their cards. */
+export const SCREENSHOTS_SETTING = "screenshots";
+
 /** Local state: settings, this bot's agents, each agent's work per thread, and (for the central bot) alert hooks. */
 export class Store {
   private readonly db: DatabaseSync;

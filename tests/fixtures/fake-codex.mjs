@@ -35,6 +35,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     send({ id: 100, method: "item/commandExecution/requestApproval", params: { threadId: "t1", command: "ls", reason: "look" } });
   } else if (message.id === 100) {
     send({ method: "item/agentMessage/delta", params: { threadId: "t1", delta: `decision=${message.result.decision}` } });
+    // A browser screenshot, then a picture from a tool that isn't a browser.
+    for (const [server, tool] of [["playwright", "browser_take_screenshot"], ["figma", "get_image"]])
+      send({ method: "item/completed", params: { threadId: "t1", item: { type: "mcpToolCall", id: tool, server, tool, status: "completed", result: { content: [{ type: "image", data: "c2NyZWVu", mimeType: "image/png" }, { type: "text", text: "ok" }] } } } });
     send({ method: "turn/completed", params: { threadId: "t1", turn: { id: "u1", status: "completed", error: null } } });
   }
 });

@@ -38,7 +38,7 @@ So agents can push without a password prompt, sign in to GitHub once with `gh au
 
 ## Settings
 
-`@nova-agents settings` or `/agents settings`: who can use the bot (or each agent), what agents may do (Read only, Ask first, Edits OK, Full), and each agent's model. `/agents rename`, `/agents disable` and `/agents enable` manage the agents; `/help` lists the rest.
+`@nova-agents settings` or `/agents settings`: who can use the bot (or each agent), what agents may do (Read only, Ask first, Edits OK, Full), each agent's model, and whether agents' browser screenshots show on their cards (off by default, since pictures can't be masked). `/agents rename`, `/agents disable` and `/agents enable` manage the agents; `/help` lists the rest.
 
 `/alerts connect` posts a GitHub repo's pull requests, issues and commits to a channel.
 

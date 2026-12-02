@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
+import { isBrowserTool, mcpImages } from "./images.js";
 import {
   clip,
   type AgentRunner,
@@ -252,7 +253,10 @@ export class CodexRunner implements AgentRunner {
             wroteText = true;
             handlers.onText(params.delta);
           } else if (method === "item/completed") {
-            if ((params.item as Json | undefined)?.type === "agentMessage" && wroteText) needsBreak = true;
+            const item = (params.item ?? {}) as Json;
+            if (item.type === "agentMessage" && wroteText) needsBreak = true;
+            else if (item.type === "mcpToolCall" && handlers.onImage && isBrowserTool(`${String(item.server)}.${String(item.tool)}`))
+              for (const image of mcpImages(item.result)) handlers.onImage(image);
           } else if (method === "item/started") {
             const item = (params.item ?? {}) as Json;
             if (item.type === "commandExecution" && typeof item.command === "string")

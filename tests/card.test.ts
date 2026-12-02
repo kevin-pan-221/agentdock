@@ -38,3 +38,31 @@ test("while working, the card's footer shows the latest step, how many, and for 
   assert.equal(progressLine("", 0, 45_000), "Thinking · 45s");
   assert.equal(progressLine("looking something up online", 2, 130_000), "Looking something up online · 2 steps · 2m 10s");
 });
+
+test("a browser screenshot shows on the card at most every 10 seconds, and stays with the outcome", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
+  const uploads: { image?: string; files: string[]; data: string[] }[] = [];
+  const record = (embed: EmbedBuilder, files: { name: string; attachment: Buffer }[] = []) =>
+    void uploads.push({ image: embed.data.image?.url, files: files.map((file) => file.name), data: files.map((file) => file.attachment.toString()) });
+  const channel: CardChannel = {
+    send: async ({ embeds, files }) => {
+      record(embeds[0]!, files);
+      return { edit: async ({ embeds: next, files: sent }: { embeds: EmbedBuilder[]; files?: { name: string; attachment: Buffer }[] }) => record(next[0]!, sent), delete: async () => {} } as unknown as Message;
+    },
+  };
+  const card = new WorkingCard(channel, { agent: "Codex", model: "gpt-6", project: "web" });
+  await card.start();
+  const shot = (text: string, mediaType = "image/png") => card.screenshot({ data: Buffer.from(text), mediaType });
+  shot("first");
+  t.mock.timers.tick(3_000);
+  assert.deepEqual(uploads.at(-1), { image: "attachment://screen.png", files: ["screen.png"], data: ["first"] });
+  shot("second");
+  shot("third");
+  t.mock.timers.tick(3_000);
+  assert.equal(uploads.length, 2, "not yet: the last upload was 3s ago");
+  t.mock.timers.tick(7_000);
+  assert.deepEqual(uploads.at(-1)?.data, ["third"], "only the latest goes up");
+  shot("not a picture we post", "image/svg+xml");
+  await card.end("done", "1m");
+  assert.deepEqual(uploads.at(-1), { image: "attachment://screen.png", files: ["screen.png"], data: ["third"] });
+});

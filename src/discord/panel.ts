@@ -15,7 +15,7 @@ import {
 } from "discord.js";
 import type { Audience } from "../access.js";
 import { LEVEL_NAMES, LEVELS, type Level, type ModelOption, type Usage } from "../agents/types.js";
-import type { Agent } from "../store.js";
+import { SCREENSHOTS_SETTING, type Agent } from "../store.js";
 import { agentNames, type CommandContext } from "./commands.js";
 
 type Row = ActionRowBuilder<MessageActionRowComponentBuilder>;
@@ -96,6 +96,8 @@ export class AgentsPanel {
     else if (action === "roles" && interaction.isRoleSelectMenu()) access.set("allowedRoles", interaction.values);
     else if (action === "people" && interaction.isUserSelectMenu())
       access.set("allowedUsers", interaction.values.filter((id) => !interaction.users.get(id)?.bot));
+    else if (action === "screenshots" && interaction.isButton())
+      store.setSetting(SCREENSHOTS_SETTING, store.setting(SCREENSHOTS_SETTING) === "1" ? "0" : "1");
     else if (action === "home" && interaction.isButton()) {
       // Falls through to redraw the first screen.
     } else if (action === "models" && interaction.isButton()) {
@@ -171,6 +173,7 @@ export class AgentsPanel {
     const busy = agents.reduce((count, agent) => count + router.busyIn(agent).length, 0);
     const level = access.level;
     const capped = access.chosenLevel !== level;
+    const screenshots = store.setting(SCREENSHOTS_SETTING) === "1";
     const content = [
       `${this.context.me()} · ${agents.map((agent) => `${agent.name}${store.agentOff(agent.id) ? " (off)" : agent.id === chosen?.id ? " (default)" : ""}`).join(", ") || "no agents found on this machine"} · ${busy ? `🟡 working in ${busy} thread${busy === 1 ? "" : "s"}` : "🟢 ready"}`,
       names.length
@@ -184,6 +187,8 @@ export class AgentsPanel {
       }),
       `**What agents may do:** ${LEVEL_NAMES[level].label}${capped ? ` (capped on your machine; ${LEVEL_NAMES[access.chosenLevel].label} is set here)` : ""}`,
       "-# The same for everyone who can use it, you included. When something needs approval, you or whoever asked can answer.",
+      `**Browser screenshots:** ${screenshots ? "shown on agents' cards" : "off"}`,
+      "-# Screenshots aren't masked like text, so whatever the agent's browser shows, logged-in pages included, shows in the thread.",
       `-# ${versionLabel()}: restarting me updates me.`,
       ...channelNotes.map((note) => `-# ⚠️ ${note}`),
     ].join("\n");
@@ -208,6 +213,10 @@ export class AgentsPanel {
       row(
         new ButtonBuilder().setCustomId("panel:models").setLabel("Each agent…").setStyle(ButtonStyle.Secondary).setDisabled(!agents.length),
         new ButtonBuilder().setCustomId("panel:usage").setLabel("Usage").setStyle(ButtonStyle.Secondary).setDisabled(!agents.length),
+        new ButtonBuilder()
+          .setCustomId("panel:screenshots")
+          .setLabel(screenshots ? "Hide screenshots" : "Show screenshots")
+          .setStyle(ButtonStyle.Secondary),
       ),
     );
     return { content: content.slice(0, 1900), components: rows };

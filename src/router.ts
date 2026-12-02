@@ -30,7 +30,7 @@ type StatusTag = "New" | "Working" | "Needs you" | "Done" | "Stopped" | "Failed"
 import { threadSink } from "./discord/voices.js";
 import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
-import type { Agent, Session, SessionStatus, Store } from "./store.js";
+import { SCREENSHOTS_SETTING, type Agent, type Session, type SessionStatus, type Store } from "./store.js";
 import { parseIntent, type Intent } from "./intents.js";
 import { directoryLabel, directoryQuestion, LISTED, NO_DIRECTORY, readDirectoryAnswer, resolveDirectory, takeDirectory } from "./directories.js";
 import { toDiscord } from "./discord/format.js";
@@ -1101,6 +1101,10 @@ export class Router {
           if (over) return;
           firstWords ??= Date.now();
           reply.append(delta);
+        },
+        // Screenshots can't be masked like text, so they show only when the owner turns them on.
+        onImage: (image) => {
+          if (!over && this.store.setting(SCREENSHOTS_SETTING) === "1") card.screenshot(image);
         },
         // Tool calls stay out of the chat; "@agent status" reports them in plain words.
         onActivity: (summary) => {

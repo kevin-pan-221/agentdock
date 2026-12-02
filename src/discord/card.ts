@@ -1,8 +1,14 @@
 import { EmbedBuilder, type Message } from "discord.js";
+import type { ToolImage } from "../agents/types.js";
 import { NO_DIRECTORY } from "../directories.js";
 
+interface Upload {
+  attachment: Buffer;
+  name: string;
+}
+
 export interface CardChannel {
-  send(options: { embeds: EmbedBuilder[]; allowedMentions: { parse: [] } }): Promise<Message>;
+  send(options: { embeds: EmbedBuilder[]; files?: Upload[]; allowedMentions: { parse: [] } }): Promise<Message>;
 }
 
 const COLORS = { working: 0x5865f2, waiting: 0xf0b232, done: 0x23a55a, stopped: 0x80848e, failed: 0xda373c };
@@ -10,6 +16,11 @@ const COLORS = { working: 0x5865f2, waiting: 0xf0b232, done: 0x23a55a, stopped: 
 const EDIT_EVERY_MS = 3_000;
 /** A slow step (a long web search, a big build) still shows time passing, so it doesn't read as stuck. */
 const TICK_MS = 30_000;
+/** Each new screenshot is an upload, so the card shows the latest one at most this often. */
+const SCREENSHOT_EVERY_MS = 10_000;
+/** Bigger pictures than this are skipped rather than risk Discord refusing the edit. */
+const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
+const SCREENSHOT_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 const STARTING = 'Follow-ups wait until this finishes · mention me with "stop" to interrupt';
 
 /** The card's footer while it works: the latest step, how many, and for how long. */
@@ -39,6 +50,10 @@ export class WorkingCard {
   private ticker: NodeJS.Timeout | undefined;
   private readonly startedAt = Date.now();
   private ended = false;
+  /** The latest browser screenshot, and whether the card hasn't shown it yet. */
+  private screen: Upload | undefined;
+  private screenIsNew = false;
+  private lastScreen = 0;
 
   constructor(
     private readonly channel: CardChannel,
@@ -75,6 +90,15 @@ export class WorkingCard {
     this.schedule();
   }
 
+  /** What the agent's browser shows now; the card keeps only the latest. */
+  screenshot(image: ToolImage) {
+    const extension = SCREENSHOT_TYPES[image.mediaType];
+    if (!extension || image.data.length > MAX_SCREENSHOT_BYTES) return;
+    this.screen = { attachment: image.data, name: `screen.${extension}` };
+    this.screenIsNew = true;
+    this.schedule(false, this.lastScreen + SCREENSHOT_EVERY_MS);
+  }
+
   waiting(isWaiting: boolean) {
     this.embed.setColor(isWaiting ? COLORS.waiting : COLORS.working).setTitle(isWaiting ? "Waiting for an answer" : "Working");
     this.schedule(true);
@@ -92,9 +116,12 @@ export class WorkingCard {
       .setFooter({ text: `${took}${steps}${outcome === "done" ? " · mention me to continue" : ""}` });
     // The outcome goes below the reply, where people are reading, and the working card above it
     // goes away. If posting fails, the working card shows the outcome instead.
-    const finished = await this.channel.send({ embeds: [outcomeCard], allowedMentions: { parse: [] } }).catch(() => undefined);
+    // The last screenshot stays with the outcome, since the working card that showed it goes.
+    const files = this.screen ? [this.screen] : [];
+    if (this.screen) outcomeCard.setImage(`attachment://${this.screen.name}`);
+    const finished = await this.channel.send({ embeds: [outcomeCard], files, allowedMentions: { parse: [] } }).catch(() => undefined);
     if (finished) await this.message?.delete().catch(() => {});
-    else await this.message?.edit({ embeds: [outcomeCard] }).catch(() => {});
+    else await this.message?.edit({ embeds: [outcomeCard], files, attachments: [] }).catch(() => {});
   }
 
   /** Removes the card without an outcome, for a turn that starts over at once. */
@@ -105,9 +132,10 @@ export class WorkingCard {
     await this.message?.delete().catch(() => {});
   }
 
-  private schedule(now = false) {
+  /** Edits the card soon: at once, or once edits (and, for a screenshot, `notBefore`) allow. */
+  private schedule(now = false, notBefore = 0) {
     if (this.ended || this.pending) return;
-    const wait = now ? 0 : Math.max(0, this.lastEdit + EDIT_EVERY_MS - Date.now());
+    const wait = now ? 0 : Math.max(0, this.lastEdit + EDIT_EVERY_MS - Date.now(), notBefore - Date.now());
     this.pending = setTimeout(() => {
       this.pending = undefined;
       if (this.ended) return;
@@ -115,7 +143,15 @@ export class WorkingCard {
       const elapsed = Date.now() - this.startedAt;
       // The hint stays until there's progress to show in its place.
       if (this.step || elapsed >= TICK_MS) this.embed.setFooter({ text: progressLine(this.step, this.steps, elapsed) });
-      void this.message?.edit({ embeds: [this.embed] }).catch(() => {});
+      const screen = this.screenIsNew && Date.now() - this.lastScreen >= SCREENSHOT_EVERY_MS ? this.screen : undefined;
+      if (screen) {
+        this.screenIsNew = false;
+        this.lastScreen = Date.now();
+        this.embed.setImage(`attachment://${screen.name}`);
+      }
+      // `attachments: []` drops the previous screenshot as the new one goes up.
+      void this.message?.edit({ embeds: [this.embed], ...(screen ? { files: [screen], attachments: [] } : {}) }).catch(() => {});
+      if (this.screenIsNew) this.schedule(false, this.lastScreen + SCREENSHOT_EVERY_MS);
     }, wait);
     this.pending.unref?.();
   }

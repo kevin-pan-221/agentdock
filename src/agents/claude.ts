@@ -1,5 +1,6 @@
 import type { CanUseTool, Options, PermissionMode, PermissionResult, PermissionUpdate, Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeSdk } from "./claudeSdk.js";
+import { isBrowserTool } from "./images.js";
 import { clip, type AgentRunner, type ModelOption, type Question, type TurnOptions, type TurnResult, type Usage } from "./types.js";
 
 const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -86,6 +87,8 @@ export class ClaudeRunner implements AgentRunner {
     const abort = () => abortController.abort();
     signal.addEventListener("abort", abort, { once: true });
     let session = sessionId;
+    /** Tool names by call, to tell a browser's screenshot from other images in results. */
+    const toolNames = new Map<string, string>();
 
     const canUseTool: CanUseTool = async (toolName, input, { signal: toolSignal, suggestions, decisionReason }) => {
       if (toolName === "AskUserQuestion") return answerQuestions(input, (questions) => handlers.ask(questions, toolSignal));
@@ -128,8 +131,16 @@ export class ClaudeRunner implements AgentRunner {
           if (event.type === "content_block_delta" && event.delta.type === "text_delta") handlers.onText(event.delta.text);
         } else if (message.type === "assistant" && message.parent_tool_use_id === null) {
           for (const block of message.message.content) {
+            if (block.type === "tool_use") toolNames.set(block.id, block.name);
             if (block.type === "tool_use" && block.name !== "AskUserQuestion")
               handlers.onActivity(activity(block.name, block.input as Record<string, unknown>));
+          }
+        } else if (message.type === "user" && message.parent_tool_use_id === null && handlers.onImage) {
+          const content = message.message.content;
+          for (const block of Array.isArray(content) ? content : []) {
+            if (block.type !== "tool_result" || !Array.isArray(block.content) || !isBrowserTool(toolNames.get(block.tool_use_id) ?? "")) continue;
+            for (const part of block.content)
+              if (part.type === "image" && part.source.type === "base64") handlers.onImage({ data: Buffer.from(part.source.data, "base64"), mediaType: part.source.media_type });
           }
         } else if (message.type === "result") {
           if (signal.aborted) return { status: "interrupted", sessionId: session };
