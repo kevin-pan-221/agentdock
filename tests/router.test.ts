@@ -1048,13 +1048,13 @@ test("stopping the work in a thread drops its check-ins", async () => {
   assert.ok(!h.sent.some((message) => /No word from/.test(message.content)));
 });
 
-test("the bot's status shows each agent that's on and the directory it works in", async () => {
+test("the bot's dot says free, working or waiting, and the line under its name says which agent works where", async () => {
   const h = harness(["api"]);
   const claude: Agent = { id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null };
   h.store.saveAgent(claude);
   let changes = 0;
   h.router.onBusyChange = () => void changes++;
-  assert.equal(h.router.activity(), "Claude Code: free · amy's Codex: free");
+  assert.deepEqual(h.router.presence(), { status: "online" }, "all free: a green dot and no line");
   await h.router.handle(
     { id: "500", author: { id: "amy" }, member: { roles: ["role"] }, channel: h.thread, reply: async () => {}, react: async () => {} } as unknown as Message,
     h.store.agent("codex")!,
@@ -1063,10 +1063,11 @@ test("the bot's status shows each agent that's on and the directory it works in"
     async () => h.thread as never,
   );
   await h.settle();
-  assert.equal(h.router.activity(), "Claude Code: free · amy's Codex: api");
-  assert.ok(changes > 0, "a turn starting refreshes the status");
-  h.store.setAgentOff("claude", true);
-  assert.equal(h.router.activity(), "amy's Codex: api", "agents turned off aren't listed");
+  assert.deepEqual(h.router.presence(), { status: "idle", watching: "amy's Codex in api" }, "free agents aren't listed");
+  assert.ok(changes > 0, "a turn starting refreshes it");
+  void h.turns[0]!.handlers.approve({ title: "Run a command", kind: "command", detail: "npm test" }, new AbortController().signal);
+  await h.settle();
+  assert.deepEqual(h.router.presence(), { status: "dnd", watching: "amy's Codex in api" }, "red while it waits on someone");
   h.store.setAgentOff("codex", true);
-  assert.equal(h.router.activity(), "No agents turned on");
+  assert.deepEqual(h.router.presence(), { status: "online" }, "agents turned off aren't counted");
 });

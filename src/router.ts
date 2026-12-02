@@ -495,22 +495,26 @@ export class Router {
   onBusyChange?: () => void;
 
   /**
-   * The bot's Discord status: each agent that's on and the directories it's working in. It shows
-   * in every server the bot is in, so it names directories, never threads or requests.
+   * The bot's Discord presence. The dot says how things stand: green when every agent is free,
+   * yellow while any works, red while one waits on someone. The line under its name (shown as
+   * "Watching …") says which agent works where, and is empty when none does. It shows in every
+   * server the bot is in, so it names directories, never threads or requests.
    */
-  activity(): string {
-    const agents = this.store.agents().filter((agent) => !this.store.agentOff(agent.id));
-    if (!agents.length) return "No agents turned on";
-    if (!this.host?.online) return "Machine offline";
-    const lines = agents.map((agent) => {
+  presence(): { status: "online" | "idle" | "dnd"; watching?: string } {
+    const agents = this.host?.online ? this.store.agents().filter((agent) => !this.store.agentOff(agent.id)) : [];
+    let waiting = false;
+    const busy = agents.flatMap((agent) => {
       const work = this.busyIn(agent).map((threadId) => {
         const session = this.store.session(threadId, agent.id);
-        const where = !session?.project || session.project === NO_DIRECTORY ? "a task" : session.project;
-        return session?.status === "waiting" ? `${where} (needs you)` : where;
+        if (session?.status === "waiting") waiting = true;
+        return !session?.project || session.project === NO_DIRECTORY ? undefined : session.project;
       });
-      return `${agent.name}: ${work.length ? [...new Set(work)].join(", ") : "free"}`;
+      if (!work.length) return [];
+      const places = [...new Set(work.filter((place) => place !== undefined))];
+      return [places.length ? `${agent.name} in ${places.join(" and ")}` : agent.name];
     });
-    return clip(lines.join(" · "), 128);
+    if (!busy.length) return { status: "online" };
+    return { status: waiting ? "dnd" : "idle", watching: clip(busy.join(" · "), 128) };
   }
 
   running(): string[] {
