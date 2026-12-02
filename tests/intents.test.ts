@@ -42,3 +42,10 @@ test("appreciation is recognized; requests that mention it aren't", () => {
   for (const text of ["thanks", "Thank you!", "ty", "nice work", "great job!!", "lgtm", "looks good to me", "👍", "❤️"]) assert.deepEqual(parseIntent(text), { kind: "thanks" }, text);
   for (const text of ["thanks, now add tests", "nice, can you also fix the CI", "looks good but rename the file"]) assert.equal(parseIntent(text), undefined, text);
 });
+
+test("join and leave bring the bot into a voice call and out, only as the whole message", () => {
+  for (const text of ["join", "join voice", "join the call", "come to vc"]) assert.deepEqual(parseIntent(text), { kind: "join" }, text);
+  for (const text of ["leave", "leave the call", "hang up", "disconnect"]) assert.deepEqual(parseIntent(text), { kind: "leave" }, text);
+  assert.equal(parseIntent("join the two tables on user id"), undefined);
+  assert.equal(parseIntent("leave a comment on the PR"), undefined);
+});
