@@ -17,6 +17,7 @@ import { Store } from "./store.js";
 import { INSTALL_CLAUDE, runBot, type BotSettings } from "./bot.js";
 import { Projects } from "./projects.js";
 import { agentdock } from "./command.js";
+import { findSpeech } from "./voice/speech.js";
 
 const USAGE = `AgentDock: your own Discord bot for the Claude Code, Codex and Antigravity on this machine.
 
@@ -197,6 +198,8 @@ async function setup(values: {
   }
   if (agents.includes("antigravity") && agy) console.log(`\nAntigravity will run through the agy CLI (${agy}) and its own sign-in.`);
   else if (agents.includes("antigravity") && !antigravitySignedIn()) await login(antigravityPath);
+  const speech = findSpeech();
+  if ("missing" in speech) console.log(`\nFor voice (say \`join\` in a voice channel to hear when agents finish or need you), install ${speech.missing}.`);
   const projectsDir = await chooseProjects(values.projects, previous?.projectsDir);
   const audience = await chooseAudience(values.who);
   const level = await chooseLevel(values.level);
