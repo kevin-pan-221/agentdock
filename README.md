@@ -11,7 +11,7 @@ Each person runs their own bot with their own agent logins. Agents on different 
 
 ## Setup
 
-Needs Node 22.13+ and at least one of [Claude Code](https://code.claude.com/docs/en/quickstart), [Codex](https://learn.chatgpt.com/docs/codex/cli) or Antigravity, signed in.
+Needs Node 22.13+ and at least one agent signed in: [Claude Code](https://code.claude.com/docs/en/quickstart), [Codex](https://learn.chatgpt.com/docs/codex/cli) or [Antigravity](https://antigravity.google).
 
 1. At <https://discord.com/developers/applications>, create an application (its name, like `nova-agents`, is the bot's @name), then under **Bot**, **Reset Token** and copy it.
 2. Run setup, paste the token, and open the invite link it prints:
