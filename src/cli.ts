@@ -62,6 +62,8 @@ export const BOT_PERMISSIONS = [
   PermissionFlagsBits.ReadMessageHistory,
   PermissionFlagsBits.EmbedLinks,
   PermissionFlagsBits.AttachFiles,
+  PermissionFlagsBits.Connect,
+  PermissionFlagsBits.Speak,
   PermissionFlagsBits.AddReactions,
   PermissionFlagsBits.ManageRoles,
   PermissionFlagsBits.ManageChannels,

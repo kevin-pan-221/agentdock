@@ -12,6 +12,9 @@ export type Intent =
   | { kind: "status" }
   /** The settings panel, for the bot or, said to one agent's @name, for that agent. */
   | { kind: "settings" }
+  /** Into or out of the voice channel the person is in, to hear when agents finish or need them. */
+  | { kind: "join" }
+  | { kind: "leave" }
   /** Shows the directory picker; a thread only moves by answering it. */
   | { kind: "switch" }
   | { kind: "create"; directory: string };
@@ -30,6 +33,8 @@ const PATTERNS: [RegExp, (match: RegExpMatchArray) => Intent][] = [
     () => ({ kind: "status" }),
   ],
   [/^(?:open )?(?:the |your )?(?:settings|permissions)$/i, () => ({ kind: "settings" })],
+  [/^(?:join|join (?:the |my |this )?(?:voice|call|vc)|come (?:to|into) (?:the |my )?(?:voice|call|vc))$/i, () => ({ kind: "join" })],
+  [/^(?:leave|leave (?:the )?(?:voice|call|vc)|hang up|disconnect)$/i, () => ({ kind: "leave" })],
   [
     new RegExp(String.raw`^(?:new|create|make)(?: a)?(?: new)? ${FOLDER}(?: called| named)? ${NAME}$`, "i"),
     (match) => ({ kind: "create", directory: match[1]! }),

@@ -34,6 +34,7 @@ So agents can push without a password prompt, sign in to GitHub once with `gh au
 - **Directory:** add `dir:web`, or `repo:owner/web` to clone it if needed. Otherwise the bot asks.
 - **Several agents:** `@nova-codex work with @amy-antigravity on this`. The first named leads, splits the work and gives you one summary; helpers push to their own branches.
 - **Approvals:** reply `yes`, `no` or `always`.
+- **Voice:** say `join` while you're in a voice channel, and the bot says when an agent finishes, can't finish, or needs you (never what it wrote). `leave` sends it away. Needs `ffmpeg`, and `espeak-ng` on Linux.
 - **Also:** `stop`, `status`, `settings`, `switch directory`, and files attached to a request.
 
 ## Settings

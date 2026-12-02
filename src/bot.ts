@@ -1,4 +1,6 @@
 import { versionLabel } from "./version.js";
+import { findSpeech } from "./voice/speech.js";
+import { Voice } from "./voice/voice.js";
 import { join } from "node:path";
 import {
   ActivityType,
@@ -115,7 +117,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
 
   const client = new Client({
     // Message content lets the bot read replies to its questions and the thread it's asked about.
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildVoiceStates],
     allowedMentions: { parse: [] },
   });
   const me = () => (client.user ? `<@${client.user.id}>` : "me");
@@ -123,6 +125,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const aliases = new Aliases(store, () => client.user?.username ?? "agents");
   const log = ownerLog(join(home, "logs"));
   const router = new Router(store, host, prompts, access, me, aliases, log);
+  const voice = new Voice(findSpeech(), log);
+  router.onSpeak = (guildId, line) => voice.say(guildId, line);
   // The status under the bot's name: its agents and where each is working. Changes settle for a few
   // seconds first, since Discord limits how often a bot may change it.
   let shownStatus: string | undefined;
@@ -190,6 +194,12 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   });
 
   client.on(Events.GuildCreate, (guild) => void joined(guild, true));
+  // Nobody left to hear it: the bot leaves the call too.
+  client.on(Events.VoiceStateUpdate, (before) => {
+    const channelId = voice.channelIn(before.guild.id);
+    const channel = channelId ? before.guild.channels.cache.get(channelId) : undefined;
+    if (channel?.isVoiceBased() && !channel.members.some((member) => !member.user.bot)) voice.leave(before.guild.id);
+  });
 
   /**
    * Commands, and an @name for each agent, in a server the bot is in. A renamed bot takes its
@@ -267,9 +277,10 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         }
         if (!mentioned) return;
         requester = { id: message.author.id, member: message.member };
+        const intent = parseIntent(readableRequest(message.content, new Set(to.tokens), () => undefined));
         // "@me settings" or "@nova-codex settings": anyone may ask; the panel shows each person what's theirs to see.
-        if (parseIntent(readableRequest(message.content, new Set(to.tokens), () => undefined))?.kind === "settings")
-          return void (await panel.offer(message, named.length === 1 ? named[0] : undefined));
+        if (intent?.kind === "settings") return void (await panel.offer(message, named.length === 1 ? named[0] : undefined));
+        if (intent?.kind === "join" || intent?.kind === "leave") return void (await voiceCommand(message, intent.kind));
       }
       // Turned away only when no agent is open to them; which agent they may use is checked per agent.
       if (!access.canUseAny(requester.id, requester.member, store.agents().map((agent) => agent.id))) {
@@ -512,10 +523,22 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   }
 
 
+  /** "join" while in a voice channel brings the bot in to say when agents finish or need someone; "leave" sends it away. */
+  async function voiceCommand(message: Message, kind: "join" | "leave") {
+    const say = (content: string) => message.reply({ content, allowedMentions: { parse: [] } }).catch(() => {});
+    if (!message.guild) return say("Voice works in servers, not in DMs.");
+    if (!access.canUseAny(message.author.id, message.member, store.agents().map((agent) => agent.id))) return say("You're not on the list to use my agents, so I won't join you.");
+    if (kind === "leave") return say(voice.leave(message.guild.id) ? "Left the voice channel." : "I'm not in a voice channel here.");
+    const channel = message.member?.voice.channel;
+    if (!channel) return say("Join a voice channel first, then say `join`.");
+    return say(await voice.join(channel));
+  }
+
   let stopping = false;
   async function shutdown(code = 0) {
     if (stopping) return;
     stopping = true;
+    voice.leaveAll();
     router.shutdown();
     watcher.stop();
     await host.close().catch(() => {});
