@@ -8,7 +8,12 @@ interface Upload {
 }
 
 export interface CardChannel {
-  send(options: { embeds: EmbedBuilder[]; files?: Upload[]; allowedMentions: { parse: [] } }): Promise<Message>;
+  send(options: {
+    embeds: EmbedBuilder[];
+    files?: Upload[];
+    reply?: { messageReference: string; failIfNotExists: false };
+    allowedMentions: { parse: []; repliedUser: false };
+  }): Promise<Message>;
 }
 
 const COLORS = { working: 0x5865f2, waiting: 0xf0b232, done: 0x23a55a, stopped: 0x80848e, failed: 0xda373c };
@@ -57,7 +62,8 @@ export class WorkingCard {
 
   constructor(
     private readonly channel: CardChannel,
-    private readonly details: { agent: string; model: string; project: string; note?: string },
+    /** `replyTo`: the message the card answers (another agent's brief), shown above it on Discord. */
+    private readonly details: { agent: string; model: string; project: string; note?: string; replyTo?: string },
   ) {
     this.embed = new EmbedBuilder().setColor(COLORS.working).setTitle("Working").setFooter({ text: STARTING });
     this.describe();
@@ -77,7 +83,7 @@ export class WorkingCard {
   }
 
   async start() {
-    this.message = await this.channel.send({ embeds: [this.embed], allowedMentions: { parse: [] } }).catch(() => undefined);
+    this.message = await this.channel.send({ embeds: [this.embed], ...this.answering() }).catch(() => undefined);
     this.lastEdit = Date.now();
     this.ticker = setInterval(() => this.schedule(), TICK_MS);
     this.ticker.unref?.();
@@ -119,9 +125,18 @@ export class WorkingCard {
     // The last screenshot stays with the outcome, since the working card that showed it goes.
     const files = this.screen ? [this.screen] : [];
     if (this.screen) outcomeCard.setImage(`attachment://${this.screen.name}`);
-    const finished = await this.channel.send({ embeds: [outcomeCard], files, allowedMentions: { parse: [] } }).catch(() => undefined);
+    const finished = await this.channel.send({ embeds: [outcomeCard], files, ...this.answering() }).catch(() => undefined);
     if (finished) await this.message?.delete().catch(() => {});
     else await this.message?.edit({ embeds: [outcomeCard], files, attachments: [] }).catch(() => {});
+  }
+
+  /** A reply never pings: the brief's bot would take the card for a mention. */
+  private answering() {
+    const { replyTo } = this.details;
+    return {
+      ...(replyTo ? { reply: { messageReference: replyTo, failIfNotExists: false as const } } : {}),
+      allowedMentions: { parse: [] as [], repliedUser: false as const },
+    };
   }
 
   /** Removes the card without an outcome, for a turn that starts over at once. */

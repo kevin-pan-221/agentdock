@@ -995,6 +995,67 @@ test("a helper that never answers a brief: a note in the thread, and the lead he
   assert.ok(h.logged.some(({ event, fields }) => event === "check-in" && fields.state === "silent"));
 });
 
+/** Every id the harness may have given the lead's reply messages. */
+const SENT_IDS = Array.from({ length: 40 }, (_, i) => String(600 + i));
+
+test("a lead's open briefs show in status, and stopping it keeps a late report from waking it", async () => {
+  const h = withHelper(60_000);
+  h.says.push("I'll do the API.\n\n@lee-agents please build the store and report back.");
+  await h.ping("amy", "build the platform with lee");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  await h.wait();
+  await h.ping("amy", "status");
+  assert.match(h.replies.at(-1)!, /^\*\*amy's Codex\*\* is waiting on @lee-agents · briefed \d+s ago: "@lee-agents please build the store and report back\."$/);
+  assert.equal(h.turns.length, 1, "status is answered without waking the agent");
+  await h.ping("amy", "stop");
+  assert.match((await h.router.reportArrived("thread1", "777", async () => SENT_IDS)).drop ?? "", /^-# @lee-agents answered a brief that was stopped, so I'm not passing it to \*\*amy's Codex\*\*\. Mention me to pick it up\.$/);
+  assert.ok(h.logged.some(({ event, fields }) => event === "brief" && fields.state === "late"));
+});
+
+test("a lead telling a helper to stop ends that helper's brief", async () => {
+  const h = withHelper(60_000);
+  h.says.push("@lee-agents please build the store.", "@lee-agents stop, I'll do the store myself.");
+  await h.ping("amy", "build the platform with lee");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  await h.wait();
+  await h.ping("amy", "actually, do the store yourself");
+  await h.settle();
+  h.finishers[1]!({ status: "completed", sessionId: "s" });
+  await h.wait();
+  assert.ok((await h.router.reportArrived("thread1", "777", async () => SENT_IDS)).drop);
+});
+
+test("work another person's agent hands over gets a card that replies to its brief, without pinging it", async () => {
+  const h = harness(["api"]);
+  await h.router.handle(
+    {
+      id: "400",
+      author: { id: "777", bot: true, displayName: "rob-agents" },
+      member: { displayName: "rob-agents" },
+      channel: h.thread,
+      reply: async () => {},
+      react: async () => {},
+      mentions: { users: new Map() },
+      reactions: { cache: new Map() },
+    } as unknown as Message,
+    h.store.agent("codex")!,
+    "Can you check the auth tests?",
+    { id: "amy", member: { roles: ["role"] } as never },
+    async () => h.thread as never,
+  );
+  await h.settle();
+  const card = (h.sent as { embeds?: unknown[]; reply?: { messageReference: string }; allowedMentions?: { repliedUser?: boolean } }[]).find((message) => message.embeds);
+  assert.equal(card?.reply?.messageReference, "400");
+  assert.equal(card?.allowedMentions?.repliedUser, false);
+  await h.ping("amy", "and the docs");
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  const cards = (h.sent as { embeds?: unknown[]; reply?: unknown }[]).filter((message) => message.embeds);
+  assert.ok(cards.at(-1)?.reply === undefined, "a person's request gets a plain card");
+});
+
 test("an agent the lead is only answering isn't checked on", async () => {
   const h = withHelper();
   h.says.push("@lee-agents got it, thanks: merging a/A1.");

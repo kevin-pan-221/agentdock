@@ -265,7 +265,10 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         const count = router.handOff(message.channelId);
         if (count > MAX_HANDOFFS) {
           if (count === MAX_HANDOFFS + 1)
-            await message.reply(`-# The agents have handed off ${MAX_HANDOFFS} times in a row here. Someone needs to mention me to go on.`).catch(() => {});
+            // Not a ping: the other bot would take a reply that pings it as more work.
+            await message
+              .reply({ content: `-# The agents have handed off ${MAX_HANDOFFS} times in a row here. Someone needs to mention me to go on.`, allowedMentions: { parse: [], repliedUser: false } })
+              .catch(() => {});
           return;
         }
       } else {
@@ -299,6 +302,15 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         text = [text, ...pieces].filter(Boolean).join("\n\n");
         requester = { ...requester, carried: report.pieces.map((piece) => (piece as Message).id) };
         log("handoff in", { thread: message.channelId, from: message.author.username, pieces: 1 + pieces.length, chars: text.length, waitedMs: report.waitedMs, turnEnded: report.ended });
+        // Its bot's newest card replies to the brief it worked on, which says which brief this answers.
+        const match = await router.reportArrived(message.channelId, message.author.id, async () =>
+          [...((await message.channel.messages.fetch({ limit: 50 }).catch(() => null))?.values() ?? [])]
+            .filter((other) => other.author.id === message.author.id && other.embeds.length && other.reference?.messageId)
+            .sort((a, b) => b.createdTimestamp - a.createdTimestamp)
+            .map((card) => card.reference!.messageId!),
+        );
+        if (match.drop) return void (await message.reply({ content: match.drop, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {}));
+        if (match.note) text = `${text}\n\n(AgentDock: ${match.note})`;
       }
       await request(message, text, requester, named, message.author.bot ? undefined : to.tokens);
     } catch (error) {

@@ -38,6 +38,7 @@ import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
 import { spokenApproval, spokenOutcome, spokenQuestions } from "./voice/lines.js";
 import { checkInText, helperState, type HelperState } from "./checkins.js";
+import { briefGist, Briefs, type Brief } from "./briefs.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
 const UNTITLED = "New task";
@@ -168,6 +169,8 @@ export class Router {
   private readonly awaiting = new Map<string, Awaiting>();
   /** Helpers the lead already heard went silent, by thread and helper bot: once until they speak or a person does. */
   private readonly toldSilent = new Set<string>();
+  /** Briefs to other people's agents, so each report is matched to the one it answers. */
+  private readonly briefs = new Briefs();
   /** When to look at a helper after a brief, and how long to keep looking while it works. */
   checkIns = { firstMs: 3 * 60_000, againMs: 10 * 60_000, maxChecks: 6 };
   /** Per directory: the line of agents waiting to change it, and who is changing it now. */
@@ -300,7 +303,10 @@ export class Router {
     }
     if (intent.kind === "stop") {
       const stopped = this.stopAgent(agent, requester, thread?.id);
-      if (thread) this.dropCheckIns(thread.id);
+      if (thread) {
+        this.dropCheckIns(thread.id);
+        this.stopBriefs(thread.id, agent.id);
+      }
       const working = thread && this.active.get(`${thread.id}:${agent.id}`);
       this.log("stop", { thread: thread?.id, agent: agent.id, by: requester.id, stopped });
       await reply(
@@ -314,14 +320,19 @@ export class Router {
     }
     if (intent.kind === "status") {
       const busy = [...this.active.entries()].filter(([key]) => key.endsWith(`:${agent.id}`) && (!thread || key.startsWith(`${thread.id}:`)));
-      if (!busy.length) return false;
+      const waitingOn = thread ? this.briefLines(thread.id, agent.id) : [];
+      if (!busy.length && !waitingOn.length) return false;
+      if (!busy.length) {
+        await reply(waitingOn.join("\n"));
+        return true;
+      }
       const lines = busy.map(([key, turn]) => {
         const threadId = key.slice(0, key.indexOf(":"));
         const waiting = this.store.session(threadId, agent.id)?.status === "waiting";
         const doing = waiting ? "waiting for an answer" : turn.lastStep ?? "thinking";
         return `**${agent.name}** is working in <#${threadId}> · ${formatDuration(Date.now() - turn.started)} · ${turn.steps} step${turn.steps === 1 ? "" : "s"} · ${doing}`;
       });
-      await reply(`${lines.join("\n")}\n-# I'll pass your message on when it's done. Say "${this.me()} stop" to interrupt.`);
+      await reply(`${[...lines, ...waitingOn].join("\n")}\n-# I'll pass your message on when it's done. Say "${this.me()} stop" to interrupt.`);
       return true;
     }
     if (!thread) {
@@ -427,6 +438,7 @@ export class Router {
       if (!this.mayStop(agent, turn, requester, true)) continue;
       turn.queue.length = 0;
       turn.abort.abort();
+      this.stopBriefs(threadId, agent.id);
       stopped.push(agent.name);
     }
     return stopped;
@@ -440,8 +452,41 @@ export class Router {
       const running = this.active.has(`${threadId}:${agent.id}`);
       const status = (session.status === "working" || session.status === "waiting") && !running ? "stopped" : session.status;
       const offline = this.host.online ? "" : " · its machine is offline";
-      return [`**${agent.name}**${session.project ? ` in ${directoryLabel(session.project)}` : ""} · ${status}${offline}`];
+      return [`**${agent.name}**${session.project ? ` in ${directoryLabel(session.project)}` : ""} · ${status}${offline}`, ...this.briefLines(threadId, agent.id)];
     });
+  }
+
+  /** What a lead is waiting on from other people's agents here, a line per open brief. */
+  private briefLines(threadId: string, leadId: string): string[] {
+    const lead = this.store.agent(leadId);
+    return this.briefs.open(threadId, leadId).map((brief) => `**${lead?.name ?? "An agent"}** is waiting on ${brief.helper} · briefed ${formatDuration(Date.now() - brief.sentAt)} ago: "${brief.gist}"`);
+  }
+
+  /** Stops a lead's open briefs, so a late report on one is kept out of its way. */
+  private stopBriefs(threadId: string, leadId: string, helperId?: string) {
+    for (const brief of this.briefs.stop(threadId, leadId, helperId)) this.logBrief(threadId, brief, "stopped");
+  }
+
+  private logBrief(threadId: string, brief: Brief, state: string) {
+    this.log("brief", { thread: threadId, agent: brief.leadId, helper: brief.helper, state, ageMs: Date.now() - brief.sentAt });
+  }
+
+  /**
+   * Another person's agent reported to this bot. Matches the report to the brief it answers, from
+   * the messages its bot's cards reply to (newest first, fetched only if this bot briefed it). A
+   * report on a stopped brief isn't passed on (`drop` says so); one the lead might mistake for
+   * another brief's answer comes with a `note`.
+   */
+  async reportArrived(threadId: string, helperId: string, replyTargets: () => Promise<string[]>): Promise<{ drop?: string; note?: string }> {
+    if (!this.briefs.briefed(threadId, helperId)) return {};
+    const match = this.briefs.report(threadId, helperId, await replyTargets());
+    if ("stopped" in match) {
+      this.logBrief(threadId, match.stopped, "late");
+      const lead = this.store.agent(match.stopped.leadId);
+      return { drop: `-# ${match.stopped.helper} answered a brief that was stopped, so I'm not passing it to **${lead?.name ?? "its lead"}**. Mention me to pick it up.` };
+    }
+    if (match.note) this.log("brief", { thread: threadId, helperId, state: "told apart" });
+    return { note: match.note };
   }
 
   /** The name of the model an agent uses when its owner hasn't picked one, as far as it's known. */
@@ -798,25 +843,42 @@ export class Router {
       }
   }
 
-  /** Other people's agents a reply mentions, by their bot, apart from any it only answers or stops. */
-  private helpersMentioned(thread: AnyThreadChannel, text: string, ping: WaitingForProject): { helperId: string; helper: string }[] {
+  /**
+   * Other people's agents a reply briefs, by their bot, apart from any it only answers; and the
+   * ones it tells to stop ("@lee-agents stop"), whose open briefs end there.
+   */
+  private helpersMentioned(thread: AnyThreadChannel, text: string, ping: WaitingForProject): { briefed: { helperId: string; helper: string }[]; stopped: string[] } {
     const me = thread.client?.user?.id;
     const lower = text.toLowerCase();
-    const named = (name: string) => new RegExp(`(^|[^\\w])@${escapeRegExp(name.toLowerCase())}(?![\\w]|[-.]\\w)(?!\\s+stop\\b)`).test(lower);
+    const mention = (name: string) => `(^|[^\\w])@${escapeRegExp(name.toLowerCase())}(?![\\w]|[-.]\\w)`;
+    const named = (name: string) => new RegExp(`${mention(name)}(?!\\s+stop\\b)`).test(lower);
+    const stopping = (name: string) => new RegExp(`${mention(name)}\\s+stop\\b`).test(lower);
     const answering = new Set([ping, ...(ping.parts ?? [])].map((part) => part.replyTo?.toLowerCase()).filter(Boolean));
-    const found: { helperId: string; helper: string }[] = [];
+    const found = { briefed: [] as { helperId: string; helper: string }[], stopped: [] as string[] };
     for (const member of thread.guild?.members?.cache?.values() ?? []) {
-      if (!member.user.bot || member.id === me || answering.has(`@${member.user.username.toLowerCase()}`)) continue;
+      if (!member.user.bot || member.id === me) continue;
       const names = [member.user.username, ...[...member.roles.cache.values()].map((role) => role.name).filter(isAliasName)];
+      if (names.some(stopping)) found.stopped.push(member.id);
+      if (answering.has(`@${member.user.username.toLowerCase()}`)) continue;
       const hit = names.find(named) ?? (lower.includes(`<@${member.id}>`) ? member.user.username : undefined);
-      if (hit) found.push({ helperId: member.id, helper: `@${hit}` });
+      if (hit) found.briefed.push({ helperId: member.id, helper: `@${hit}` });
     }
     return found;
   }
 
   /** After a reply briefs other people's agents, look back at each in a while unless it answers. */
-  private awaitHelpers(thread: AnyThreadChannel, lead: Agent, text: string, ping: WaitingForProject, since: number) {
-    for (const { helperId, helper } of this.helpersMentioned(thread, text, ping)) {
+  private awaitHelpers(thread: AnyThreadChannel, lead: Agent, text: string, ping: WaitingForProject, since: number, posted: string[]) {
+    const { briefed, stopped } = this.helpersMentioned(thread, text, ping);
+    // Stopped first: "@lee-agents stop … @lee-agents instead, do X" replaces the earlier brief.
+    for (const helperId of stopped) {
+      this.stopBriefs(thread.id, lead.id, helperId);
+      clearTimeout(this.awaiting.get(`${thread.id}:${helperId}`)?.timer);
+      this.awaiting.delete(`${thread.id}:${helperId}`);
+    }
+    for (const { helperId, helper } of briefed) {
+      const brief = { helperId, helper, leadId: lead.id, messageIds: posted, sentAt: since, gist: briefGist(text, helper) };
+      this.briefs.sent(thread.id, brief);
+      this.logBrief(thread.id, { ...brief, state: "open" }, "sent");
       const key = `${thread.id}:${helperId}`;
       clearTimeout(this.awaiting.get(key)?.timer);
       const awaiting: Awaiting = { lead, helper, helperId, userId: ping.userId, since, checks: 0, timer: undefined as never };
@@ -1026,6 +1088,9 @@ export class Router {
       agent: agent.name,
       model: model ?? this.defaultModelName(agent),
       project,
+      // Work another person's agent handed over: the card answers its brief, so that agent's bot
+      // can tell which of its briefs this report is for.
+      replyTo: ping.from && ping.messages?.[0]?.author?.bot ? ping.messageId : undefined,
     });
     // The card posts while the context loads; it's up before the agent can say anything.
     const [asked, known, files] = await Promise.all([
@@ -1188,7 +1253,7 @@ export class Router {
       ...(result.status === "failed" ? { error: clip(result.error ?? "unknown", 200) } : {}),
     });
     for (const other of handTo) await this.handOver(thread, agent, other, reply.text, ping, posted);
-    if (result.status === "completed") this.awaitHelpers(thread, agent, reply.text, ping, started);
+    if (result.status === "completed") this.awaitHelpers(thread, agent, reply.text, ping, started, posted);
     // Pings that came in while the agent worked go to it together, in order.
     if (turn.queue.length) void this.run(thread, agent, mergeQueue(turn.queue));
   }
