@@ -34,7 +34,7 @@ So agents can push without a password prompt, sign in to GitHub once with `gh au
 - **Directory:** add `dir:web`, or `repo:owner/web` to clone it if needed. Otherwise the bot asks.
 - **Several agents:** `@nova-codex work with @amy-antigravity on this`. The first named leads, splits the work and gives you one summary; helpers push to their own branches.
 - **Approvals:** reply `yes`, `no` or `always`.
-- **Voice:** say `join` while you're in a voice channel, and the bot reads out agents' questions and approvals, and says when one finishes or can't. Agents can say more themselves: a line they start with 🔊 is read out too. Answer in the thread. `leave` sends it away. Works as is on macOS; on Linux, install `espeak-ng`.
+- **Voice:** say `join` while you're in a voice channel, and the bot reads out agents' questions and approvals and says when one can't finish. Agents speak up themselves when they have something worth hearing, or when you ask them to: what they say aloud starts with 🔊 in the thread. Answer in the thread. `leave` sends it away. Works as is on macOS; on Linux, install `espeak-ng`.
 - **Also:** `stop`, `status`, `settings`, `switch directory`, and files attached to a request.
 
 ## Settings

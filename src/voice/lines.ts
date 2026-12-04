@@ -19,9 +19,9 @@ function speakable(text: string, max = MAX_DETAIL): string {
   return `${cut.slice(0, cut.lastIndexOf(" ") > max / 2 ? cut.lastIndexOf(" ") : max)}, and so on`;
 }
 
-/** When an agent finishes or can't: its name, the moment, and where. Never what it wrote. */
-export function spokenOutcome(agent: string, project: string, outcome: "done" | "failed"): string {
-  return `${agent} ${outcome === "done" ? "is done" : "couldn't finish"}${where(project)}.`;
+/** When an agent can't finish, it can't say so itself. Finishing is its own to announce, or not. */
+export function spokenFailure(agent: string, project: string): string {
+  return `${agent} couldn't finish${where(project)}.`;
 }
 
 /** An approval card, read out: what the agent wants to do and how to answer. */
@@ -44,22 +44,38 @@ export function spokenQuestions(agent: string, questions: Question[]): string {
 
 /** Opens a line an agent wants read aloud in a voice call; the line stays in the thread too. */
 export const SPOKEN_MARKER = "🔊";
-/** A spoken line is still meant for the ear: a sentence or two. */
-const MAX_SPOKEN = 300;
+/** Room for a short speech someone asked for, not for a whole reply read out. */
+const MAX_SPOKEN = 1200;
 
 /** What an agent in a voice call is told once: how to say something aloud. */
-export const VOICE_NOTE = `I'm in a voice call with the person, reading out your questions and approvals and saying when you finish. To say something aloud there yourself, such as what you found or what you need, put it on a line of its own that starts with ${SPOKEN_MARKER}, a sentence or two of plain speech. That line shows in the thread too; nothing else you write is read out.`;
+export const VOICE_NOTE = [
+  `I'm in a voice call with the people here. I read out your questions and approvals, and say so if you can't finish; nothing else you write is heard unless you say it.`,
+  `To speak, start a paragraph with ${SPOKEN_MARKER}: everything up to the next blank line is read aloud, and it shows in the thread as well, so don't also write it out as text.`,
+  `Speak when it's worth hearing in the call: a result someone is waiting on, something you need from someone, or whatever someone asks you to say. Talk as you would in the call, in plain sentences with no lists or markdown, short unless asked for more. Stay quiet for routine progress and for replies that are only for the thread.`,
+].join(" ");
 
-/** The lines of a reply its agent marked to be heard, outside code, as they should be heard. */
+/**
+ * What a reply's agent marked to be heard, as it should be heard: each paragraph that opens with
+ * the marker, outside code, up to the next blank line.
+ */
 export function spokenLines(agent: string, text: string): string[] {
-  const lines: string[] = [];
+  const spoken: string[][] = [];
+  let speaking: string[] | undefined;
   let inCode = false;
   for (const line of text.split("\n")) {
-    if (/^\s*(?:```|~~~)/.test(line)) inCode = !inCode;
-    const marked = inCode ? null : /^\s*(?:[-*>]\s*)?🔊\s*(.+)$/u.exec(line);
-    // A link read out letter by letter helps no one; the thread has it.
-    const said = marked && speakable(marked[1]!.replace(/https?:\/\/\S+/g, "a link"), MAX_SPOKEN);
-    if (said) lines.push(`${agent}: ${said}`);
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inCode = !inCode;
+      speaking = undefined;
+      continue;
+    }
+    const marked = inCode ? null : /^\s*(?:[-*>]\s*)?🔊\s*(.*)$/u.exec(line);
+    if (marked) spoken.push((speaking = [marked[1]!]));
+    else if (!line.trim() || inCode) speaking = undefined;
+    else speaking?.push(line.replace(/^\s*(?:[-*>]|\d+[.)])\s+/, ""));
   }
-  return lines;
+  return spoken.flatMap((paragraph) => {
+    // A link read out letter by letter helps no one; the thread has it.
+    const said = speakable(paragraph.join(" ").replace(/https?:\/\/\S+/g, "a link"), MAX_SPOKEN);
+    return said ? [`${agent}: ${said}`] : [];
+  });
 }

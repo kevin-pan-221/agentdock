@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NO_DIRECTORY } from "../src/directories.js";
-import { spokenApproval, spokenLines, spokenOutcome, spokenQuestions } from "../src/voice/lines.js";
+import { spokenApproval, spokenFailure, spokenLines, spokenQuestions } from "../src/voice/lines.js";
 
 test("approvals are read out as what the agent wants to do, with secrets masked and long details cut", () => {
   assert.equal(spokenApproval("Codex", "agentdock", { title: "Run a command", kind: "command", detail: "`git status`" }), "Codex wants to run git status in agentdock. Yes, no, or always?");
@@ -23,9 +23,9 @@ test("questions are read out with their options by number, as they're answered i
   );
 });
 
-test("outcomes say who and where, never what the agent wrote", () => {
-  assert.equal(spokenOutcome("Codex", "shieldy-web", "done"), "Codex is done in shieldy web.");
-  assert.equal(spokenOutcome("Antigravity", NO_DIRECTORY, "failed"), "Antigravity couldn't finish.");
+test("a failure says who and where, never what the agent wrote", () => {
+  assert.equal(spokenFailure("Codex", "shieldy-web"), "Codex couldn't finish in shieldy web.");
+  assert.equal(spokenFailure("Antigravity", NO_DIRECTORY), "Antigravity couldn't finish.");
 });
 
 test("an agent's 🔊 lines are what's heard: outside code, without markdown, links or secrets", () => {
@@ -44,6 +44,12 @@ test("an agent's 🔊 lines are what's heard: outside code, without markdown, li
   assert.equal(lines[0], "Codex: The build fails on Node 20; see a link");
   assert.equal(lines[1], "Codex: Should I bump it?");
   assert.equal(lines[2]!.includes("ghp_abcdefghij"), false, lines[2]);
-  assert.ok(spokenLines("Codex", `🔊 ${"word ".repeat(100)}`)[0]!.length < 330);
+  assert.ok(spokenLines("Codex", `🔊 ${"word ".repeat(400)}`)[0]!.length < 1250);
   assert.deepEqual(spokenLines("Codex", "No marker here."), []);
+});
+
+test("a 🔊 paragraph is heard whole, up to the next blank line, and what follows it isn't", () => {
+  const reply = "🔊 Dear Bubby,\nthe dining hall is an hour away.\n- DashPass is paid for.\n\nThe rest is for the thread.\n🔊\n";
+  assert.deepEqual(spokenLines("Antigravity", reply), ["Antigravity: Dear Bubby, the dining hall is an hour away. DashPass is paid for."]);
+  assert.deepEqual(spokenLines("Codex", "🔊 Before the code.\n```\nnot this\n```"), ["Codex: Before the code."]);
 });

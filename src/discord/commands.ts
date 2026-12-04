@@ -102,7 +102,7 @@ export function help(me: string, agents: string[] = []): string {
     "- `thanks`: I'll react ❤️ (I react ✅ when I start on a request, ⏳ when it's queued behind another)",
     "- `status` or `what are you doing?`: progress, while I'm working",
     "- `settings`: who can use me and my agents, and their models, opened just for you; said to one agent's @name, that agent's",
-    "- `join`, while you're in a voice channel: I join, read out agents' questions and approvals, say when one finishes or can't, and read out any line an agent starts with 🔊; `leave` sends me away",
+    "- `join`, while you're in a voice channel: I join, read out agents' questions and approvals and say when one can't finish, and agents speak up (🔊 in the thread) when they have something to say; `leave` sends me away",
     "- `use codex`, or `codex: fix the test`: pick which agent answers in this thread (Claude Code, Codex or Antigravity); `codex and antigravity: …` asks both, and they can hand work to each other",
     "- Each thread works in one directory, for every agent in it: unless there's only one, I ask in the thread: reply with a number from the list, a directory's name, `none` or `new my-app`. Put `dir:web` or `repo:owner/web` in the first message to skip the question. `switch directory` asks again, and `new directory my-app` moves the thread to a new one",
     "- Attach files (images, PDFs, anything) to a request and the agent gets them; agents can post files from their directory back",

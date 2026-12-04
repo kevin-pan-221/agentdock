@@ -1143,7 +1143,7 @@ test("the bot's dot says free, working or waiting, and the line under its name s
   assert.deepEqual(h.router.presence(), { status: "online" }, "agents turned off aren't counted");
 });
 
-test("in a voice channel, the bot reads out approvals and says when an agent finishes or can't, and where", async () => {
+test("in a voice channel, the bot reads out approvals and says when an agent can't finish, but not when it's done", async () => {
   const h = harness(["shieldy-web"]);
   const said: string[] = [];
   h.router.onSpeak = (guildId, line) => void said.push(`${guildId}: ${line}`);
@@ -1164,9 +1164,8 @@ test("in a voice channel, the bot reads out approvals and says when an agent fin
   const guild = h.thread.guildId;
   assert.deepEqual(said, [
     `${guild}: amy's Codex wants to run npm test in shieldy web. Yes, no, or always?`,
-    `${guild}: amy's Codex is done in shieldy web.`,
     `${guild}: amy's Codex couldn't finish in shieldy web.`,
-  ], "a stop is said by no one");
+  ], "finishing is the agent's to announce, and a stop is said by no one");
 });
 
 test("in a voice call, an agent is told once that its 🔊 lines are read out, and they are", async () => {
@@ -1183,8 +1182,8 @@ test("in a voice call, an agent is told once that its 🔊 lines are read out, a
   await h.settle();
   h.finishers[1]!({ status: "completed", sessionId: "s1" });
   for (let i = 0; i < 3; i++) await h.settle();
-  assert.match(h.turns[0]!.prompt, /a line of its own that starts with 🔊/);
-  assert.doesNotMatch(h.turns[1]!.prompt, /starts with 🔊/, "told once per call");
+  assert.match(h.turns[0]!.prompt, /To speak, start a paragraph with 🔊/);
+  assert.doesNotMatch(h.turns[1]!.prompt, /start a paragraph with 🔊/, "told once per call");
   assert.ok(said.includes("amy's Codex: The login bug was a bad redirect; it's fixed and pushed."), said.join("\n"));
   assert.ok(h.voiced.some((message) => message.includes("🔊 The login bug")), "the line shows in the thread too");
 });

@@ -69,7 +69,7 @@ export class Voice {
       );
     });
     this.log("voice join", { guild: channel.guild.id, channel: channel.id });
-    return `Joined 🔊 ${channel.name}. I'll read out agents' questions and approvals, and say when one finishes or can't. Say \`leave\` to send me away.`;
+    return `Joined 🔊 ${channel.name}. I'll read out agents' questions and approvals, say when one can't finish, and agents can talk here when they have something to say. Say \`leave\` to send me away.`;
   }
 
   leave(guildId: string): boolean {

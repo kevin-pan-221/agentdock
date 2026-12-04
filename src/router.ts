@@ -36,7 +36,7 @@ import { directoryLabel, directoryQuestion, LISTED, NO_DIRECTORY, readDirectoryA
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
-import { spokenApproval, spokenLines, spokenOutcome, spokenQuestions, VOICE_NOTE } from "./voice/lines.js";
+import { spokenApproval, spokenFailure, spokenLines, spokenQuestions, VOICE_NOTE } from "./voice/lines.js";
 import { checkInText, helperState, type HelperState } from "./checkins.js";
 import { briefGist, Briefs, type Brief } from "./briefs.js";
 
@@ -1244,7 +1244,7 @@ export class Router {
     if (turn.restarting) await card.discard();
     else await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took);
     // A stop is someone's own doing, so only finishing and failing are said aloud.
-    if (!turn.restarting && result.status !== "interrupted") this.onSpeak?.(thread.guildId, spokenOutcome(agent.name, project, result.status === "completed" ? "done" : "failed"));
+    if (!turn.restarting && result.status === "failed") this.onSpeak?.(thread.guildId, spokenFailure(agent.name, project));
     this.active.delete(key);
     this.onBusyChange?.();
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
