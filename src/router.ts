@@ -36,7 +36,7 @@ import { directoryLabel, directoryQuestion, LISTED, NO_DIRECTORY, readDirectoryA
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
-import { spokenApproval, spokenOutcome, spokenQuestions } from "./voice/lines.js";
+import { spokenApproval, spokenLines, spokenOutcome, spokenQuestions, VOICE_NOTE } from "./voice/lines.js";
 import { checkInText, helperState, type HelperState } from "./checkins.js";
 import { briefGist, Briefs, type Brief } from "./briefs.js";
 
@@ -541,6 +541,11 @@ export class Router {
 
   /** Called with a short line to say aloud in the server's voice channel, when the bot is in one. */
   onSpeak?: (guildId: string, line: string) => void;
+
+  /** The voice channel the bot is in, in this server, if any. */
+  inCall?: (guildId: string) => string | undefined;
+  /** Agents told how to speak in a call, by thread, agent and voice channel: once per call each. */
+  private readonly toldVoice = new Set<string>();
 
   /**
    * The bot's Discord presence. The dot says how things stand: green when every agent is free,
@@ -1117,7 +1122,11 @@ export class Router {
     if (files.problems.length) void thread.send({ content: `-# Not passed on: ${files.problems.join("; ")}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
     const withFiles = files.saved.length ? `${asked}\n\nAttached, in your working directory: ${files.saved.map((path) => `\`${path}\``).join(", ")}` : asked;
     // A new session learns once where its replies go, so it writes for Discord from the start.
-    const prompt = session.sessionId ? withFiles : `${this.briefing(agent, thread, project)}\n\n${withFiles}`;
+    const call = this.inCall?.(thread.guildId);
+    const voiceKey = call && `${thread.id}:${agent.id}:${call}`;
+    const heard = voiceKey && !this.toldVoice.has(voiceKey) ? `\n\n${VOICE_NOTE}` : "";
+    if (voiceKey) this.toldVoice.add(voiceKey);
+    const prompt = `${session.sessionId ? withFiles : `${this.briefing(agent, thread, project)}\n\n${withFiles}`}${heard}`;
     const reply = new ChatReply(
       sink,
       1000,
@@ -1125,6 +1134,7 @@ export class Router {
       (text) => `${this.store.sessions(thread.id).length > 1 ? `-# ${agent.name}\n` : ""}${toDiscord(text, { project: session.project === NO_DIRECTORY ? undefined : session.project, mentions: people.list })}`,
       async (text) => {
         people.scan(text);
+        for (const line of spokenLines(agent.name, text)) this.onSpeak?.(thread.guildId, line);
         await people.settle();
       },
     );

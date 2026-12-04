@@ -127,6 +127,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const router = new Router(store, host, prompts, access, me, aliases, log);
   const voice = new Voice(findSpeech(), log);
   router.onSpeak = (guildId, line) => voice.say(guildId, line);
+  router.inCall = (guildId) => voice.channelIn(guildId);
   // The bot's dot and the line under its name: whether its agents are free, working or waiting,
   // and where. Changes settle for a few seconds first, since Discord limits how often a bot may change it.
   let shownStatus: string | undefined;

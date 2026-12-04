@@ -1168,3 +1168,23 @@ test("in a voice channel, the bot reads out approvals and says when an agent fin
     `${guild}: amy's Codex couldn't finish in shieldy web.`,
   ], "a stop is said by no one");
 });
+
+test("in a voice call, an agent is told once that its 🔊 lines are read out, and they are", async () => {
+  const h = harness(["api"]);
+  const said: string[] = [];
+  h.router.onSpeak = (_guildId, line) => void said.push(line);
+  h.router.inCall = () => "voice1";
+  h.says.push("Fixed the redirect.\n\n🔊 The login bug was a bad redirect; it's fixed and pushed.", "Docs updated.");
+  await h.ping("amy", "fix the login bug");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 3; i++) await h.settle();
+  await h.ping("amy", "now the docs");
+  await h.settle();
+  h.finishers[1]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 3; i++) await h.settle();
+  assert.match(h.turns[0]!.prompt, /a line of its own that starts with 🔊/);
+  assert.doesNotMatch(h.turns[1]!.prompt, /starts with 🔊/, "told once per call");
+  assert.ok(said.includes("amy's Codex: The login bug was a bad redirect; it's fixed and pushed."), said.join("\n"));
+  assert.ok(h.voiced.some((message) => message.includes("🔊 The login bug")), "the line shows in the thread too");
+});
