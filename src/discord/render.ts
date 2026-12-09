@@ -1,22 +1,5 @@
 /** Discord allows 2,000 characters per message; leave room for a reopened code fence. */
 export const MESSAGE_LIMIT = 1900;
-/** A run of steps shows its latest ones; a long run would otherwise fill the thread. */
-const SHOWN_STEPS = 8;
-/** Discord rate-limits edits; a growing list of steps only needs to be roughly current. */
-const STEP_EDIT_MS = 2_000;
-
-interface Steps {
-  lines: string[];
-  message?: Editable;
-  shown: number;
-  timer?: NodeJS.Timeout;
-}
-
-/** The latest steps of a run as small grey lines, with a count of the earlier ones. */
-export function stepsText(lines: string[]): string {
-  const hidden = lines.length - SHOWN_STEPS;
-  return [...(hidden > 0 ? [`${hidden} earlier step${hidden === 1 ? "" : "s"}`] : []), ...lines.slice(-SHOWN_STEPS)].map((line) => `-# ${line}`).join("\n");
-}
 
 const FENCE = /^\s*(```+)(\S*)/;
 
@@ -75,8 +58,8 @@ export interface MessageSink {
 /**
  * Posts an agent's reply the way a person types: each finished paragraph goes out as a new
  * message once the agent pauses, nothing is edited afterwards, and the footer rides on the last
- * message. Code blocks are never cut in the middle. Tool steps between paragraphs are the
- * exception: each run of them is one small grey message, edited as steps are added.
+ * message. Code blocks are never cut in the middle. Tool steps go out as small grey messages
+ * between the paragraphs.
  */
 export class ChatReply {
   /** Text not posted yet. */
@@ -87,8 +70,8 @@ export class ChatReply {
   private writing: Promise<void> = Promise.resolve();
   /** Whether anything has been posted yet; the first paragraph goes out without waiting. */
   private posted = false;
-  /** Tool steps since the agent last wrote, shown together in one message that grows. */
-  private steps: Steps | undefined;
+  /** Steps waiting to go out together, while Discord is still taking earlier messages. */
+  private steps: string[] | undefined;
 
   constructor(
     private readonly sink: MessageSink,
@@ -105,7 +88,7 @@ export class ChatReply {
   }
 
   append(text: string) {
-    if (text.trim()) this.endSteps();
+    if (text.trim()) this.steps = undefined;
     this.pending += text;
     this.said += text;
     // The first finished paragraph shows right away, so people see the agent answer; after that,
@@ -122,53 +105,36 @@ export class ChatReply {
     this.schedule();
   }
 
-  /** A tool step, already shaped for Discord ("Running `npm test`"). Steps in a row share a message. */
+  /**
+   * A tool step, already shaped for Discord ("Running `npm test`"), posted as a message of its
+   * own. Steps that come faster than Discord takes messages share one, a line each.
+   */
   step(line: string) {
-    const steps = this.steps;
-    if (steps) {
-      steps.lines.push(line.replace(/\n/g, " "));
-      steps.timer ??= setTimeout(() => this.showSteps(steps), STEP_EDIT_MS);
-      return;
-    }
-    const started: Steps = { lines: [line.replace(/\n/g, " ")], shown: 0 };
-    this.steps = started;
+    const grey = `-# ${line.replace(/\n/g, " ")}`;
+    if (this.steps) return void this.steps.push(grey);
+    const steps = [grey];
+    this.steps = steps;
     // What the agent wrote before the step goes out first, so the step shows under it.
     void this.post(true);
+    this.posted = true;
     this.writing = this.writing
       .then(async () => {
-        started.shown = started.lines.length;
-        started.message = await this.sink.send(stepsText(started.lines));
-        this.posted = true;
-        if (started.lines.length > started.shown) this.showSteps(started);
+        if (this.steps === steps) this.steps = undefined;
+        for (const chunk of splitMessage(steps.join("\n"))) await this.sink.send(chunk);
       })
       .catch(() => {});
   }
 
   /** Posts everything so far, so a prompt that follows appears after it. */
   flush(): Promise<void> {
-    this.endSteps();
+    this.steps = undefined;
     return this.post(true);
   }
 
   async finish(footer?: string): Promise<void> {
-    this.endSteps();
+    this.steps = undefined;
     if (footer) this.pending = `${this.pending.trimEnd()}\n-# ${footer}`;
     await this.post(true);
-  }
-
-  /** Brings a run's message up to date with its steps. */
-  private showSteps(steps: Steps) {
-    if (steps.timer) clearTimeout(steps.timer);
-    steps.timer = undefined;
-    if (!steps.message || steps.shown === steps.lines.length) return;
-    steps.shown = steps.lines.length;
-    void steps.message.edit(stepsText(steps.lines)).catch(() => {});
-  }
-
-  /** The agent wrote or stopped, so the next step starts a new message below. */
-  private endSteps() {
-    if (this.steps) this.showSteps(this.steps);
-    this.steps = undefined;
   }
 
   private schedule() {
