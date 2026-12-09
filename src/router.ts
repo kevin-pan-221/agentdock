@@ -298,7 +298,7 @@ export class Router {
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
     const userId = requester.id;
     // People's "settings", "join" and "leave" are answered before they get here; from another agent they're requests.
-    if (intent.kind === "settings" || intent.kind === "join" || intent.kind === "leave") return false;
+    if (intent.kind === "settings" || intent.kind === "join" || intent.kind === "leave" || intent.kind === "quiet") return false;
     if (intent.kind === "thanks") {
       await message.react("❤️").catch(() => {});
       return true;
@@ -542,7 +542,7 @@ export class Router {
   onBusyChange?: () => void;
 
   /** Called with a short line to say aloud in the server's voice channel, when the bot is in one. */
-  onSpeak?: (guildId: string, line: string) => void;
+  onSpeak?: (guildId: string, line: string, speaker?: string) => void;
 
   /** The voice channel the bot is in, in this server, if any. */
   inCall?: (guildId: string) => string | undefined;
@@ -1200,7 +1200,7 @@ export class Router {
       (text) => `${this.store.sessions(thread.id).length > 1 ? `-# ${agent.name}\n` : ""}${toDiscord(text, { project: session.project === NO_DIRECTORY ? undefined : session.project, mentions: people.list })}`,
       async (text) => {
         people.scan(text);
-        for (const line of spokenLines(agent.name, text)) this.onSpeak?.(thread.guildId, line);
+        for (const line of spokenLines(agent.name, text)) this.onSpeak?.(thread.guildId, line, agent.name);
         await people.settle();
       },
     );
@@ -1233,7 +1233,7 @@ export class Router {
       await save("waiting");
       waitingForPerson = true;
       card.waiting(true);
-      this.onSpeak?.(thread.guildId, spoken);
+      this.onSpeak?.(thread.guildId, spoken, agent.name);
       try {
         return await ask();
       } finally {
@@ -1313,7 +1313,7 @@ export class Router {
     if (turn.restarting) await card.discard();
     else await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took);
     // A stop is someone's own doing, so only finishing and failing are said aloud.
-    if (!turn.restarting && result.status === "failed") this.onSpeak?.(thread.guildId, spokenFailure(agent.name, project));
+    if (!turn.restarting && result.status === "failed") this.onSpeak?.(thread.guildId, spokenFailure(agent.name, project), agent.name);
     this.active.delete(key);
     this.onBusyChange?.();
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";

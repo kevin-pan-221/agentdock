@@ -48,4 +48,6 @@ test("join and leave bring the bot into a voice call and out, only as the whole 
   for (const text of ["leave", "leave the call", "hang up", "disconnect"]) assert.deepEqual(parseIntent(text), { kind: "leave" }, text);
   assert.equal(parseIntent("join the two tables on user id"), undefined);
   assert.equal(parseIntent("leave a comment on the PR"), undefined);
+  for (const text of ["quiet", "shhh", "stop talking", "be quiet!"]) assert.deepEqual(parseIntent(text), { kind: "quiet" }, text);
+  assert.equal(parseIntent("quiet the logs in prod"), undefined);
 });

@@ -35,7 +35,7 @@ So agents can push without a password prompt, sign in to GitHub once with `gh au
 - **Parallel threads:** threads in different directories run at once. When a thread starts on a git repo another thread is changing, it gets its own worktree on branch `agentdock/<thread id>` instead of waiting; merge or push that branch to bring the work back. Worktrees live in `~/.agentdock/worktrees`; one unused for 3 days is removed unless it has uncommitted changes, and comes back from its branch if the thread does.
 - **Several agents:** `@nova-codex work with @amy-antigravity on this`. The first named leads, splits the work and gives you one summary; helpers push to their own branches.
 - **Approvals:** reply `yes`, `no` or `always`.
-- **Voice:** say `join` while you're in a voice channel, and the bot reads out agents' questions and approvals and says when one can't finish. Agents speak up themselves when they have something worth hearing, or when you ask them to: what they say aloud starts with 🔊 in the thread. Answer in the thread. `leave` sends it away. Works as is on macOS; on Linux, install `espeak-ng`.
+- **Voice:** say `join` while you're in a voice channel, and the bot reads out agents' questions and approvals and says when one can't finish. Agents speak up themselves when they have something worth hearing, or when you ask them to: what they say aloud starts with 🔊 in the thread. Each agent has its own voice. Answer in the thread. `quiet` cuts off what it's saying; `leave` sends it away. Works as is on macOS; on Linux, install `espeak-ng`.
 - **Also:** `stop`, `status`, `settings`, `switch directory`, and files attached to a request.
 
 ## Settings

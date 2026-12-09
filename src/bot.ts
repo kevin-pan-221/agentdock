@@ -126,7 +126,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const log = ownerLog(join(home, "logs"));
   const router = new Router(store, host, prompts, access, me, aliases, log);
   const voice = new Voice(findSpeech(), log);
-  router.onSpeak = (guildId, line) => voice.say(guildId, line);
+  router.onSpeak = (guildId, line, speaker) => voice.say(guildId, line, speaker);
   router.inCall = (guildId) => voice.channelIn(guildId);
   // The bot's dot and the line under its name: whether its agents are free, working or waiting,
   // and where. Changes settle for a few seconds first, since Discord limits how often a bot may change it.
@@ -288,7 +288,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         const intent = parseIntent(readableRequest(message.content, new Set(to.tokens), () => undefined));
         // "@me settings" or "@nova-codex settings": anyone may ask; the panel shows each person what's theirs to see.
         if (intent?.kind === "settings") return void (await panel.offer(message, named.length === 1 ? named[0] : undefined));
-        if (intent?.kind === "join" || intent?.kind === "leave") return void (await voiceCommand(message, intent.kind));
+        if (intent?.kind === "join" || intent?.kind === "leave" || intent?.kind === "quiet") return void (await voiceCommand(message, intent.kind));
       }
       // Turned away only when no agent is open to them; which agent they may use is checked per agent.
       if (!access.canUseAny(requester.id, requester.member, store.agents().map((agent) => agent.id))) {
@@ -540,12 +540,16 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   }
 
 
-  /** "join" while in a voice channel brings the bot in to say when agents finish or need someone; "leave" sends it away. */
-  async function voiceCommand(message: Message, kind: "join" | "leave") {
+  /** "join" while in a voice channel brings the bot in to say when agents finish or need someone; "quiet" cuts it off; "leave" sends it away. */
+  async function voiceCommand(message: Message, kind: "join" | "leave" | "quiet") {
     const say = (content: string) => message.reply({ content, allowedMentions: { parse: [] } }).catch(() => {});
     if (!message.guild) return say("Voice works in servers, not in DMs.");
     if (!access.canUseAny(message.author.id, message.member, store.agents().map((agent) => agent.id))) return say("You're not on the list to use my agents, so I won't join you.");
     if (kind === "leave") return say(voice.leave(message.guild.id) ? "Left the voice channel." : "I'm not in a voice channel here.");
+    if (kind === "quiet") {
+      if (!voice.channelIn(message.guild.id)) return say("I'm not in a voice channel here.");
+      return void (voice.hush(message.guild.id) ? message.react("🤫").catch(() => {}) : say("I'm not saying anything right now."));
+    }
     const channel = message.member?.voice.channel;
     if (!channel) return say("Join a voice channel first, then say `join`.");
     return say(await voice.join(channel));

@@ -4,10 +4,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveCommand } from "../agents/locate.js";
 
-/** Turns a short line into the raw audio Discord voice takes: 48 kHz, 16-bit, stereo. AgentDock encodes it from there. */
-export type Speak = (text: string) => Promise<Buffer>;
+/**
+ * Turns a short line into the raw audio Discord voice takes: 48 kHz, 16-bit, stereo. AgentDock
+ * encodes it from there. `voice` picks one of the machine's voices, so speakers sound apart.
+ */
+export type Speak = (text: string, voice?: number) => Promise<Buffer>;
 
 const RATE = 48_000;
+
+/** How long raw Discord audio plays for. */
+export function audioMs(audio: Buffer): number {
+  return (audio.length / (RATE * 4)) * 1000;
+}
+
+/** Plain English voices that ship with macOS, in the order speakers get them; the rest of `say`'s list is novelty voices. */
+const MAC_VOICES = ["Samantha", "Daniel", "Karen", "Moira", "Rishi", "Tessa", "Fred"];
+const ESPEAK_VOICES = ["en-us", "en-gb+m3", "en-us+f3", "en-gb+f4"];
+
+/** The voices from `MAC_VOICES` this Mac has, read once. */
+let macVoices: Promise<string[]> | undefined;
 
 /**
  * Speech with what the machine already has, nothing online: macOS's `say`, or `espeak-ng`
@@ -18,12 +33,18 @@ export function findSpeech(): { speak: Speak } | { missing: string } {
     const say = resolveCommand(undefined, "say");
     if (!say) return { missing: "macOS's `say` command" };
     return {
-      speak: async (text) => {
+      speak: async (text, voice) => {
         const dir = mkdtempSync(join(tmpdir(), "agentdock-voice-"));
         try {
           const file = join(dir, "line.wav");
           // The line goes in on stdin, so nothing in it can be read as an option.
-          await run(say, ["--file-format=WAVE", `--data-format=LEI16@${RATE}`, "-o", file, "-f", "-"], text);
+          macVoices ??= run(say, ["-v", "?"], "").then(
+            (listed) => MAC_VOICES.filter((name) => new RegExp(String.raw`^${name}\s`, "m").test(listed.toString())),
+            () => [],
+          );
+          const voices = await macVoices;
+          const chosen = voice === undefined || !voices.length ? [] : ["-v", voices[voice % voices.length]!];
+          await run(say, [...chosen, "--file-format=WAVE", `--data-format=LEI16@${RATE}`, "-o", file, "-f", "-"], text);
           return toDiscordAudio(readFileSync(file));
         } finally {
           rmSync(dir, { recursive: true, force: true });
@@ -33,7 +54,10 @@ export function findSpeech(): { speak: Speak } | { missing: string } {
   }
   const espeak = resolveCommand(undefined, "espeak-ng");
   if (!espeak) return { missing: "`espeak-ng` (on Debian or Ubuntu: `sudo apt install espeak-ng`)" };
-  return { speak: async (text) => toDiscordAudio(await run(espeak, ["--stdin", "--stdout"], text)) };
+  return {
+    speak: async (text, voice) =>
+      toDiscordAudio(await run(espeak, [...(voice === undefined ? [] : ["-v", ESPEAK_VOICES[voice % ESPEAK_VOICES.length]!]), "--stdin", "--stdout"], text)),
+  };
 }
 
 /**

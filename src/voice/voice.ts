@@ -12,19 +12,23 @@ import {
 } from "@discordjs/voice";
 import type { VoiceBasedChannel } from "discord.js";
 import type { Log } from "../log.js";
-import type { Speak } from "./speech.js";
+import { audioMs, type Speak } from "./speech.js";
 
 /** Lines waiting past this many are dropped: hearing a backlog read out minutes late helps no one. */
 const MAX_QUEUED = 5;
-/** A line that hasn't finished playing by then is given up on, so one stuck line can't block the rest. */
-const PLAY_TIMEOUT_MS = 30_000;
+/** A line still playing this long after its own length is given up on, so one stuck line can't block the rest. */
+const PLAY_SLACK_MS = 10_000;
 
 interface Room {
   channelId: string;
   connection: VoiceConnection;
   player: AudioPlayer;
-  queue: string[];
+  queue: { line: string; speaker?: string }[];
   playing: boolean;
+  /** Counts `hush` calls, so a line being made when someone hushes isn't played after. */
+  hushes: number;
+  /** Each speaker's voice, handed out in the order they first speak, so up to the machine's count all sound different. */
+  voices: Map<string, number>;
 }
 
 /**
@@ -60,7 +64,7 @@ export class Voice {
     }
     const player = createAudioPlayer();
     connection.subscribe(player);
-    const room: Room = { channelId: channel.id, connection, player, queue: [], playing: false };
+    const room: Room = { channelId: channel.id, connection, player, queue: [], playing: false, hushes: 0, voices: new Map() };
     this.rooms.set(channel.guild.id, room);
     // A dropped connection gets a few seconds to come back (Discord moves calls between servers).
     connection.on(VoiceConnectionStatus.Disconnected, () => {
@@ -83,28 +87,48 @@ export class Voice {
     return true;
   }
 
+  /** Cuts off the line being said and drops those waiting, staying in the call. Says whether there was any. */
+  hush(guildId: string): boolean {
+    const room = this.rooms.get(guildId);
+    if (!room) return false;
+    const talking = room.playing || room.queue.length > 0;
+    room.hushes++;
+    room.queue.length = 0;
+    room.player.stop(true);
+    return talking;
+  }
+
   leaveAll() {
     for (const guildId of [...this.rooms.keys()]) this.leave(guildId);
   }
 
-  /** Says a line in this server's voice channel, after any already waiting; nothing when not in one. */
-  say(guildId: string, line: string) {
+  /**
+   * Says a line in this server's voice channel, after any already waiting; nothing when not in
+   * one. `speaker` (an agent's name) keeps the same voice for everything that agent says.
+   */
+  say(guildId: string, line: string, speaker?: string) {
     const room = this.rooms.get(guildId);
     if (!room || "missing" in this.speech) return;
     if (room.queue.length >= MAX_QUEUED) room.queue.shift();
-    room.queue.push(line);
+    room.queue.push({ line, speaker });
     if (!room.playing) void this.play(guildId, room, this.speech.speak);
   }
 
   private async play(guildId: string, room: Room, speak: Speak) {
     room.playing = true;
     try {
-      for (let line = room.queue.shift(); line !== undefined && this.rooms.get(guildId) === room; line = room.queue.shift()) {
+      for (let next = room.queue.shift(); next !== undefined && this.rooms.get(guildId) === room; next = room.queue.shift()) {
         try {
-          const audio = await speak(line);
+          const { line, speaker } = next;
+          let voice = speaker === undefined ? undefined : room.voices.get(speaker);
+          if (speaker !== undefined && voice === undefined) room.voices.set(speaker, (voice = room.voices.size));
+          const hushes = room.hushes;
+          const audio = await speak(line, voice);
+          if (room.hushes !== hushes) continue;
           room.player.play(createAudioResource(Readable.from([audio]), { inputType: StreamType.Raw }));
           await entersState(room.player, AudioPlayerStatus.Playing, 5_000);
-          await entersState(room.player, AudioPlayerStatus.Idle, PLAY_TIMEOUT_MS);
+          // A long line plays as long as it takes; a fixed limit cut long ones off mid-sentence.
+          await entersState(room.player, AudioPlayerStatus.Idle, audioMs(audio) + PLAY_SLACK_MS);
         } catch (error) {
           this.log("voice error", { guild: guildId, error: error instanceof Error ? error.message : String(error) });
         }

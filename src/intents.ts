@@ -15,6 +15,8 @@ export type Intent =
   /** Into or out of the voice channel the person is in, to hear when agents finish or need them. */
   | { kind: "join" }
   | { kind: "leave" }
+  /** Stops what the bot is saying in the call, and what's waiting to be said; it stays in the call. */
+  | { kind: "quiet" }
   /** Shows the directory picker; a thread only moves by answering it. */
   | { kind: "switch" }
   | { kind: "create"; directory: string };
@@ -35,6 +37,7 @@ const PATTERNS: [RegExp, (match: RegExpMatchArray) => Intent][] = [
   [/^(?:open )?(?:the |your )?(?:settings|permissions)$/i, () => ({ kind: "settings" })],
   [/^(?:join|join (?:the |my |this )?(?:voice|call|vc)|come (?:to|into) (?:the |my )?(?:voice|call|vc))$/i, () => ({ kind: "join" })],
   [/^(?:leave|leave (?:the )?(?:voice|call|vc)|hang up|disconnect)$/i, () => ({ kind: "leave" })],
+  [/^(?:quiet|hush|shh+|be quiet|shut up|stop talking|stop speaking|mute)$/i, () => ({ kind: "quiet" })],
   [
     new RegExp(String.raw`^(?:new|create|make)(?: a)?(?: new)? ${FOLDER}(?: called| named)? ${NAME}$`, "i"),
     (match) => ({ kind: "create", directory: match[1]! }),
