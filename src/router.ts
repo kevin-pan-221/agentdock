@@ -525,7 +525,7 @@ export class Router {
       .slice(0, 5)
       .map((session) => `- <#${session.threadId}>${session.project ? ` · ${directoryLabel(session.project)}` : ""} · ${session.status === "working" || session.status === "waiting" ? "stopped" : session.status}`);
     return [
-      `**${agent.name}**${this.store.agentOff(agent.id) ? " · **turned off**" : ""} · model: ${agent.model ? `\`${agent.model}\`` : "its default"} · ${LEVEL_NAMES[level].label.toLowerCase()}`,
+      `**${agent.name}**${this.store.agentOff(agent.id) ? " · **turned off**" : ""} · model: ${agent.model ? `\`${agent.model}\`` : "its default"}${this.store.agentEffort(agent.id) ? ` · ${this.store.agentEffort(agent.id)} effort` : ""} · ${LEVEL_NAMES[level].label.toLowerCase()}`,
       busy.length ? `**Working now**\n${now.join("\n")}` : "Not working on anything right now.",
       ...(recent.length ? [`**Recent threads**\n${recent.join("\n")}`] : []),
     ].join("\n");
@@ -1089,6 +1089,7 @@ export class Router {
     const attached = (ping.messages ?? []).flatMap((message) => [...(message.attachments?.values() ?? [])]).map(({ name, url, size }) => ({ name, url, size }));
     // Read fresh, so a model change applies from the next turn on.
     const model = this.store.agent(agent.id)?.model ?? null;
+    const effort = this.store.agentEffort(agent.id) ?? null;
     const card = new WorkingCard(thread, {
       agent: agent.name,
       model: model ?? this.defaultModelName(agent),
@@ -1149,6 +1150,7 @@ export class Router {
       inARow: this.handoffsInARow(thread.id),
       directory: project,
       model: this.store.agent(agent.id)?.model ?? "default",
+      effort: effort ?? "default",
       resumed: Boolean(session.sessionId),
       promptChars: prompt.length,
     });
@@ -1181,6 +1183,7 @@ export class Router {
     const working = host.runTurn(agent.provider, {
       project,
       model,
+      effort,
       sessionId: session.sessionId,
       prompt,
       signal: turn.abort.signal,

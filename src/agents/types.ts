@@ -89,11 +89,18 @@ export interface Usage {
   windows: { label: string; usedPercent: number; resetsAt?: number }[];
 }
 
+/** How hard the agent thinks: lower answers faster. Codex and Claude Code take it; Antigravity has no such setting. */
+export const EFFORTS = ["low", "medium", "high"] as const;
+export type Effort = (typeof EFFORTS)[number];
+export const HAS_EFFORT: readonly Provider[] = ["claude", "codex"];
+
 export interface TurnOptions {
   /** Continue this session; omit to start a new one. */
   sessionId: string | null;
   /** The model to use; null for the CLI's default. */
   model?: string | null;
+  /** null for the CLI's default. */
+  effort?: Effort | null;
   /** The machine's ceiling, for runners whose CLI can be held to it directly. */
   ceiling?: Ceiling;
   cwd: string;

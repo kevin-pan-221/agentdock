@@ -1,4 +1,4 @@
-import type { Ceiling, ModelOption, Provider, TurnHandlers, TurnResult, Usage } from "../agents/types.js";
+import type { Ceiling, Effort, ModelOption, Provider, TurnHandlers, TurnResult, Usage } from "../agents/types.js";
 import type { Attachment } from "../files.js";
 
 export interface HostTurn {
@@ -8,6 +8,8 @@ export interface HostTurn {
   prompt: string;
   /** null for the agent's default model. */
   model?: string | null;
+  /** null for the agent's default effort. */
+  effort?: Effort | null;
   handlers: TurnHandlers;
   signal: AbortSignal;
 }

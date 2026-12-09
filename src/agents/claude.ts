@@ -82,7 +82,7 @@ export class ClaudeRunner implements AgentRunner {
     return { ...(report.subscription_type ? { plan: report.subscription_type } : {}), windows };
   }
 
-  async runTurn({ sessionId, cwd, prompt, handlers, signal, model, ceiling = "full" }: TurnOptions): Promise<TurnResult> {
+  async runTurn({ sessionId, cwd, prompt, handlers, signal, model, effort, ceiling = "full" }: TurnOptions): Promise<TurnResult> {
     const abortController = new AbortController();
     const abort = () => abortController.abort();
     signal.addEventListener("abort", abort, { once: true });
@@ -121,6 +121,7 @@ export class ClaudeRunner implements AgentRunner {
           ...(session ? { resume: session } : {}),
           ...this.granted(session),
           ...((model ?? this.model) ? { model: model ?? this.model } : {}),
+          ...(effort ? { effort } : {}),
         },
       });
       for await (const message of messages) {

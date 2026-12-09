@@ -70,7 +70,7 @@ export class LocalHost implements AgentHost {
     return this.folders.get(project);
   }
 
-  async runTurn(provider: Provider, { project, sessionId, prompt, model, handlers, signal }: HostTurn): Promise<TurnResult> {
+  async runTurn(provider: Provider, { project, sessionId, prompt, model, effort, handlers, signal }: HostTurn): Promise<TurnResult> {
     const runner = this.runners[provider];
     if (!runner) return { status: "failed", sessionId, error: `This machine doesn't share ${provider}.` };
     const folder = this.folder(project);
@@ -81,6 +81,7 @@ export class LocalHost implements AgentHost {
       sessionId,
       prompt,
       model: model ?? null,
+      effort: effort ?? null,
       ceiling,
       signal,
       handlers: {

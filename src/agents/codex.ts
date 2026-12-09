@@ -191,7 +191,7 @@ export class CodexRunner implements AgentRunner {
     return { ...(rateLimits.planType ? { plan: rateLimits.planType } : {}), windows };
   }
 
-  async runTurn({ sessionId, cwd, prompt, handlers, signal, model, ceiling = "full" }: TurnOptions): Promise<TurnResult> {
+  async runTurn({ sessionId, cwd, prompt, handlers, signal, model, effort, ceiling = "full" }: TurnOptions): Promise<TurnResult> {
     try {
       await this.server.start();
     } catch (cause) {
@@ -329,6 +329,9 @@ export class CodexRunner implements AgentRunner {
           threadId: thread,
           input: [{ type: "text", text: prompt, text_elements: [] }],
           ...(model ? { model } : {}),
+          // shortcut: Codex keeps a turn's effort for the thread's later turns, so going back to
+          // Default leaves a thread at the last level picked; send its config's level if that matters.
+          ...(effort ? { effort } : {}),
         })
         .then(({ turn }) => {
           turnId = turn.id;

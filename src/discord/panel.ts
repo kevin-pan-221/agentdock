@@ -14,7 +14,7 @@ import {
   type MessageComponentInteraction,
 } from "discord.js";
 import type { Audience } from "../access.js";
-import { LEVEL_NAMES, LEVELS, type Level, type ModelOption, type Usage } from "../agents/types.js";
+import { EFFORTS, HAS_EFFORT, LEVEL_NAMES, LEVELS, type Level, type ModelOption, type Usage } from "../agents/types.js";
 import { SCREENSHOTS_SETTING, type Agent } from "../store.js";
 import { agentNames, type CommandContext } from "./commands.js";
 
@@ -129,6 +129,10 @@ export class AgentsPanel {
         const model = interaction.values[0] === "default" ? null : (interaction.values[0] ?? null);
         store.saveAgent({ ...agent, model });
         note = model ? `Uses \`${model}\` from its next turn.` : "Uses its default model from its next turn.";
+      } else if (action === "effort" && interaction.isButton()) {
+        const effort = nextEffort(store.agentEffort(agent.id));
+        store.setAgentEffort(agent.id, effort);
+        note = effort ? `Thinks with ${effort} effort from its next turn${effort === "low" ? ": fastest, for quick questions" : ""}.` : "Uses its CLI's default effort from its next turn.";
       } else if (action === "default" && interaction.isButton()) {
         store.setSetting("defaultAgent", agent.id);
         note = "Answers by default from now on.";
@@ -279,10 +283,19 @@ export class AgentsPanel {
         row(
           new ButtonBuilder().setCustomId("panel:models").setLabel("Back").setStyle(ButtonStyle.Secondary),
           new ButtonBuilder().setCustomId(`panel:default:${agent.id}`).setLabel(isDefault ? "Answers by default" : "Make default").setStyle(ButtonStyle.Secondary).setDisabled(isDefault),
+          // A button, not a menu: with picked roles and people the view already has Discord's five rows.
+          ...(HAS_EFFORT.includes(agent.provider)
+            ? [new ButtonBuilder().setCustomId(`panel:effort:${agent.id}`).setLabel(`Effort: ${store.agentEffort(agent.id) ?? "default"}`).setStyle(ButtonStyle.Secondary)]
+            : []),
         ),
       ],
     };
   }
+}
+
+/** Each press moves to the next level, then back to the CLI's default. */
+export function nextEffort(current: (typeof EFFORTS)[number] | undefined): (typeof EFFORTS)[number] | undefined {
+  return current ? EFFORTS[EFFORTS.indexOf(current) + 1] : EFFORTS[0];
 }
 
 /**

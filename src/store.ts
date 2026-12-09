@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Provider } from "./agents/types.js";
+import { EFFORTS, type Effort, type Provider } from "./agents/types.js";
 
 export interface Agent {
   /** The provider's name; a bot has at most one agent of each kind. */
@@ -141,6 +141,17 @@ export class Store {
   setAgentOff(agentId: string, off: boolean) {
     if (off) this.setSetting(`off:${agentId}`, "1");
     else this.deleteSetting(`off:${agentId}`);
+  }
+
+  /** The effort the owner picked for this agent; undefined for its CLI's default. */
+  agentEffort(agentId: string): Effort | undefined {
+    const saved = this.setting(`effort:${agentId}`);
+    return EFFORTS.find((effort) => effort === saved);
+  }
+
+  setAgentEffort(agentId: string, effort: Effort | undefined) {
+    if (effort) this.setSetting(`effort:${agentId}`, effort);
+    else this.deleteSetting(`effort:${agentId}`);
   }
 
   setSetting(key: string, value: string) {

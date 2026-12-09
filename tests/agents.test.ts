@@ -44,9 +44,10 @@ test("ClaudeRunner streams text, asks for approval, and returns the session", as
     })();
   });
   const { log, handlers } = recorder("deny");
-  const result = await runner.runTurn({ sessionId: "s0", cwd: "/tmp", prompt: "go", handlers, signal: new AbortController().signal });
+  const result = await runner.runTurn({ sessionId: "s0", cwd: "/tmp", prompt: "go", effort: "low", handlers, signal: new AbortController().signal });
   assert.deepEqual(result, { status: "completed", sessionId: "s1" });
   assert.equal(seen?.resume, "s0");
+  assert.equal(seen?.effort, "low");
   assert.equal(log.text, "Hi");
   assert.deepEqual(log.activity, ["Running `npm test`"]);
   assert.equal(log.approvals[0]?.detail, "npm test");
