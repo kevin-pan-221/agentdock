@@ -31,5 +31,10 @@ export interface AgentHost {
   /** Saves files people attached into the project, returning their paths relative to it. */
   saveAttachments(project: string, files: Attachment[]): Promise<{ saved: string[]; problems: string[] }>;
   /** A file an agent asked to post, from inside the project, or why it can't be. */
+  /**
+   * Makes a thread its own git worktree of a project, on branch `agentdock/<threadId>`, so it can
+   * change it while another thread does. Returns the project name that works in it, or why it can't.
+   */
+  worktree?(project: string, threadId: string): Promise<{ project: string; branch: string } | string>;
   readShared(project: string, path: string): Promise<{ name: string; data: Buffer } | string>;
 }

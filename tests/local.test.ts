@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -17,4 +18,25 @@ test("work that needs no directory runs in the scratch folder, made when first n
   assert.equal((await host.runTurn("codex", turn)).status, "completed");
   assert.deepEqual(cwds, [scratch]);
   assert.ok(existsSync(scratch));
+});
+
+test("a thread's worktree is a branch of the repo, found again by its project name", async () => {
+  const home = mkdtempSync(join(tmpdir(), "agentdock-"));
+  const repo = join(home, "repos", "api");
+  mkdirSync(repo, { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args]);
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "first");
+  mkdirSync(join(home, "repos", "notes"));
+  const cwds: string[] = [];
+  const runner = { runTurn: async ({ cwd }: TurnOptions) => (cwds.push(cwd), { status: "completed" as const, sessionId: "s" }) } as unknown as AgentRunner;
+  const host = new LocalHost({ codex: runner }, new Projects(join(home, "repos")), () => "full", join(home, "scratch"), join(home, "worktrees"));
+  const made = await host.worktree("api", "123");
+  assert.deepEqual(made, { project: "api@123", branch: "agentdock/123" });
+  assert.deepEqual(await host.worktree("api", "123"), made, "asking again reuses it");
+  await host.runTurn("codex", { project: "api@123", sessionId: null, prompt: "hi", signal: new AbortController().signal, handlers: {} } as never);
+  assert.deepEqual(cwds, [join(home, "worktrees", "123", "api")]);
+  assert.match(git("branch", "--list", "agentdock/123").toString(), /agentdock\/123/);
+  assert.equal(await host.worktree("notes", "123"), "it isn't a git repository");
+  assert.equal((await host.runTurn("codex", { project: "../x@123", sessionId: null, prompt: "hi", signal: new AbortController().signal, handlers: {} } as never)).status, "failed");
 });

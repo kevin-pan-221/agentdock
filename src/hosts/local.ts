@@ -1,5 +1,8 @@
 import type { AgentRunner, Ceiling, Level, ModelOption, Provider, TurnResult, Usage } from "../agents/types.js";
-import { mkdirSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { NO_DIRECTORY } from "../directories.js";
 import { readShared, saveAttachments, type Attachment } from "../files.js";
 import type { Projects } from "../projects.js";
@@ -16,7 +19,30 @@ export class LocalHost implements AgentHost {
     private readonly level: () => Level = () => "ask",
     /** Where agents work when a thread needs no directory. */
     private readonly scratch?: string,
+    /** Where threads get their own worktrees, as `<threadId>/<project>` so paths still read from the project's name. */
+    private readonly worktrees?: string,
   ) {}
+
+  async worktree(project: string, threadId: string): Promise<{ project: string; branch: string } | string> {
+    const folder = this.folders.get(project);
+    if (!folder || !this.worktrees) return "there's nowhere to put one";
+    if (!existsSync(join(folder.path, ".git"))) return "it isn't a git repository";
+    const path = join(this.worktrees, threadId, project);
+    const branch = `agentdock/${threadId}`;
+    if (!existsSync(path)) {
+      mkdirSync(dirname(path), { recursive: true });
+      const git = (...args: string[]) => promisify(execFile)("git", ["-C", folder.path, "worktree", "add", "-q", ...args], { timeout: 60_000 });
+      // The branch is left over when a worktree was deleted by hand; it carries on from there.
+      const failed = await git("-b", branch, path, "HEAD")
+        .catch(() => git(path, branch))
+        .then(
+          () => undefined,
+          (error: { stderr?: string }) => error.stderr?.trim() || "git couldn't make one",
+        );
+      if (failed) return failed;
+    }
+    return { project: `${project}@${threadId}`, branch };
+  }
 
   /** Read only withholds every tool that changes anything; other levels work through approvals. */
   get allows(): Ceiling {
@@ -66,6 +92,12 @@ export class LocalHost implements AgentHost {
     if (project === NO_DIRECTORY && this.scratch) {
       mkdirSync(this.scratch, { recursive: true });
       return { path: this.scratch };
+    }
+    const worktree = /^(.+)@(\d+)$/.exec(project);
+    // Only a real project's name, so the key can't point anywhere else.
+    if (worktree && this.worktrees && !this.folders.get(project) && this.folders.get(worktree[1]!)) {
+      const path = join(this.worktrees, worktree[2]!, worktree[1]!);
+      return existsSync(path) ? { path } : undefined;
     }
     return this.folders.get(project);
   }

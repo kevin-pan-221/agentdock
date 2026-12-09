@@ -788,6 +788,11 @@ export class Router {
       "To notify someone, write @ and their name, like @amy.",
       "To post a file from your working directory (up to 10 MB), put [attach: path/to/file] on its own line.",
       ...(project === NO_DIRECTORY ? ["There's no repository here: you're in an empty scratch folder."] : []),
+      ...(this.store.setting(`worktree:${thread.id}`) === project
+        ? [
+            `You're in this thread's own git worktree of ${project}, on branch agentdock/${thread.id}, because another thread was changing ${project} itself. It starts from that checkout's last commit, without its uncommitted changes or installed dependencies. Commit your work on this branch and say so; it reaches ${project} when someone merges or pushes it.`,
+          ]
+        : []),
       ...(allows === "read" ? ["You can only read here, with no commands or file changes, so say so rather than trying."] : []),
       `Other agents you can work with: ${siblings.length ? `${siblings.join(", ")} on this bot, sharing this machine and folder; and ` : ""}other people's, ${others.length ? `like ${others.join(", ")}` : "like @amy-agents"}.`,
       "Other people's agents run on their own machines with their own copy of the repository, so share work with them through git: push a branch and name it, and pull theirs. Never point them at files on yours.",
@@ -1009,7 +1014,8 @@ export class Router {
     void acknowledge(ping.messages);
     this.active.set(key, turn);
     this.onBusyChange?.();
-    const release = await this.claimDirectory(project, agent, thread, turn.abort.signal);
+    const workIn = await this.workingCopy(project, agent, thread);
+    const release = await this.claimDirectory(workIn, agent, thread, turn.abort.signal);
     if (!release) {
       // Stopped while waiting for the directory.
       this.active.delete(key);
@@ -1019,10 +1025,39 @@ export class Router {
       return;
     }
     try {
-      await this.turn(thread, agent, ping, session, turn, project);
+      await this.turn(thread, agent, ping, session, turn, project, workIn);
     } finally {
       release();
     }
+  }
+
+  /**
+   * Where a turn works: the directory itself, or the thread's own git worktree of it. A thread
+   * gets one when another thread is changing the directory as it starts, so the two run side by
+   * side rather than in line. Agents in one thread share its directory and take turns, since
+   * they're on one task. A thread whose agents already have sessions there stays put: sessions
+   * belong to the folder they started in. Anything that can't have a worktree waits as before.
+   */
+  private async workingCopy(project: string, agent: Agent, thread: AnyThreadChannel): Promise<string> {
+    if (project === NO_DIRECTORY || this.access.level === "read") return project;
+    if (this.store.setting(`worktree:${thread.id}`) === project) return `${project}@${thread.id}`;
+    const holder = this.writers.get(project)?.holder;
+    if (!holder || holder.threadId === thread.id || !this.host?.worktree) return project;
+    if (this.store.sessions(thread.id).some((session) => session.sessionId && session.project === project)) return project;
+    const made = await this.host.worktree(project, thread.id).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    if (typeof made === "string") {
+      this.log("worktree failed", { thread: thread.id, agent: agent.id, directory: project, why: made });
+      return project;
+    }
+    this.store.setSetting(`worktree:${thread.id}`, project);
+    this.log("worktree", { thread: thread.id, agent: agent.id, directory: project, branch: made.branch });
+    void thread
+      .send({
+        content: `-# **${holder.agent}** is changing ${directoryLabel(project)} in <#${holder.threadId}>, so this thread works in its own copy, on branch \`${made.branch}\`, instead of waiting.`,
+        allowedMentions: NO_MENTIONS,
+      })
+      .catch(() => {});
+    return made.project;
   }
 
   /**
@@ -1070,7 +1105,8 @@ export class Router {
     };
   }
 
-  private async turn(thread: AnyThreadChannel, agent: Agent, ping: WaitingForProject, session: Session, turn: ActiveTurn, project: string): Promise<void> {
+  /** `workIn`: where it works, which is the thread's own worktree of `project` when it has one. */
+  private async turn(thread: AnyThreadChannel, agent: Agent, ping: WaitingForProject, session: Session, turn: ActiveTurn, project: string, workIn: string): Promise<void> {
     const key = `${thread.id}:${agent.id}`;
     const host = this.host;
     // What the agent has seen of the thread: the request at first, then its own reply too, so the
@@ -1102,13 +1138,13 @@ export class Router {
     const [asked, known, files] = await Promise.all([
       this.withContext(thread, agent, session, ping),
       this.mentionables(thread, agent, ping.userId, [...new Set((ping.messages ?? []).flatMap((message) => [...(message.mentions?.users.keys() ?? [])]))]),
-      attached.length ? host.saveAttachments(project, attached) : { saved: [], problems: [] },
+      attached.length ? host.saveAttachments(workIn, attached) : { saved: [], problems: [] },
       card.start(),
     ]);
     const base = threadSink(
       thread,
       (mention) => people.list.some((entry) => entry.mention === mention),
-      (path) => host.readShared(project, path),
+      (path) => host.readShared(workIn, path),
     );
     /** The reply's messages, so an agent it hands work to isn't given them twice. */
     const posted: string[] = [];
@@ -1181,7 +1217,7 @@ export class Router {
     // Set once the turn is over, so a runner that gave up late can't post into a finished reply.
     let over = false;
     const working = host.runTurn(agent.provider, {
-      project,
+      project: workIn,
       model,
       effort,
       sessionId: session.sessionId,

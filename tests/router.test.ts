@@ -14,7 +14,7 @@ type Card = { data: { title?: string; description?: string; footer?: { text: str
 
 function harness(
   projects: string[],
-  options: { online?: boolean; allows?: "read" | "edits" | "full"; aliases?: Record<string, { id: string; name: string }>; recordSent?: boolean } = {},
+  options: { online?: boolean; allows?: "read" | "edits" | "full"; aliases?: Record<string, { id: string; name: string }>; recordSent?: boolean; worktrees?: boolean } = {},
 ) {
   const store = new Store(":memory:");
   store.saveAgent(amysCodex);
@@ -39,6 +39,7 @@ function harness(
     },
     usage: async () => ({ windows: [{ label: "5-hour", usedPercent: 42 }] }),
     saveAttachments: async (_project, files) => ({ saved: files.map((file) => `.agentdock/uploads/${file.name}`), problems: [] }),
+    ...(options.worktrees ? { worktree: async (project: string, threadId: string) => ({ project: `${project}@${threadId}`, branch: `agentdock/${threadId}` }) } : {}),
     readShared: async (_project, path) => (path === "out/chart.png" ? { name: "chart.png", data: Buffer.from("png") } : "there's no such file"),
     runTurn: (provider, turn) => {
       turns.push({ ...turn, provider });
@@ -541,6 +542,34 @@ test("a follow-up moments after a request, before the agent has done anything, r
   assert.match(h.turns[1]!.prompt, /test the integration\n\nyou can use the two other agents$/);
   const titles = (h.sent as { embeds?: Card[] }[]).flatMap((message) => message.embeds ?? []).map((card) => card.data.title);
   assert.ok(!titles.includes("Stopped"), "the restarted turn leaves no Stopped card");
+});
+
+test("a thread that finds its directory busy gets its own worktree instead of waiting, and keeps it", async () => {
+  const h = harness(["api"], { worktrees: true });
+  const claude: Agent = { id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null };
+  h.store.saveAgent(claude);
+  h.store.saveSession({ threadId: "thread1", agentId: "codex", project: "api", sessionId: null, status: "done", seenMessageId: null });
+  h.store.saveSession({ threadId: "thread2", agentId: "claude", project: "api", sessionId: null, status: "done", seenMessageId: null });
+  const ask = (agent: Agent, id: string, text: string) =>
+    h.router.handle(
+      { id: String(Math.random()).slice(2, 12), author: { id: "amy" }, member: { roles: ["role"] }, channel: { ...h.thread, id }, reply: async () => {}, react: async () => {} } as unknown as Message,
+      agent,
+      text,
+      { id: "amy", member: { roles: ["role"] } as never },
+      async () => ({ ...h.thread, id }) as never,
+    );
+  await ask(h.store.agent("codex")!, "thread1", "fix the login test");
+  await ask(claude, "thread2", "refactor the API");
+  await h.settle();
+  assert.deepEqual(h.turns.map((turn) => `${turn.provider}:${turn.project}`), ["codex:api", "claude:api@thread2"], "both run at once");
+  assert.match(h.turns[1]!.prompt, /own git worktree of api, on branch agentdock\/thread2/);
+  assert.ok(h.sent.some((message) => /works in its own copy, on branch `agentdock\/thread2`/.test(message.content)));
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  h.finishers[1]!({ status: "completed", sessionId: "s2" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  await ask(claude, "thread2", "and the docs");
+  await h.settle();
+  assert.equal(h.turns[2]?.project, "api@thread2", "the thread stays in its worktree once the directory is free");
 });
 
 test("past the safety cap of hand-offs in a row, the chain waits for a person", async () => {
