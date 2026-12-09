@@ -1,6 +1,6 @@
 import type { AgentRunner, Ceiling, Level, ModelOption, Provider, TurnResult, Usage } from "../agents/types.js";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { NO_DIRECTORY } from "../directories.js";
@@ -86,6 +86,31 @@ export class LocalHost implements AgentHost {
   async readShared(project: string, path: string) {
     const folder = this.folder(project);
     return folder ? readShared(folder.path, path) : `there's no project folder called \`${project}\` here`;
+  }
+
+  async removeWorktree(project: string, threadId: string): Promise<string | undefined> {
+    const folder = this.folders.get(project);
+    if (!folder || !this.worktrees) return "its repository is gone";
+    const path = join(this.worktrees, threadId, project);
+    if (!existsSync(path)) return undefined;
+    const run = promisify(execFile);
+    // Ignored files (dependencies, builds) don't count; anything else uncommitted would be lost.
+    const changes = await run("git", ["--no-optional-locks", "-C", path, "status", "--porcelain"], { timeout: 60_000 }).then(
+      ({ stdout }) => stdout.trim(),
+      () => "unreadable",
+    );
+    if (changes) return "it has uncommitted changes";
+    const failed = await run("git", ["-C", folder.path, "worktree", "remove", path], { timeout: 60_000 }).then(
+      () => undefined,
+      (error: { stderr?: string }) => error.stderr?.trim() || "git couldn't remove it",
+    );
+    if (failed) return failed;
+    try {
+      rmdirSync(dirname(path));
+    } catch {
+      // Not empty: the thread has a worktree of another directory too.
+    }
+    return undefined;
   }
 
   private folder(project: string): { path: string } | undefined {

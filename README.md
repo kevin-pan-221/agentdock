@@ -32,7 +32,7 @@ So agents can push without a password prompt, sign in to GitHub once with `gh au
 - **Ask:** `@nova-agents fix the flaky login test`. Each task gets a thread in `#tasks`; mention the bot there to follow up.
 - **Pick an agent:** `@nova-claude …` or `codex: …`.
 - **Directory:** add `dir:web`, or `repo:owner/web` to clone it if needed. Otherwise the bot asks.
-- **Parallel threads:** threads in different directories run at once. When a thread starts on a git repo another thread is changing, it gets its own worktree on branch `agentdock/<thread id>` instead of waiting; merge or push that branch to bring the work back. Worktrees live in `~/.agentdock/worktrees`.
+- **Parallel threads:** threads in different directories run at once. When a thread starts on a git repo another thread is changing, it gets its own worktree on branch `agentdock/<thread id>` instead of waiting; merge or push that branch to bring the work back. Worktrees live in `~/.agentdock/worktrees`; one unused for 3 days is removed unless it has uncommitted changes, and comes back from its branch if the thread does.
 - **Several agents:** `@nova-codex work with @amy-antigravity on this`. The first named leads, splits the work and gives you one summary; helpers push to their own branches.
 - **Approvals:** reply `yes`, `no` or `always`.
 - **Voice:** say `join` while you're in a voice channel, and the bot reads out agents' questions and approvals and says when one can't finish. Agents speak up themselves when they have something worth hearing, or when you ask them to: what they say aloud starts with 🔊 in the thread. Answer in the thread. `leave` sends it away. Works as is on macOS; on Linux, install `espeak-ng`.

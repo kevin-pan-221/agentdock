@@ -53,6 +53,8 @@ const CONTEXT_CHARS = 12_000;
 export const MAX_HANDOFFS = 25;
 /** A follow-up this soon after a turn starts, before any step, restarts the turn with both messages. */
 const RESTART_WITHIN_MS = 20_000;
+/** A thread's worktree unused this long is removed, if nothing in it is uncommitted. */
+const WORKTREE_IDLE_MS = 3 * 24 * 60 * 60_000;
 /** Past this, whoever asked gets pinged when the agent finishes, so they can walk away. */
 const DONE_PING_AFTER_MS = 2 * 60_000;
 /** How long a stopped agent gets to wind down before its thread is freed anyway. */
@@ -1040,7 +1042,13 @@ export class Router {
    */
   private async workingCopy(project: string, agent: Agent, thread: AnyThreadChannel): Promise<string> {
     if (project === NO_DIRECTORY || this.access.level === "read") return project;
-    if (this.store.setting(`worktree:${thread.id}`) === project) return `${project}@${thread.id}`;
+    if (this.store.setting(`worktree:${thread.id}`) === project) {
+      // Cleanup may have removed it while the thread sat idle; its branch brings it back at the same path.
+      const back = await this.host?.worktree?.(project, thread.id).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+      if (typeof back === "string") this.log("worktree failed", { thread: thread.id, agent: agent.id, directory: project, why: back });
+      this.store.setSetting(`worktreeUsed:${thread.id}`, String(Date.now()));
+      return typeof back === "string" ? project : `${project}@${thread.id}`;
+    }
     const holder = this.writers.get(project)?.holder;
     if (!holder || holder.threadId === thread.id || !this.host?.worktree) return project;
     if (this.store.sessions(thread.id).some((session) => session.sessionId && session.project === project)) return project;
@@ -1050,6 +1058,7 @@ export class Router {
       return project;
     }
     this.store.setSetting(`worktree:${thread.id}`, project);
+    this.store.setSetting(`worktreeUsed:${thread.id}`, String(Date.now()));
     this.log("worktree", { thread: thread.id, agent: agent.id, directory: project, branch: made.branch });
     void thread
       .send({
@@ -1058,6 +1067,26 @@ export class Router {
       })
       .catch(() => {});
     return made.project;
+  }
+
+  /**
+   * Removes threads' worktrees that have sat unused for a while, unless they hold uncommitted
+   * work. Their branches stay, and a thread that comes back gets its worktree again.
+   */
+  async cleanWorktrees(now = Date.now()): Promise<void> {
+    if (!this.host?.removeWorktree) return;
+    for (const { key, value: used } of this.store.settingsStartingWith("worktreeUsed:")) {
+      const threadId = key.slice("worktreeUsed:".length);
+      const project = this.store.setting(`worktree:${threadId}`);
+      const busy = [...this.active.keys()].some((active) => active.startsWith(`${threadId}:`));
+      if (!project || busy || now - Number(used) < WORKTREE_IDLE_MS) continue;
+      const kept = await this.host.removeWorktree(project, threadId).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+      if (kept) this.log("worktree kept", { thread: threadId, directory: project, why: kept });
+      else {
+        this.store.deleteSetting(key);
+        this.log("worktree removed", { thread: threadId, directory: project });
+      }
+    }
   }
 
   /**

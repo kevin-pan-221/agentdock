@@ -36,5 +36,10 @@ export interface AgentHost {
    * change it while another thread does. Returns the project name that works in it, or why it can't.
    */
   worktree?(project: string, threadId: string): Promise<{ project: string; branch: string } | string>;
+  /**
+   * Removes a thread's worktree when nothing in it is uncommitted; its branch stays, so a later
+   * `worktree` call brings it back at the same path. Returns why it was kept, if it was.
+   */
+  removeWorktree?(project: string, threadId: string): Promise<string | undefined>;
   readShared(project: string, path: string): Promise<{ name: string; data: Buffer } | string>;
 }

@@ -168,6 +168,9 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       console.error(error instanceof Error ? error.message : error);
       return shutdown(1);
     }
+    const clean = () => void router.cleanWorktrees().catch((error: unknown) => console.warn(error instanceof Error ? error.message : error));
+    clean();
+    setInterval(clean, 6 * 60 * 60_000).unref();
     // Keep the agents list in step with what this machine was set up to share.
     for (const agent of store.agents()) if (!host.providers.includes(agent.provider)) store.removeAgent(agent.id);
     for (const provider of host.providers) {

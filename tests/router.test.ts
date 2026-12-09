@@ -22,6 +22,8 @@ function harness(
   /** What the agent says on its next turns; "on it" once these run out. */
   const says: string[] = [];
   const finishers: ((result: TurnResult) => void)[] = [];
+  /** Threads whose worktrees were removed. */
+  const removed: string[] = [];
   const host: AgentHost = {
     online: options.online ?? true,
     allows: options.allows ?? "full",
@@ -39,7 +41,12 @@ function harness(
     },
     usage: async () => ({ windows: [{ label: "5-hour", usedPercent: 42 }] }),
     saveAttachments: async (_project, files) => ({ saved: files.map((file) => `.agentdock/uploads/${file.name}`), problems: [] }),
-    ...(options.worktrees ? { worktree: async (project: string, threadId: string) => ({ project: `${project}@${threadId}`, branch: `agentdock/${threadId}` }) } : {}),
+    ...(options.worktrees
+      ? {
+          worktree: async (project: string, threadId: string) => ({ project: `${project}@${threadId}`, branch: `agentdock/${threadId}` }),
+          removeWorktree: async (_project: string, threadId: string) => (removed.push(threadId), undefined),
+        }
+      : {}),
     readShared: async (_project, path) => (path === "out/chart.png" ? { name: "chart.png", data: Buffer.from("png") } : "there's no such file"),
     runTurn: (provider, turn) => {
       turns.push({ ...turn, provider });
@@ -148,7 +155,7 @@ function harness(
     return router.answerDirectory(message);
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { logged, history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
+  return { removed, logged, history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -570,6 +577,15 @@ test("a thread that finds its directory busy gets its own worktree instead of wa
   await ask(claude, "thread2", "and the docs");
   await h.settle();
   assert.equal(h.turns[2]?.project, "api@thread2", "the thread stays in its worktree once the directory is free");
+
+  await h.router.cleanWorktrees();
+  assert.deepEqual(h.removed, [], "a worktree in use stays");
+  h.finishers[2]!({ status: "completed", sessionId: "s2" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  await h.router.cleanWorktrees(Date.now() + 4 * 24 * 60 * 60_000);
+  assert.deepEqual(h.removed, ["thread2"], "one idle for days goes");
+  await h.router.cleanWorktrees(Date.now() + 8 * 24 * 60 * 60_000);
+  assert.deepEqual(h.removed, ["thread2"], "and only once");
 });
 
 test("past the safety cap of hand-offs in a row, the chain waits for a person", async () => {

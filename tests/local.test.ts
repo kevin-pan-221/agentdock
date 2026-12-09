@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -38,5 +38,14 @@ test("a thread's worktree is a branch of the repo, found again by its project na
   assert.deepEqual(cwds, [join(home, "worktrees", "123", "api")]);
   assert.match(git("branch", "--list", "agentdock/123").toString(), /agentdock\/123/);
   assert.equal(await host.worktree("notes", "123"), "it isn't a git repository");
+
+  writeFileSync(join(home, "worktrees", "123", "api", "draft.txt"), "not committed");
+  assert.equal(await host.removeWorktree("api", "123"), "it has uncommitted changes");
+  rmSync(join(home, "worktrees", "123", "api", "draft.txt"));
+  assert.equal(await host.removeWorktree("api", "123"), undefined);
+  assert.ok(!existsSync(join(home, "worktrees", "123")), "removed, folder and all");
+  assert.match(git("branch", "--list", "agentdock/123").toString(), /agentdock\/123/, "the branch stays");
+  assert.deepEqual(await host.worktree("api", "123"), made, "and brings it back at the same path");
+  assert.ok(existsSync(join(home, "worktrees", "123", "api")));
   assert.equal((await host.runTurn("codex", { project: "../x@123", sessionId: null, prompt: "hi", signal: new AbortController().signal, handlers: {} } as never)).status, "failed");
 });
