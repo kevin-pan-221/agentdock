@@ -106,3 +106,44 @@ test("an [attach: …] line becomes a file on that paragraph's message; in code 
     { content: "", files: ["a.png", "b.png"] },
   ], "paths are taken before shaping; files alone still post");
 });
+
+test("steps in a row share one grey message under the text before them, and writing starts a new run", async () => {
+  const sent: string[] = [];
+  const edited: string[] = [];
+  const sink = {
+    send: async (content: string) => {
+      sent.push(content);
+      return { edit: async (content: string) => void edited.push(content) };
+    },
+  };
+  const reply = new ChatReply(sink, 60_000);
+  reply.append("Checking the tests.\n\n");
+  reply.step("Running `npm test`");
+  reply.step("Read `src/a.ts`");
+  await reply.flush();
+  assert.deepEqual(sent, ["Checking the tests.", "-# Running `npm test`\n-# Read `src/a.ts`"]);
+  reply.step("Running `npm run lint`");
+  reply.append("All green.");
+  reply.step("Running `git status`");
+  await reply.finish();
+  assert.deepEqual(sent.slice(2), ["-# Running `npm run lint`", "All green.", "-# Running `git status`"], "a prompt or text ends a run");
+  assert.deepEqual(edited, []);
+});
+
+test("a run that is already posted grows by edits and keeps its latest steps", async () => {
+  const sent: string[] = [];
+  const edited: string[] = [];
+  const sink = {
+    send: async (content: string) => {
+      sent.push(content);
+      return { edit: async (content: string) => void edited.push(content) };
+    },
+  };
+  const reply = new ChatReply(sink, 60_000);
+  reply.step("step 1");
+  await new Promise((resolve) => setImmediate(resolve));
+  for (let index = 2; index <= 10; index++) reply.step(`step ${index}`);
+  await reply.finish();
+  assert.deepEqual(sent, ["-# step 1"]);
+  assert.equal(edited.at(-1), ["2 earlier steps", ...Array.from({ length: 8 }, (_, index) => `step ${index + 3}`)].map((line) => `-# ${line}`).join("\n"));
+});

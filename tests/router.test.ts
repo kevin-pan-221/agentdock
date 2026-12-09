@@ -177,7 +177,8 @@ test("a ping runs the agent in its only project, with the thread so far as conte
   assert.equal(h.turns[1]?.sessionId, "s1");
   assert.match(h.voiced.join("\n"), /on it/);
   assert.match(h.card()?.data.description ?? "", /^\*\*amy's Codex\*\* · default model\nin `api`$/, "the card says who and where");
-  assert.equal(h.voiced.some((message) => message.includes("-#")), false, "the reply has no footer");
+  assert.ok(h.voiced.includes("-# Reading auth.ts"), "the step shows in the thread");
+  assert.equal(h.voiced.filter((message) => message !== "-# Reading auth.ts").some((message) => message.includes("-#")), false, "the reply has no footer");
   // The first turn's outcome is a card of its own, posted after its reply (then the next turn's card).
   const cards = (h.sent as { embeds?: Card[] }[]).flatMap((message) => message.embeds ?? []).map((card) => card.data.title);
   assert.deepEqual(cards, ["Working", "Done", "Working"]);

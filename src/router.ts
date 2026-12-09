@@ -1195,9 +1195,10 @@ export class Router {
         onImage: (image) => {
           if (!over && this.store.setting(SCREENSHOTS_SETTING) === "1") card.screenshot(image);
         },
-        // Tool calls stay out of the chat; "@agent status" reports them in plain words.
+        // The card and "@agent status" give the step in plain words; the thread shows what it was.
         onActivity: (summary) => {
           if (over) return;
+          reply.step(maskSecrets(toDiscord(summary, { project: session.project === NO_DIRECTORY ? undefined : session.project })));
           turn.steps = ++steps;
           turn.lastStep = describeStep(summary);
           card.stepped(turn.lastStep);
