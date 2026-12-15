@@ -34,15 +34,18 @@ export interface CatalogVoice {
 }
 
 /**
- * The voice for a language, varied by `index` so different speakers sound apart, leaving out
- * voices that have failed here. Undefined when Piper has none for it.
+ * The voice for a language tag like "es" or "en-GB", varied by `index` so different speakers
+ * sound apart, leaving out voices that have failed here. A tag's region is kept to, since it was
+ * asked for as an accent. Undefined when Piper has none for it.
  */
 export function pickVoice(catalog: Record<string, CatalogVoice>, language: string, index = 0, broken: ReadonlySet<string> = new Set()): string | undefined {
-  const family = language === "nb" ? "no" : language;
-  const region = PREFERRED[family];
-  const usual = USUAL[family];
+  const [tagged = "", asked] = language.split("-");
+  const family = tagged === "nb" ? "no" : tagged;
+  const region = asked ? `${family}_${asked}` : PREFERRED[family];
+  const usual = asked ? undefined : USUAL[family];
   const voices = Object.values(catalog)
     .filter((voice) => voice.language.family === family && QUALITY.includes(voice.quality) && !broken.has(voice.key))
+    .filter((voice) => !asked || voice.language.code === region)
     .sort(
       (a, b) =>
         Number(b.key === usual) - Number(a.key === usual) ||

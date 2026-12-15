@@ -9,7 +9,7 @@ import { Piper } from "./piper.js";
  * Turns a short line into the raw audio Discord voice takes: 48 kHz, 16-bit, stereo. AgentDock
  * encodes it from there. `voice` picks one of the machine's voices, so speakers sound apart.
  */
-export type Speak = (text: string, voice?: number) => Promise<Buffer>;
+export type Speak = (text: string, voice?: number, accent?: string) => Promise<Buffer>;
 
 const RATE = 48_000;
 
@@ -35,10 +35,14 @@ export type Speech = { speak: Speak; close?: () => void } | { missing: string };
 export function findSpeech(home?: string): Speech {
   const system = systemSpeech();
   const piper = home && Piper.installed(home) ? new Piper(home) : undefined;
-  if (!piper) return "missing" in system ? system : { speak: async (text, voice) => system.speak(text, voice, await detectLanguage(text)) };
+  if (!piper) return "missing" in system ? system : { speak: async (text, voice, accent) => system.speak(text, voice, accent ?? (await detectLanguage(text))) };
   return {
-    speak: async (text, voice) => {
-      const language = await detectLanguage(text);
+    speak: async (text, voice, accent) => {
+      const written = await detectLanguage(text);
+      const language = accent ?? written;
+      // Piper's voices only pronounce their own language, so text in another one (an accent, like
+      // English in a Chinese voice) goes to the Mac's voices, which read anything.
+      if (accent && accent.split("-")[0] !== written && !("missing" in system)) return system.speak(text, voice, language);
       try {
         return await piper.speak(text, language, voice);
       } catch (error) {
@@ -93,16 +97,26 @@ export async function detectLanguage(line: string): Promise<string> {
   return /^[a-z]{2,3}/.exec(found)?.[0] ?? "en";
 }
 
+/** Voices `say` has for fun, not for talking. */
+const NOVELTY = new Set(["Albert", "Bad News", "Bahh", "Bells", "Boing", "Bubbles", "Cellos", "Good News", "Jester", "Organ", "Superstar", "Trinoids", "Whisper", "Wobble", "Zarvox"]);
+
 /**
- * The voices `say` has for a language, most natural first: for English the plain voices in
- * `MAC_VOICES`; for others the language's own (like Kyoko for Japanese), then the newer family
- * voices such as "Flo (Japanese (Japan))".
+ * The voices `say` has for a language tag like "ja" or "en-GB", most natural first: for plain
+ * English the voices in `MAC_VOICES`; for others the language's own (like Kyoko for Japanese),
+ * then the newer family voices such as "Flo (Japanese (Japan))". A region keeps to its voices
+ * when the Mac has any.
  */
 export function macVoicesFor(listed: string, language: string): string[] {
+  const [family, region] = language.split("-");
   if (language === "en") return MAC_VOICES.filter((name) => new RegExp(String.raw`^${name}\s`, "m").test(listed));
-  const voices = [...listed.matchAll(/^(.+?)\s+([a-z]{2,3})_[A-Z0-9]+\s+#/gm)].filter((match) => match[2] === language).map((match) => match[1]!);
-  const rank = (name: string) => (name.startsWith("Grand") ? 2 : name.includes("(") ? 1 : 0);
-  return voices.sort((a, b) => rank(a) - rank(b));
+  const voices = [...listed.matchAll(/^(.+?)\s+([a-z]{2,3})_([A-Z0-9]+)\s+#/gm)].filter((match) => match[2] === family && !NOVELTY.has(match[1]!));
+  const local = voices.filter((match) => match[3] === region);
+  return (local.length ? local : voices).map((match) => match[1]!).sort((a, b) => rank(a) - rank(b));
+}
+
+/** A language's own voices first, then the family ones ("Flo (…)"), with Grandma and Grandpa last. */
+function rank(name: string): number {
+  return name.startsWith("Grand") ? 2 : name.includes("(") ? 1 : 0;
 }
 
 /** macOS's `say` in the line's language, or `espeak-ng` elsewhere (English voices only); nothing to install. */

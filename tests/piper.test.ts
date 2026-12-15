@@ -29,6 +29,8 @@ test("each language gets its own voice: the usual one first, then others for oth
   assert.equal(pickVoice(catalog, "es"), "es_ES-davefx-medium");
   assert.equal(pickVoice(catalog, "nb"), "no_NO-talesyntese-medium", "macOS says nb for Norwegian; Piper says no");
   assert.equal(pickVoice(catalog, "tl"), undefined);
+  assert.equal(pickVoice(catalog, "en-GB"), "en_GB-alan-medium", "an asked-for accent keeps to its region");
+  assert.equal(pickVoice(catalog, "en-IN"), undefined, "and is left to the Mac's voices when Piper has none there");
 });
 
 test("a line's script gives its language away, unless it's mostly Latin", () => {
@@ -59,4 +61,6 @@ test("without Piper, the Mac speaks a line in its language's own voice", () => {
   assert.deepEqual(macVoicesFor(listed, "en"), ["Samantha", "Daniel"], "no novelty voices");
   assert.deepEqual(macVoicesFor(listed, "ja"), ["Kyoko", "Flo (Japanese (Japan))", "Grandma (Japanese (Japan))"]);
   assert.deepEqual(macVoicesFor(listed, "tl"), []);
+  assert.deepEqual(macVoicesFor(listed, "en-GB"), ["Daniel"], "a region keeps to its voices");
+  assert.deepEqual(macVoicesFor(listed, "en-AU"), ["Samantha", "Daniel"], "or the language's, when the Mac has none there");
 });

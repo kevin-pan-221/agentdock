@@ -7,8 +7,10 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  MessageFlags,
   PermissionFlagsBits,
   type AnyThreadChannel,
+  type ButtonInteraction,
   type Guild,
   type Message,
   type TextChannel,
@@ -28,6 +30,7 @@ import { channelDeleted, ensureSharedChannels, sharedChannel } from "./discord/c
 import { addressesAgent, leadingMentions, readableRequest, readTaskNote, taskNote, teamNote, threadTitle } from "./discord/mentions.js";
 import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
+import { SKIP_PREFIX } from "./discord/card.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
 import { Prompts } from "./discord/prompts.js";
 import { LocalHost } from "./hosts/local.js";
@@ -127,7 +130,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const router = new Router(store, host, prompts, access, me, aliases, log);
   const speech = findSpeech(home);
   const voice = new Voice(speech, log);
-  router.onSpeak = (guildId, line, speaker) => voice.say(guildId, line, speaker);
+  router.onSpeak = (guildId, line, speaker, accent) => voice.say(guildId, line, speaker, accent);
   router.inCall = (guildId) => voice.channelIn(guildId);
   // The bot's dot and the line under its name: whether its agents are free, working or waiting,
   // and where. Changes settle for a few seconds first, since Discord limits how often a bot may change it.
@@ -230,6 +233,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   client.on(Events.InteractionCreate, async (interaction) => {
     try {
       if ((await prompts.handle(interaction)) || (await panel.handle(interaction)) || (await router.handlePicker(interaction))) return;
+      if (interaction.isButton() && interaction.customId.startsWith(SKIP_PREFIX)) return void (await skipSpeech(interaction));
       if (interaction.isAutocomplete()) await handleAutocomplete(interaction, context);
       else if (interaction.isChatInputCommand()) await handleCommand(interaction, context, panel);
     } catch (error) {
@@ -554,6 +558,16 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     const channel = message.member?.voice.channel;
     if (!channel) return say("Join a voice channel first, then say `join`.");
     return say(await voice.join(channel));
+  }
+
+  /** The Skip button on a card whose agent spoke in a call: cuts that agent off, leaving others. */
+  async function skipSpeech(interaction: ButtonInteraction) {
+    const speaker = interaction.customId.slice(SKIP_PREFIX.length);
+    const say = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => {});
+    if (!interaction.guildId) return say("Voice works in servers, not in DMs.");
+    if (!access.canUseAny(interaction.user.id, interaction.member, store.agents().map((agent) => agent.id))) return say("You're not on the list to use my agents.");
+    if (!voice.skip(interaction.guildId, speaker)) return say(`${speaker} isn't saying anything right now.`);
+    await interaction.deferUpdate().catch(() => {});
   }
 
   let stopping = false;

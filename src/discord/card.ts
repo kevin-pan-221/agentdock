@@ -1,4 +1,4 @@
-import { EmbedBuilder, type Message } from "discord.js";
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Message } from "discord.js";
 import type { ToolImage } from "../agents/types.js";
 import { NO_DIRECTORY } from "../directories.js";
 
@@ -11,6 +11,7 @@ export interface CardChannel {
   send(options: {
     embeds: EmbedBuilder[];
     files?: Upload[];
+    components?: ActionRowBuilder<ButtonBuilder>[];
     reply?: { messageReference: string; failIfNotExists: false };
     allowedMentions: { parse: []; repliedUser: false };
   }): Promise<Message>;
@@ -27,6 +28,10 @@ const SCREENSHOT_EVERY_MS = 10_000;
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 const SCREENSHOT_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 const STARTING = 'Follow-ups wait until this finishes · mention me with "stop" to interrupt';
+
+/** The Skip button under a card whose agent was heard in a voice call; Discord caps an ID at 100. */
+export const SKIP_PREFIX = "voice:skip:";
+export const skipId = (speaker: string) => `${SKIP_PREFIX}${speaker}`.slice(0, 100);
 
 /** The card's footer while it works: the latest step, how many, and for how long. */
 export function progressLine(step: string, steps: number, elapsedMs: number): string {
@@ -110,7 +115,8 @@ export class WorkingCard {
     this.schedule(true);
   }
 
-  async end(outcome: "done" | "stopped" | "failed", took: string) {
+  /** `spoke`: the agent's name, when it was heard in a voice call, for a button that cuts it off. */
+  async end(outcome: "done" | "stopped" | "failed", took: string, spoke?: string) {
     this.ended = true;
     if (this.pending) clearTimeout(this.pending);
     if (this.ticker) clearInterval(this.ticker);
@@ -125,9 +131,10 @@ export class WorkingCard {
     // The last screenshot stays with the outcome, since the working card that showed it goes.
     const files = this.screen ? [this.screen] : [];
     if (this.screen) outcomeCard.setImage(`attachment://${this.screen.name}`);
-    const finished = await this.channel.send({ embeds: [outcomeCard], files, ...this.answering() }).catch(() => undefined);
+    const components = spoke ? [new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(skipId(spoke)).setLabel("Skip").setEmoji("⏭️").setStyle(ButtonStyle.Secondary))] : [];
+    const finished = await this.channel.send({ embeds: [outcomeCard], files, components, ...this.answering() }).catch(() => undefined);
     if (finished) await this.message?.delete().catch(() => {});
-    else await this.message?.edit({ embeds: [outcomeCard], files, attachments: [] }).catch(() => {});
+    else await this.message?.edit({ embeds: [outcomeCard], files, components, attachments: [] }).catch(() => {});
   }
 
   /** A reply never pings: the brief's bot would take the card for a mention. */

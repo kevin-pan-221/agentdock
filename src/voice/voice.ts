@@ -23,10 +23,12 @@ interface Room {
   channelId: string;
   connection: VoiceConnection;
   player: AudioPlayer;
-  queue: { line: string; speaker?: string }[];
+  queue: { line: string; speaker?: string; accent?: string }[];
   playing: boolean;
   /** Counts `hush` calls, so a line being made when someone hushes isn't played after. */
   hushes: number;
+  /** Who the line being made or played is from. */
+  current?: string;
   /** Each speaker's voice, handed out in the order they first speak, so up to the machine's count all sound different. */
   voices: Map<string, number>;
 }
@@ -98,19 +100,34 @@ export class Voice {
     return talking;
   }
 
+  /** Cuts off what one speaker is saying and drops their lines waiting, leaving others'. Says whether there was any. */
+  skip(guildId: string, speaker: string): boolean {
+    const room = this.rooms.get(guildId);
+    if (!room) return false;
+    const waiting = room.queue.length;
+    room.queue = room.queue.filter((item) => item.speaker !== speaker);
+    const talking = room.playing && room.current === speaker;
+    if (talking) {
+      room.hushes++;
+      room.player.stop(true);
+    }
+    return talking || room.queue.length < waiting;
+  }
+
   leaveAll() {
     for (const guildId of [...this.rooms.keys()]) this.leave(guildId);
   }
 
   /**
    * Says a line in this server's voice channel, after any already waiting; nothing when not in
-   * one. `speaker` (an agent's name) keeps the same voice for everything that agent says.
+   * one. `speaker` (an agent's name) keeps the same voice for everything that agent says;
+   * `accent` is a language tag like "en-GB" it asked to be heard in.
    */
-  say(guildId: string, line: string, speaker?: string) {
+  say(guildId: string, line: string, speaker?: string, accent?: string) {
     const room = this.rooms.get(guildId);
     if (!room || "missing" in this.speech) return;
     if (room.queue.length >= MAX_QUEUED) room.queue.shift();
-    room.queue.push({ line, speaker });
+    room.queue.push({ line, speaker, accent });
     if (!room.playing) void this.play(guildId, room, this.speech.speak);
   }
 
@@ -119,11 +136,12 @@ export class Voice {
     try {
       for (let next = room.queue.shift(); next !== undefined && this.rooms.get(guildId) === room; next = room.queue.shift()) {
         try {
-          const { line, speaker } = next;
+          const { line, speaker, accent } = next;
+          room.current = speaker;
           let voice = speaker === undefined ? undefined : room.voices.get(speaker);
           if (speaker !== undefined && voice === undefined) room.voices.set(speaker, (voice = room.voices.size));
           const hushes = room.hushes;
-          const audio = await speak(line, voice);
+          const audio = await speak(line, voice, accent);
           if (room.hushes !== hushes) continue;
           room.player.play(createAudioResource(Readable.from([audio]), { inputType: StreamType.Raw }));
           await entersState(room.player, AudioPlayerStatus.Playing, 5_000);

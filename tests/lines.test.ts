@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NO_DIRECTORY } from "../src/directories.js";
-import { spokenApproval, spokenFailure, spokenLines, spokenQuestions } from "../src/voice/lines.js";
+import { spokenApproval, spokenFailure, spokenLines, spokenQuestions, withoutVoiceTags } from "../src/voice/lines.js";
 
 test("approvals are read out as what the agent wants to do, with secrets masked and long details cut", () => {
   assert.equal(spokenApproval("Codex", "agentdock", { title: "Run a command", kind: "command", detail: "`git status`" }), "Codex wants to run git status in agentdock. Yes, no, or always?");
@@ -39,17 +39,28 @@ test("an agent's 🔊 lines are what's heard: outside code, without markdown, li
     "🔊 token ghp_abcdefghijklmnopqrstuvwxyz0123456789 is wrong",
     "🔊",
   ].join("\n");
-  const lines = spokenLines("Codex", reply);
+  const lines = spokenLines("Codex", reply).map(({ line }) => line);
   assert.equal(lines.length, 3);
   assert.equal(lines[0], "Codex: The build fails on Node 20; see a link");
   assert.equal(lines[1], "Codex: Should I bump it?");
   assert.equal(lines[2]!.includes("ghp_abcdefghij"), false, lines[2]);
-  assert.ok(spokenLines("Codex", `🔊 ${"word ".repeat(400)}`)[0]!.length < 1250);
+  assert.ok(spokenLines("Codex", `🔊 ${"word ".repeat(400)}`)[0]!.line.length < 1250);
   assert.deepEqual(spokenLines("Codex", "No marker here."), []);
 });
 
 test("a 🔊 paragraph is heard whole, up to the next blank line, and what follows it isn't", () => {
   const reply = "🔊 Dear Bubby,\nthe dining hall is an hour away.\n- DashPass is paid for.\n\nThe rest is for the thread.\n🔊\n";
-  assert.deepEqual(spokenLines("Antigravity", reply), ["Antigravity: Dear Bubby, the dining hall is an hour away. DashPass is paid for."]);
-  assert.deepEqual(spokenLines("Codex", "🔊 Before the code.\n```\nnot this\n```"), ["Codex: Before the code."]);
+  assert.deepEqual(spokenLines("Antigravity", reply), [{ line: "Antigravity: Dear Bubby, the dining hall is an hour away. DashPass is paid for." }]);
+  assert.deepEqual(spokenLines("Codex", "🔊 Before the code.\n```\nnot this\n```"), [{ line: "Codex: Before the code." }]);
+});
+
+test("a tag after 🔊 picks the voice, and comes out of the thread's text", () => {
+  const reply = "🔊[en-gb] Cheers, it's pushed.\n\n🔊 [ZH] Lock in on the ski trip.\n\n🔊 Plain.\n\n🔊[klingon] Not a tag.";
+  assert.deepEqual(spokenLines("Codex", reply), [
+    { line: "Codex: Cheers, it's pushed.", voice: "en-GB" },
+    { line: "Codex: Lock in on the ski trip.", voice: "zh" },
+    { line: "Codex: Plain." },
+    { line: "Codex: [klingon] Not a tag." },
+  ]);
+  assert.equal(withoutVoiceTags(reply), "🔊 Cheers, it's pushed.\n\n🔊 Lock in on the ski trip.\n\n🔊 Plain.\n\n🔊[klingon] Not a tag.");
 });

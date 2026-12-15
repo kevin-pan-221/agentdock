@@ -36,7 +36,7 @@ import { directoryLabel, directoryQuestion, LISTED, NO_DIRECTORY, readDirectoryA
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
 import { maskSecrets } from "./secrets.js";
-import { spokenApproval, spokenFailure, spokenLines, spokenQuestions, VOICE_NOTE } from "./voice/lines.js";
+import { spokenApproval, spokenFailure, spokenLines, spokenQuestions, VOICE_NOTE, withoutVoiceTags } from "./voice/lines.js";
 import { checkInText, helperState, type HelperState } from "./checkins.js";
 import { briefGist, Briefs, type Brief } from "./briefs.js";
 
@@ -542,7 +542,8 @@ export class Router {
   onBusyChange?: () => void;
 
   /** Called with a short line to say aloud in the server's voice channel, when the bot is in one. */
-  onSpeak?: (guildId: string, line: string, speaker?: string) => void;
+  /** `voice`: a language tag like "en-GB" the agent asked to be heard in. */
+  onSpeak?: (guildId: string, line: string, speaker?: string, voice?: string) => void;
 
   /** The voice channel the bot is in, in this server, if any. */
   inCall?: (guildId: string) => string | undefined;
@@ -1193,14 +1194,19 @@ export class Router {
     const heard = voiceKey && !this.toldVoice.has(voiceKey) ? `\n\n${VOICE_NOTE}` : "";
     if (voiceKey) this.toldVoice.add(voiceKey);
     const prompt = `${session.sessionId ? withFiles : `${this.briefing(agent, thread, project)}\n\n${withFiles}`}${heard}`;
+    /** Whether anything the agent said was heard in a voice call, so its card offers to skip it. */
+    let heardInCall = false;
     const reply = new ChatReply(
       sink,
       1000,
       // With several of this bot's agents in the thread, each message says whose it is.
-      (text) => `${this.store.sessions(thread.id).length > 1 ? `-# ${agent.name}\n` : ""}${toDiscord(text, { project: session.project === NO_DIRECTORY ? undefined : session.project, mentions: people.list })}`,
+      (text) => `${this.store.sessions(thread.id).length > 1 ? `-# ${agent.name}\n` : ""}${toDiscord(withoutVoiceTags(text), { project: session.project === NO_DIRECTORY ? undefined : session.project, mentions: people.list })}`,
       async (text) => {
         people.scan(text);
-        for (const line of spokenLines(agent.name, text)) this.onSpeak?.(thread.guildId, line, agent.name);
+        for (const { line, voice } of spokenLines(agent.name, text)) {
+          heardInCall ||= Boolean(this.inCall?.(thread.guildId));
+          this.onSpeak?.(thread.guildId, line, agent.name, voice);
+        }
         await people.settle();
       },
     );
@@ -1311,7 +1317,7 @@ export class Router {
     }
     // A turn restarted by a follow-up just makes way for the next one, with no outcome to show.
     if (turn.restarting) await card.discard();
-    else await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took);
+    else await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took, heardInCall ? agent.name : undefined);
     // A stop is someone's own doing, so only finishing and failing are said aloud.
     if (!turn.restarting && result.status === "failed") this.onSpeak?.(thread.guildId, spokenFailure(agent.name, project), agent.name);
     this.active.delete(key);
