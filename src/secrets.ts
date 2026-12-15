@@ -14,6 +14,10 @@ const HIDDEN = "[hidden]";
 const keep = (value: string) => `${value.slice(0, 4)}…${HIDDEN}`;
 
 const PATTERNS: [RegExp, (match: string, ...groups: string[]) => string][] = [
+  // A Google sign-in link carries the owner's half-finished login: whoever opens it can finish it.
+  [/https?:\/\/accounts\.google\.com\/[^\s)>\]`"']*/g, () => `[Google sign-in link ${HIDDEN}]`],
+  // Sign-in codes and tokens in any other link's query.
+  [/([?&](?:code|plt|access_token|id_token|refresh_token|oauth_token)=)[^\s)>\]`"'&#]+/gi, (_, prefix: string) => `${prefix}${HIDDEN}`],
   // Whole private keys.
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, () => `[private key ${HIDDEN}]`],
   // Discord bot tokens: base64 ID, timestamp, signature.

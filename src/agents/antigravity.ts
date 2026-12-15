@@ -19,6 +19,12 @@ const SETUP_TIMEOUT_MS = 2 * 60_000;
 const SLOW_SETUP_MS = 5_000;
 const STDERR_LINES = 20;
 
+/** Google's "verify your account" reply, which Antigravity passes on as if the agent said it. */
+export function needsVerifying(text: string): { link?: string } | undefined {
+  if (!/^\s*verify your account/i.test(text)) return undefined;
+  return { link: /https:\/\/accounts\.google\.com\/[^\s)>\]]+/.exec(text)?.[0] };
+}
+
 /** AgentDock's own Antigravity profile, kept apart from any other app's Antigravity login. */
 export const ANTIGRAVITY_HOME = join(homedir(), ".agentdock", "antigravity");
 
@@ -400,6 +406,8 @@ export class AntigravityRunner implements AgentRunner {
     if (signal.aborted) return { status: "interrupted", sessionId: id };
     const turnAbort = new AbortController();
     let wroteText = false;
+    /** The start of what it said, enough to recognize Google's "verify your account" reply. */
+    let said = "";
     let needsBreak = false;
     let exited = false;
 
@@ -416,6 +424,7 @@ export class AntigravityRunner implements AgentRunner {
           if (needsBreak) handlers.onText("\n\n");
           needsBreak = false;
           wroteText = true;
+          if (said.length < 2000) said += content.text;
           handlers.onText(content.text);
         } else if (update.sessionUpdate === "tool_call") {
           if (wroteText) needsBreak = true;
@@ -445,6 +454,16 @@ export class AntigravityRunner implements AgentRunner {
       });
       if (signal.aborted || stopReason === "cancelled") return { status: "interrupted", sessionId: id };
       if (stopReason === "refusal") return { status: "failed", sessionId: id, error: "Antigravity declined this request." };
+      const verify = needsVerifying(said);
+      if (verify) {
+        // The link finishes the owner's Google sign-in, so it goes to their terminal, never to Discord.
+        if (verify.link) console.log(`[Antigravity] Google wants this machine's Antigravity account verified. Open this link to do it: ${verify.link}`);
+        return {
+          status: "failed",
+          sessionId: id,
+          error: `Google wants Antigravity's account verified before it answers. Its owner can open the link AgentDock printed in its terminal on that machine, or run \`${agentdock("login antigravity")}\` there.`,
+        };
+      }
       return { status: "completed", sessionId: id };
     } catch (cause) {
       if (signal.aborted) return { status: "interrupted", sessionId: id };

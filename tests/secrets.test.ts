@@ -41,3 +41,11 @@ test("plain English after a secret-sounding word isn't masked", () => {
     assert.equal(maskSecrets(text), text, text);
   assert.doesNotMatch(maskSecrets("password: hunter2-correct-horse"), /hunter2-correct-horse/, "a value with a digit still is");
 });
+
+test("sign-in links are hidden: a Google one whole, others' codes and tokens", () => {
+  const google = "Verify your account: https://accounts.google.com/v3/signin/continue?plt=AKgnsbuExample&continue=https://example.com/done";
+  assert.equal(maskSecrets(google), "Verify your account: [Google sign-in link [hidden]]");
+  assert.equal(maskSecrets("[Sign in](https://accounts.google.com/o/oauth2/auth?x=1)"), "[Sign in]([Google sign-in link [hidden]])");
+  assert.equal(maskSecrets("https://example.com/callback?state=1&code=4/0AbCdEf123"), "https://example.com/callback?state=1&code=[hidden]");
+  assert.equal(maskSecrets("see https://github.com/org/repo/pull/12?diff=split"), "see https://github.com/org/repo/pull/12?diff=split");
+});

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { AntigravityRunner, antigravitySignedIn, bounded, type AntigravityRuntime } from "../src/agents/antigravity.js";
+import { AntigravityRunner, antigravitySignedIn, bounded, needsVerifying, type AntigravityRuntime } from "../src/agents/antigravity.js";
 import type { ApprovalRequest, TurnHandlers } from "../src/agents/types.js";
 
 /** The runner launches a binary, so wrap the fake in an executable script. */
@@ -121,4 +121,10 @@ test("bounded gives up on a stuck request after its time, or as soon as it's sto
   stop.abort();
   await assert.rejects(stopped, /Stopped/);
   assert.equal(await bounded(Promise.resolve(7), 20, "start"), 7);
+});
+
+test("Google's verify-your-account reply is recognized, with its link", () => {
+  const text = "Verify your account to continue.\n\nVerify your account: https://accounts.google.com/v3/signin/continue?plt=x&flowName=GlifWebSignIn";
+  assert.deepEqual(needsVerifying(text), { link: "https://accounts.google.com/v3/signin/continue?plt=x&flowName=GlifWebSignIn" });
+  assert.equal(needsVerifying("I checked how we verify your account in the signup flow."), undefined);
 });

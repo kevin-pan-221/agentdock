@@ -167,7 +167,12 @@ test("a machine's ceiling shapes how each CLI is started", async () => {
 
 test("Claude Code's not-signed-in errors become an instruction for the machine's owner", async () => {
   const { explainError } = await import("../src/agents/claude.js");
-  for (const error of ["Not logged in · Please run /login", "Invalid API key · Please run /login", "OAuth token has expired"])
+  for (const error of [
+    "Not logged in · Please run /login",
+    "Invalid API key · Please run /login",
+    "OAuth token has expired",
+    "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again",
+  ])
     assert.match(explainError(error), /run `claude` in a terminal there, type \/login/, error);
   assert.equal(explainError("Something else broke"), "Something else broke");
 });

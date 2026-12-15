@@ -236,9 +236,9 @@ function activity(tool: string, input: Record<string, unknown>): string {
   return tool;
 }
 
-/** Claude Code's own wording for a missing or expired login means nothing in Discord. */
+/** Claude Code's own wording for a missing or expired login is for its owner, not the people in Discord. */
 export function explainError(error: string): string {
-  if (/not logged in|please run \/login|invalid api key|oauth token (has )?expired|authentication_failed|credit balance is too low/i.test(error))
+  if (/not logged in|please run \/login|invalid api key|oauth token (has )?expired|authentication_failed|failed to authenticate|claude auth login|credit balance is too low/i.test(error))
     return "Claude Code isn't signed in on this machine. Its owner needs to run `claude` in a terminal there, type /login, and then mention me again.";
   return error;
 }
