@@ -125,7 +125,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const aliases = new Aliases(store, () => client.user?.username ?? "agents");
   const log = ownerLog(join(home, "logs"));
   const router = new Router(store, host, prompts, access, me, aliases, log);
-  const voice = new Voice(findSpeech(), log);
+  const speech = findSpeech(home);
+  const voice = new Voice(speech, log);
   router.onSpeak = (guildId, line, speaker) => voice.say(guildId, line, speaker);
   router.inCall = (guildId) => voice.channelIn(guildId);
   // The bot's dot and the line under its name: whether its agents are free, working or waiting,
@@ -560,6 +561,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     if (stopping) return;
     stopping = true;
     voice.leaveAll();
+    if ("close" in speech) speech.close?.();
     router.shutdown();
     watcher.stop();
     await host.close().catch(() => {});

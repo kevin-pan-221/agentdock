@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveCommand } from "../agents/locate.js";
+import { Piper } from "./piper.js";
 
 /**
  * Turns a short line into the raw audio Discord voice takes: 48 kHz, 16-bit, stereo. AgentDock
@@ -21,29 +22,107 @@ export function audioMs(audio: Buffer): number {
 const MAC_VOICES = ["Samantha", "Daniel", "Karen", "Moira", "Rishi", "Tessa", "Fred"];
 const ESPEAK_VOICES = ["en-us", "en-gb+m3", "en-us+f3", "en-gb+f4"];
 
-/** The voices from `MAC_VOICES` this Mac has, read once. */
-let macVoices: Promise<string[]> | undefined;
+/** `say`'s list of voices, read once. */
+let macVoices: Promise<string> | undefined;
+
+export type Speech = { speak: Speak; close?: () => void } | { missing: string };
 
 /**
- * Speech with what the machine already has, nothing online: macOS's `say`, or `espeak-ng`
- * elsewhere. Says what's missing when it can't speak.
+ * Speech in each line's own language: Piper when `agentdock install piper` has set it up in
+ * `home`, else (or for a line Piper can't say) the machine's own voices. Says what's missing when
+ * it can't speak at all.
  */
-export function findSpeech(): { speak: Speak } | { missing: string } {
+export function findSpeech(home?: string): Speech {
+  const system = systemSpeech();
+  const piper = home && Piper.installed(home) ? new Piper(home) : undefined;
+  if (!piper) return "missing" in system ? system : { speak: async (text, voice) => system.speak(text, voice, await detectLanguage(text)) };
+  return {
+    speak: async (text, voice) => {
+      const language = await detectLanguage(text);
+      try {
+        return await piper.speak(text, language, voice);
+      } catch (error) {
+        if ("missing" in system) throw error;
+        console.warn(`[voice] Piper: ${error instanceof Error ? error.message : String(error)}. Using the system voice for this line.`);
+        return system.speak(text, voice, language);
+      }
+    },
+    close: () => piper.close(),
+  };
+}
+
+/** Scripts that name their language on their own; kana first, since Japanese also uses Han. */
+const SCRIPTS: [RegExp, string][] = [
+  [/[\p{Script=Hiragana}\p{Script=Katakana}]/gu, "ja"],
+  [/\p{Script=Hangul}/gu, "ko"],
+  [/\p{Script=Han}/gu, "zh"],
+  [/\p{Script=Cyrillic}/gu, "ru"],
+  [/\p{Script=Arabic}/gu, "ar"],
+  [/\p{Script=Hebrew}/gu, "he"],
+  [/\p{Script=Greek}/gu, "el"],
+  [/\p{Script=Thai}/gu, "th"],
+  [/\p{Script=Devanagari}/gu, "hi"],
+  [/\p{Script=Georgian}/gu, "ka"],
+];
+
+/** The language a line's script gives away, when it's mostly in one other than Latin. */
+export function scriptLanguage(text: string): string | undefined {
+  const latin = text.match(/\p{Script=Latin}/gu)?.length ?? 0;
+  for (const [pattern, language] of SCRIPTS) {
+    const count = text.match(pattern)?.length ?? 0;
+    // One CJK character says as much as a few Latin letters.
+    if (count && count * 3 >= latin) return language;
+  }
+  return undefined;
+}
+
+/**
+ * A line's language as a code like "en", "es" or "zh". The speaker's name in front ("Codex: …")
+ * is left out, since it would make a short line read as English. Latin-script languages are told
+ * apart by macOS's own language recognizer; elsewhere they're read as English.
+ */
+export async function detectLanguage(line: string): Promise<string> {
+  const text = line.replace(/^[^:\n]{1,40}:\s/, "");
+  const byScript = scriptLanguage(text);
+  if (byScript || process.platform !== "darwin") return byScript ?? "en";
+  const script = "ObjC.import('NaturalLanguage'); function run(argv) { return ObjC.unwrap($.NLLanguageRecognizer.dominantLanguageForString(argv[0])) || ''; }";
+  const found = await run("osascript", ["-l", "JavaScript", "-e", script, text], "").then(
+    (out) => out.toString().trim(),
+    () => "",
+  );
+  return /^[a-z]{2,3}/.exec(found)?.[0] ?? "en";
+}
+
+/**
+ * The voices `say` has for a language, most natural first: for English the plain voices in
+ * `MAC_VOICES`; for others the language's own (like Kyoko for Japanese), then the newer family
+ * voices such as "Flo (Japanese (Japan))".
+ */
+export function macVoicesFor(listed: string, language: string): string[] {
+  if (language === "en") return MAC_VOICES.filter((name) => new RegExp(String.raw`^${name}\s`, "m").test(listed));
+  const voices = [...listed.matchAll(/^(.+?)\s+([a-z]{2,3})_[A-Z0-9]+\s+#/gm)].filter((match) => match[2] === language).map((match) => match[1]!);
+  const rank = (name: string) => (name.startsWith("Grand") ? 2 : name.includes("(") ? 1 : 0);
+  return voices.sort((a, b) => rank(a) - rank(b));
+}
+
+/** macOS's `say` in the line's language, or `espeak-ng` elsewhere (English voices only); nothing to install. */
+function systemSpeech(): { speak: (text: string, voice: number | undefined, language: string) => Promise<Buffer> } | { missing: string } {
   if (process.platform === "darwin") {
     const say = resolveCommand(undefined, "say");
     if (!say) return { missing: "macOS's `say` command" };
     return {
-      speak: async (text, voice) => {
+      speak: async (text, voice, language) => {
         const dir = mkdtempSync(join(tmpdir(), "agentdock-voice-"));
         try {
           const file = join(dir, "line.wav");
-          // The line goes in on stdin, so nothing in it can be read as an option.
           macVoices ??= run(say, ["-v", "?"], "").then(
-            (listed) => MAC_VOICES.filter((name) => new RegExp(String.raw`^${name}\s`, "m").test(listed.toString())),
-            () => [],
+            (listed) => listed.toString(),
+            () => "",
           );
-          const voices = await macVoices;
-          const chosen = voice === undefined || !voices.length ? [] : ["-v", voices[voice % voices.length]!];
+          const voices = macVoicesFor(await macVoices, language);
+          // Without one for the language, `say` picks the system's own voice.
+          const chosen = !voices.length || (voice === undefined && language === "en") ? [] : ["-v", voices[(voice ?? 0) % voices.length]!];
+          // The line goes in on stdin, so nothing in it can be read as an option.
           await run(say, [...chosen, "--file-format=WAVE", `--data-format=LEI16@${RATE}`, "-o", file, "-f", "-"], text);
           return toDiscordAudio(readFileSync(file));
         } finally {

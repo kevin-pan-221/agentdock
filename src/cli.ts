@@ -17,6 +17,7 @@ import { Store } from "./store.js";
 import { INSTALL_CLAUDE, runBot, type BotSettings } from "./bot.js";
 import { Projects } from "./projects.js";
 import { agentdock } from "./command.js";
+import { installPiper } from "./voice/piper.js";
 import { findSpeech } from "./voice/speech.js";
 
 const USAGE = `AgentDock: your own Discord bot for the Claude Code, Codex and Antigravity on this machine.
@@ -26,6 +27,8 @@ Run these as \`${agentdock("<command>")}\`:
   start                    Run your bot
   invite                   Show the link that adds your bot to a server
   install antigravity      Download Google's Antigravity runtime (about 110 MB)
+  install piper            Natural voices in about 50 languages for voice calls, run on this
+                           machine (needs Python 3; about 150 MB, plus 60 MB per language used)
   login antigravity        Sign in to Antigravity with your Google account
                            (not needed with Google's agy CLI: it's used instead when installed)
 
@@ -107,8 +110,13 @@ async function main() {
   const [command, what] = positionals;
   if (values.help || !command) return console.log(USAGE);
 
+  if (command === "install" && what === "piper") {
+    await installPiper(HOME, (message) => console.log(message));
+    return console.log("Installed. Restart your bot: voice calls use Piper from then on, in each line's own language.");
+  }
+
   if (command === "install" || command === "login") {
-    if (what !== "antigravity") return fail(`Usage: agentdock ${command} antigravity`);
+    if (what !== "antigravity") return fail(command === "install" ? "Usage: agentdock install antigravity|piper" : "Usage: agentdock login antigravity");
     const agy = findAgy({ antigravityPath: values["antigravity-path"], agyPath: values["agy-path"] ?? load()?.agyPath });
     if (agy) return console.log(`Antigravity runs through the agy CLI here (${agy}), so there's nothing to ${command === "login" ? "sign in to" : "install"}. If it isn't signed in yet, run \`agy\` once in a terminal.`);
     if (command === "login") return login(values["antigravity-path"]);
@@ -198,7 +206,7 @@ async function setup(values: {
   }
   if (agents.includes("antigravity") && agy) console.log(`\nAntigravity will run through the agy CLI (${agy}) and its own sign-in.`);
   else if (agents.includes("antigravity") && !antigravitySignedIn()) await login(antigravityPath);
-  const speech = findSpeech();
+  const speech = findSpeech(HOME);
   if ("missing" in speech) console.log(`\nFor voice (say \`join\` in a voice channel to hear when agents finish or need you), install ${speech.missing}.`);
   const projectsDir = await chooseProjects(values.projects, previous?.projectsDir);
   const audience = await chooseAudience(values.who);
