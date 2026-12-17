@@ -88,6 +88,8 @@ interface ActiveTurn {
   lastStep?: string;
   /** Passes a person's follow-up into the running turn, for agents that can take one (Codex). */
   steer?: (text: string) => Promise<boolean>;
+  /** Messages the agent already has, besides its request: the ones it posted and the ones steered into it. */
+  known: string[];
 }
 
 /** A first ping that arrived before its agent knew which directory to use. */
@@ -678,6 +680,7 @@ export class Router {
       const steerable = turn.steer && !ping.from && !ping.directory && !turn.restarting && !turn.abort.signal.aborted && !ping.messages?.some((sent) => sent.attachments?.size);
       if (steerable && (await turn.steer!(`(AgentDock: ${ping.messages?.[0]?.member?.displayName ?? "someone"} adds, while you work:) ${ping.text}`))) {
         this.log("steered", { thread: thread.id, agent: agent.id, chars: ping.text.length, busyMs: Date.now() - turn.started });
+        turn.known.push(...(ping.messages ?? []).map((sent) => sent.id));
         void acknowledge(ping.messages);
         return;
       }
@@ -1059,7 +1062,7 @@ export class Router {
     if (!session.project && directory) this.store.saveSession((session = { ...session, project: directory }));
     if (!host || !session.project) return;
     const project = session.project;
-    const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], ping, started: Date.now(), steps: 0 };
+    const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], ping, started: Date.now(), steps: 0, known: [] };
     void acknowledge(ping.messages);
     this.active.set(key, turn);
     this.onBusyChange?.();
@@ -1204,9 +1207,7 @@ export class Router {
   private async turn(thread: AnyThreadChannel, agent: Agent, ping: WaitingForProject, session: Session, turn: ActiveTurn, project: string, workIn: string): Promise<void> {
     const key = `${thread.id}:${agent.id}`;
     const host = this.host;
-    // What the agent has seen of the thread: the request at first, then its own reply too, so the
-    // next turn's context is only what others said since.
-    let seen = ping.messageId;
+    const seen = ping.messageId;
     const save = (status: SessionStatus, sessionId = session.sessionId) => {
       this.store.saveSession({ ...session, sessionId, status, seenMessageId: seen });
       this.setTag(thread, status);
@@ -1246,7 +1247,10 @@ export class Router {
     const sink: MessageSink = {
       send: async (content, paths) => {
         const sent = await base.send(content, paths);
-        if (sent.id) posted.push(sent.id);
+        if (sent.id) {
+          posted.push(sent.id);
+          turn.known.push(sent.id);
+        }
         return sent;
       },
     };
@@ -1403,7 +1407,9 @@ export class Router {
     this.active.delete(key);
     this.onBusyChange?.();
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
-    seen = thread.lastMessageId ?? seen;
+    // `seen` stays at the request, so what others said during the turn is in the next one's
+    // background; what this agent already has is left out of it by ID instead.
+    this.store.setSetting(`known:${key}`, turn.known.join(","));
     save(status, result.sessionId ?? session.sessionId);
     const handTo = result.status === "completed" ? this.mentionedSiblings(reply.text, agent, thread.guildId) : [];
     this.log("turn end", {
@@ -1436,12 +1442,13 @@ export class Router {
     if (!fetched || fetched.size >= CONTEXT_MESSAGES) fetched = await page({ before: ping.messageId });
     const seen = session.seenMessageId ? BigInt(session.seenMessageId) : 0n;
     const before = BigInt(ping.messageId);
-    const carried = new Set([...(ping.messages ?? []).map((message) => message.id), ...(ping.carried ?? [])]);
+    const known = this.store.setting(`known:${thread.id}:${agent.id}`)?.split(",") ?? [];
+    const carried = new Set([...(ping.messages ?? []).map((message) => message.id), ...(ping.carried ?? []), ...known]);
     const lines = [...(fetched?.values() ?? [])]
       .filter((message) => BigInt(message.id) > seen && BigInt(message.id) < before && !carried.has(message.id))
       .filter((message) => message.content.trim() && !(message.author.bot && isNote(message.content)))
       .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
-      .map((message) => `${message.member?.displayName ?? message.author.displayName}: ${message.cleanContent}`);
+      .map((message) => backgroundLine(message.member?.displayName ?? message.author.displayName, message.cleanContent));
     const nameOf = async (userId: string) => (await thread.guild.members.fetch(userId).catch(() => null))?.displayName ?? "Someone";
     const author = await nameOf(ping.userId);
     // A hand-off names the person's own request as the goal, apart from the background, so it
@@ -1506,7 +1513,13 @@ export class Router {
  * not the work, so agents aren't given them as background.
  */
 export function isNote(content: string): boolean {
-  return (content.startsWith("-# ") && !content.includes("\n")) || content.startsWith("Which directory is this task in");
+  return (content.startsWith("-# ") && !content.includes("\n")) || content.startsWith("Which directory is this task in") || content.startsWith("Mention me with what you'd like done");
+}
+
+/** "bubby-agents (Codex): …" for a reply that opens with its agent's label, so the label isn't a line of its own. */
+export function backgroundLine(author: string, content: string): string {
+  const label = /^-# ([^\n]+)\n/.exec(content);
+  return label ? `${author} (${label[1]}): ${content.slice(label[0].length)}` : `${author}: ${content}`;
 }
 
 /** What people call each kind of agent, besides its name. */

@@ -155,7 +155,9 @@ function harness(
     return router.answerDirectory(message);
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { host, removed, logged, history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
+  /** Where the next request's ID starts, to place it after messages a test puts in the history. */
+  const nextRequestId = (id: number) => void (nextId = id);
+  return { nextRequestId, host, removed, logged, history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -945,20 +947,20 @@ test("the background leaves out what the request already carries, and AgentDock'
   await h.ping("amy", "build the thing");
   await h.settle();
   h.turns[0]!.handlers.onActivity("Editing src/app.ts");
-  h.thread.lastMessageId = "140";
   h.history.clear();
-  const bubReport = { id: "150", content: "done: tests pass on b/B1", cleanContent: "done: tests pass on b/B1", author: { id: "bot-rob", bot: true, displayName: "rob-agents" }, createdTimestamp: 150 };
-  h.history.set("150", bubReport);
-  h.history.set("151", { id: "151", content: "pushed as abc123", cleanContent: "pushed as abc123", author: { id: "bot-rob", bot: true, displayName: "rob-agents" }, createdTimestamp: 151 });
-  h.history.set("152", { id: "152", content: "-# Passed to **Claude Code**.", cleanContent: "-# Passed to **Claude Code**.", author: { id: "999", bot: true, displayName: "amy's bot" }, createdTimestamp: 152 });
-  h.history.set("153", { id: "153", content: "lunch at noon?", cleanContent: "lunch at noon?", author: { id: "bob", displayName: "Bob" }, createdTimestamp: 153 });
+  const bubReport = { id: "250", content: "done: tests pass on b/B1", cleanContent: "done: tests pass on b/B1", author: { id: "bot-rob", bot: true, displayName: "rob-agents" }, createdTimestamp: 250 };
+  h.history.set("250", bubReport);
+  h.history.set("251", { id: "251", content: "pushed as abc123", cleanContent: "pushed as abc123", author: { id: "bot-rob", bot: true, displayName: "rob-agents" }, createdTimestamp: 251 });
+  h.history.set("252", { id: "252", content: "-# Passed to **Claude Code**.", cleanContent: "-# Passed to **Claude Code**.", author: { id: "999", bot: true, displayName: "amy's bot" }, createdTimestamp: 252 });
+  h.history.set("253", { id: "253", content: "lunch at noon?", cleanContent: "lunch at noon?", author: { id: "bob", displayName: "Bob" }, createdTimestamp: 253 });
   await h.router.handle(
     { ...bubReport, member: { displayName: "rob-agents" }, author: { ...bubReport.author, username: "rob-agents" }, channel: h.thread, reply: async () => {}, react: async () => {}, mentions: { users: new Map() }, reactions: { cache: new Map() } } as unknown as Message,
     h.store.agent("codex")!,
     "done: tests pass on b/B1\n\npushed as abc123",
-    { id: "amy", member: { roles: ["role"] } as never, startedWith: "build the thing", carried: ["151"] },
+    { id: "amy", member: { roles: ["role"] } as never, startedWith: "build the thing", carried: ["251"] },
     async () => h.thread as never,
   );
+  h.nextRequestId(300);
   await h.ping("amy", "also update the docs");
   h.finishers[0]!({ status: "completed", sessionId: "s" });
   for (let i = 0; i < 4; i++) await h.settle();
@@ -967,6 +969,24 @@ test("the background leaves out what the request already carries, and AgentDock'
   assert.equal(prompt.split("pushed as abc123").length - 1, 1);
   assert.doesNotMatch(prompt, /Passed to/);
   assert.match(prompt, /since you last looked[^\n]*\nBob: lunch at noon\?\n/);
+});
+
+test("the next turn's background has what others said during this one, but not the agent's own reply", async () => {
+  const h = harness(["api"], { recordSent: true });
+  h.says.push("Built it on the shared branch.");
+  await h.ping("amy", "build the thing");
+  await h.settle();
+  // Bob writes while the agent works, before its reply is posted (IDs 600 on).
+  h.history.set("550", { id: "550", content: "use the blue button", cleanContent: "use the blue button", author: { id: "bob", displayName: "Bob" }, createdTimestamp: 550 });
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  h.history.set("700", { id: "700", content: "-# Codex\nother bot's progress", cleanContent: "-# Codex\nother bot's progress", author: { id: "bot-rob", bot: true, displayName: "rob-agents" }, createdTimestamp: 700 });
+  h.nextRequestId(900);
+  await h.ping("amy", "now the docs");
+  await h.settle();
+  const prompt = h.turns[1]!.prompt;
+  assert.match(prompt, /Bob: use the blue button\nrob-agents \(Codex\): other bot's progress\n/);
+  assert.doesNotMatch(prompt, /Built it on the shared branch/);
 });
 
 test("a hand-off to an agent on this bot gives it the lead's reply once, as the brief", async () => {
