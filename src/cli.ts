@@ -18,6 +18,7 @@ import { INSTALL_CLAUDE, runBot, type BotSettings } from "./bot.js";
 import { Projects } from "./projects.js";
 import { agentdock } from "./command.js";
 import { installPiper } from "./voice/piper.js";
+import { exportThread } from "./export.js";
 import { findSpeech } from "./voice/speech.js";
 
 const USAGE = `AgentDock: your own Discord bot for the Claude Code, Codex and Antigravity on this machine.
@@ -26,6 +27,8 @@ Run these as \`${agentdock("<command>")}\`:
   setup                    Set up your bot (paste its token here; it stays on this machine)
   start                    Run your bot
   invite                   Show the link that adds your bot to a server
+  export <thread link>     Save a thread's messages and your bot's log for it to one file here,
+                           to send to whoever's helping you look into it
   install antigravity      Download Google's Antigravity runtime (about 110 MB)
   install piper            Natural voices in about 50 languages for voice calls, run on this
                            machine (needs Python 3; about 150 MB, plus 60 MB per language used)
@@ -129,6 +132,14 @@ async function main() {
     const id = saved && applicationIdFrom(saved.token);
     if (!id) return fail(`Set up your bot first: ${agentdock("setup")}`);
     return console.log(`Open this to add your bot to a server (you need Manage Server there, or send it to someone who has it):\n${inviteLink(id)}`);
+  }
+
+  if (command === "export") {
+    const saved = load();
+    if (!saved) return fail(`Set up your bot first: ${agentdock("setup")}`);
+    if (!what) return fail(`Usage: ${agentdock("export <thread link>")} (in Discord, right-click the thread and pick Copy Link)`);
+    const file = await exportThread(saved.token, HOME, what).catch((error: Error) => fail(error.message));
+    return console.log(`Saved to ${file}\nIt has everything people wrote in the thread (secrets masked); read it before sending it on.`);
   }
 
   if (command === "start") {

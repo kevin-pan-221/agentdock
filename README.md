@@ -49,7 +49,7 @@ So agents can push without a password prompt, sign in to GitHub once with `gh au
 - Agents run as you, on your machine. Only let in people you'd trust with your repos.
 - Anything that looks like a secret is masked before it's posted.
 - `start --max edits` caps what agents may do, whatever Discord settings say.
-- Logs (events and timings, never message text) are in `~/.agentdock/logs/`.
+- Logs (events and timings, never message text) are in `~/.agentdock/logs/`. To look into one thread, `npx github:kevin-pan-221/agentdock export <thread link>` saves its messages and its log lines to one file.
 
 ## Development
 
