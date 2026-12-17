@@ -496,10 +496,20 @@ export class Router {
     return this.modelCache.get(agent.id)?.models.find((model) => model.isDefault)?.label ?? "default model";
   }
 
-  /** The models an agent's machine offers, cached briefly since listing them starts the CLI. */
+  /**
+   * The models an agent's machine offers. Listing them starts the CLI, so the last list answers at
+   * once and an old one is refreshed behind it.
+   */
   async models(agent: Agent): Promise<ModelOption[]> {
     const cached = this.modelCache.get(agent.id);
-    if (cached && cached.at > Date.now() - 10 * 60_000) return cached.models;
+    if (cached?.models.length) {
+      if (cached.at < Date.now() - 10 * 60_000) void this.listModels(agent).catch(() => {});
+      return cached.models;
+    }
+    return this.listModels(agent);
+  }
+
+  private async listModels(agent: Agent): Promise<ModelOption[]> {
     const host = this.host;
     if (!host?.online) throw new Error(`**${agent.name}**'s machine is offline.`);
     const models = await host.models(agent.provider);

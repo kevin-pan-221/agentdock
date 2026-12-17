@@ -253,8 +253,18 @@ export class AgentsPanel {
   private async agentView(agent: Agent, note?: string): Promise<View> {
     const { router, store, access } = this.context;
     const own = access.override(agent.id);
-    const models = await Promise.race([router.models(agent).catch(() => []), new Promise<[]>((resolve) => setTimeout(() => resolve([]), 2_000))]);
-    const options = modelOptions(models);
+    // The reply is deferred, so a slow CLI can take a while; past that, the list fills in behind.
+    const listed = await Promise.race([
+      router.models(agent).then(
+        (models) => ({ models }),
+        (error: unknown) => ({ models: [], problem: `Couldn't list ${agent.name}'s models: ${error instanceof Error ? error.message : String(error)}` }),
+      ),
+      new Promise<{ models: []; problem: string }>((resolve) =>
+        setTimeout(() => resolve({ models: [], problem: `${agent.name} is still listing its models; press Back and open it again in a moment.` }), 10_000),
+      ),
+    ]);
+    if (!note && "problem" in listed) note = listed.problem;
+    const options = modelOptions(listed.models);
     if (agent.model && !options.some((option) => option.value === agent.model)) options.push({ label: agent.model, value: agent.model, description: "Current" });
     const isDefault = defaultAgent(store.setting("defaultAgent"), store.agents())?.id === agent.id;
     return {

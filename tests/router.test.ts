@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { Collection, type Message } from "discord.js";
 import { Access } from "../src/access.js";
 import type { Provider, TurnResult } from "../src/agents/types.js";
@@ -155,7 +155,7 @@ function harness(
     return router.answerDirectory(message);
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { removed, logged, history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
+  return { host, removed, logged, history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
 }
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
@@ -1232,4 +1232,24 @@ test("in a voice call, an agent is told once that its 🔊 lines are read out, a
   assert.doesNotMatch(h.turns[1]!.prompt, /start a paragraph with 🔊/, "told once per call");
   assert.ok(said.includes("amy's Codex: The login bug was a bad redirect; it's fixed and pushed."), said.join("\n"));
   assert.ok(h.voiced.some((message) => message.includes("🔊 The login bug")), "the line shows in the thread too");
+});
+
+test("the model menu answers from the last list, and refreshes an old one behind it", async () => {
+  const { host, router } = harness(["web"]);
+  let listings = 0;
+  let next = [{ value: "opus", label: "Opus" }];
+  host.models = async () => (listings++, next);
+  mock.timers.enable({ apis: ["Date"], now: 0 });
+  try {
+    assert.deepEqual(await router.models(amysCodex), [{ value: "opus", label: "Opus" }]);
+    next = [{ value: "sonnet", label: "Sonnet" }];
+    assert.deepEqual(await router.models(amysCodex), [{ value: "opus", label: "Opus" }], "fresh: no new listing");
+    assert.equal(listings, 1);
+    mock.timers.tick(11 * 60_000);
+    assert.deepEqual(await router.models(amysCodex), [{ value: "opus", label: "Opus" }], "old: answered at once");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(await router.models(amysCodex), [{ value: "sonnet", label: "Sonnet" }], "then refreshed");
+  } finally {
+    mock.timers.reset();
+  }
 });
