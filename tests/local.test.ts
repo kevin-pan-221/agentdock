@@ -47,5 +47,12 @@ test("a thread's worktree is a branch of the repo, found again by its project na
   assert.match(git("branch", "--list", "agentdock/123").toString(), /agentdock\/123/, "the branch stays");
   assert.deepEqual(await host.worktree("api", "123"), made, "and brings it back at the same path");
   assert.ok(existsSync(join(home, "worktrees", "123", "api")));
+
+  // One agent's, off the thread's worktree: it starts from that branch's last commit.
+  execFileSync("git", ["-C", join(home, "worktrees", "123", "api"), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "thread work"]);
+  assert.deepEqual(await host.worktree("api", "123-claude", "api@123"), { project: "api@123-claude", branch: "agentdock/123-claude" });
+  assert.equal(git("log", "-1", "--format=%s", "agentdock/123-claude").toString().trim(), "thread work");
+  assert.equal(await host.worktree("api", "123-claude", "notes"), "there's nowhere to put one", "only from a copy of the same project");
+  assert.equal(await host.worktree("api", "../123"), "there's nowhere to put one");
   assert.equal((await host.runTurn("codex", { project: "../x@123", sessionId: null, prompt: "hi", signal: new AbortController().signal, handlers: {} } as never)).status, "failed");
 });

@@ -23,9 +23,10 @@ export class LocalHost implements AgentHost {
     private readonly worktrees?: string,
   ) {}
 
-  async worktree(project: string, threadId: string): Promise<{ project: string; branch: string } | string> {
-    const folder = this.folders.get(project);
-    if (!folder || !this.worktrees) return "there's nowhere to put one";
+  async worktree(project: string, threadId: string, from = project): Promise<{ project: string; branch: string } | string> {
+    // `from` shares the project's repository, so a branch made there is the project's too.
+    const folder = this.folders.get(project) && (from === project || from.startsWith(`${project}@`)) ? this.folder(from) : undefined;
+    if (!folder || !this.worktrees || !/^\d+(?:-[a-z0-9]+)?$/.test(threadId)) return "there's nowhere to put one";
     if (!existsSync(join(folder.path, ".git"))) return "it isn't a git repository";
     const path = join(this.worktrees, threadId, project);
     const branch = `agentdock/${threadId}`;
@@ -118,7 +119,7 @@ export class LocalHost implements AgentHost {
       mkdirSync(this.scratch, { recursive: true });
       return { path: this.scratch };
     }
-    const worktree = /^(.+)@(\d+)$/.exec(project);
+    const worktree = /^(.+)@(\d+(?:-[a-z0-9]+)?)$/.exec(project);
     // Only a real project's name, so the key can't point anywhere else.
     if (worktree && this.worktrees && !this.folders.get(project) && this.folders.get(worktree[1]!)) {
       const path = join(this.worktrees, worktree[2]!, worktree[1]!);

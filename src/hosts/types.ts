@@ -33,9 +33,11 @@ export interface AgentHost {
   /** A file an agent asked to post, from inside the project, or why it can't be. */
   /**
    * Makes a thread its own git worktree of a project, on branch `agentdock/<threadId>`, so it can
-   * change it while another thread does. Returns the project name that works in it, or why it can't.
+   * change it while another thread does; `<threadId>-<agentId>` makes one agent's in a thread.
+   * It starts from the last commit of `from` (a working copy of the project; the project itself by
+   * default). Returns the project name that works in it, or why it can't.
    */
-  worktree?(project: string, threadId: string): Promise<{ project: string; branch: string } | string>;
+  worktree?(project: string, threadId: string, from?: string): Promise<{ project: string; branch: string } | string>;
   /**
    * Removes a thread's worktree when nothing in it is uncommitted; its branch stays, so a later
    * `worktree` call brings it back at the same path. Returns why it was kept, if it was.

@@ -484,7 +484,7 @@ test("agents on the same bot hand work to each other by @name, labelled, and rep
   h.says.push("Done with the refactor. @Claude, can you review it?", "Looks fine. @codex add a test", "Added. @Claude Code check it", "Checked. @codex one more");
   await h.ping("amy", "refactor auth");
   await h.settle();
-  assert.match(h.turns[0]!.prompt, /Other agents you can work with: @Claude Code on this bot, sharing this machine and folder; and other people's/, "it knows who it can hand to");
+  assert.match(h.turns[0]!.prompt, /Other agents you can work with: @Claude Code on this bot, sharing this machine; and other people's/, "it knows who it can hand to");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   for (let i = 0; i < 4; i++) await h.settle();
   assert.equal(h.turns[1]?.provider, "claude");
@@ -503,7 +503,7 @@ test("agents on the same bot hand work to each other by @name, labelled, and rep
   assert.match(h.turns[3]!.prompt, /Amy's request, which you're working on:\nrefactor auth\n/, "the person's request stays the goal down the chain");
   assert.match(h.turns[1]!.prompt, /If this asks you to do something, mention @amy's Codex once when you've finished your part or can't/, "a helper reports back to whoever handed it the work");
   assert.match(h.turns[1]!.prompt, /Start with done, blocked \(on what\), looks wrong \(why\) or ran out, then give the branch and commit you pushed, the check you ran/, "a report says how it went, with evidence");
-  assert.match(h.turns[0]!.prompt, /count a report as done only when it names a pushed commit and a check that passed/, "whoever hands out work trusts evidence, not claims");
+  assert.match(h.turns[0]!.prompt, /count a report as done only when it names a commit \(pushed, from other people's agents\) and a check that passed/, "whoever hands out work trusts evidence, not claims");
   assert.match(h.turns[0]!.prompt, /if the work doesn't split into independent parts, do it yourself and hand others a review or check instead/, "work that doesn't divide stays with one agent, and others review it");
   assert.match(h.turns[0]!.prompt, /share work with them through git: push a branch and name it, and pull theirs/, "other people's agents are on other machines");
   assert.match(h.turns[0]!.prompt, /written as a brief: what to do, why, what's known or already tried, and what to send back/, "agents are told to hand off with a brief");
@@ -1252,4 +1252,36 @@ test("the model menu answers from the last list, and refreshes an old one behind
   } finally {
     mock.timers.reset();
   }
+});
+
+test("agents handed work in one reply each get a worktree and work at once; one handed work alone shares the folder", async () => {
+  const h = harness(["api"], { worktrees: true });
+  const claude: Agent = { id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null };
+  const agy: Agent = { id: "antigravity", ownerId: "amy", provider: "antigravity", name: "Antigravity", model: null };
+  h.store.saveAgent(claude);
+  h.store.saveAgent(agy);
+  h.store.saveSession({ threadId: h.thread.id, agentId: "codex", project: "api", sessionId: null, status: "done", seenMessageId: null });
+  // Antigravity is listed, and so started, before Claude Code.
+  h.says.push("@Claude Code take the API, @Antigravity take the UI.", "UI done.", "API done on its branch. @codex merge it", "Merged. @Claude Code review it");
+  await h.ping("amy", "build the feature");
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /when you hand to several in one reply, each works at the same time in its own worktree off your last commit/);
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.deepEqual(
+    h.turns.slice(1).map((turn) => `${turn.provider}:${turn.project}`).sort(),
+    [`antigravity:api@${h.thread.id}-antigravity`, `claude:api@${h.thread.id}-claude`],
+    "both start before either finishes",
+  );
+  const claudeTurn = h.turns.findIndex((turn) => turn.provider === "claude");
+  assert.match(h.turns[claudeTurn]!.prompt, new RegExp(`own git worktree of api, on branch agentdock/${h.thread.id}-claude`));
+  assert.ok(h.sent.some((message) => /\*\*Antigravity\*\* works beside the others in its own copy/.test(message.content)));
+
+  h.finishers[claudeTurn]!({ status: "completed", sessionId: "s2" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.equal(h.turns[3]?.project, "api", "the lead stays in the thread's folder");
+  h.finishers[3]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.equal(h.turns[4]?.provider, "claude");
+  assert.equal(h.turns[4]?.project, `api@${h.thread.id}-claude`, "a helper keeps its worktree, where its session is");
 });

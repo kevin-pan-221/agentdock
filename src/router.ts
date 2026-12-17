@@ -105,6 +105,8 @@ interface WaitingForProject {
   directory?: string;
   /** Messages whose words this request already carries (the rest of a report, a lead's reply), kept out of its background. */
   carried?: string[];
+  /** Handed over at the same time as to other agents on this bot, so it works in a worktree of its own. */
+  alongside?: boolean;
 }
 
 type QueuedPart = Pick<WaitingForProject, "text" | "userId" | "from" | "replyTo" | "system">;
@@ -806,11 +808,16 @@ export class Router {
             `You're in this thread's own git worktree of ${project}, on branch agentdock/${thread.id}, because another thread was changing ${project} itself. It starts from that checkout's last commit, without its uncommitted changes or installed dependencies. Commit your work on this branch and say so; it reaches ${project} when someone merges or pushes it.`,
           ]
         : []),
+      ...(this.store.setting(`worktree:${thread.id}-${agent.id}`) === project
+        ? [
+            `You're in your own git worktree of ${project}, on branch agentdock/${thread.id}-${agent.id}, because you were handed work at the same time as other agents on this bot, who each have their own. It starts from the thread's last commit, without uncommitted changes or installed dependencies. Commit your work on this branch and name it when you report; whoever handed you the work merges it.`,
+          ]
+        : []),
       ...(allows === "read" ? ["You can only read here, with no commands or file changes, so say so rather than trying."] : []),
-      `Other agents you can work with: ${siblings.length ? `${siblings.join(", ")} on this bot, sharing this machine and folder; and ` : ""}other people's, ${others.length ? `like ${others.join(", ")}` : "like @amy-agents"}.`,
+      `Other agents you can work with: ${siblings.length ? `${siblings.join(", ")} on this bot, sharing this machine; and ` : ""}other people's, ${others.length ? `like ${others.join(", ")}` : "like @amy-agents"}.`,
       "Other people's agents run on their own machines with their own copy of the repository, so share work with them through git: push a branch and name it, and pull theirs. Never point them at files on yours.",
       ...(project === NO_DIRECTORY ? [] : ["When you first brief one, add repo:owner/name (this repository's GitHub name) to the brief, so its machine works in its own copy, or clones one."]),
-      "Mentioning an agent starts it working on your whole reply, so mention one only to hand it work, written as a brief: what to do, why, what's known or already tried, and what to send back. Give each a distinct part, and if the work doesn't split into independent parts, do it yourself and hand others a review or check instead; other people's agents push theirs to a branch of their own off yours. If you hand out work, you own the result: name the branch where it lands, merge theirs into it, and for code count a report as done only when it names a pushed commit and a check that passed. Finish with one summary for the person.",
+      "Mentioning an agent starts it working on your whole reply, so mention one only to hand it work, written as a brief: what to do, why, what's known or already tried, and what to send back. Give each a distinct part, and if the work doesn't split into independent parts, do it yourself and hand others a review or check instead. Agents on this bot work in your folder, one after another, when you hand to one; when you hand to several in one reply, each works at the same time in its own worktree off your last commit, so commit what they need first, and their branches are in your repository to merge. Other people's agents push theirs to a branch of their own off yours. If you hand out work, you own the result: name the branch where it lands, merge theirs into it, and for code count a report as done only when it names a commit (pushed, from other people's agents) and a check that passed. Finish with one summary for the person.",
       'Never mention one to notify, copy in, thank, sign off or stand down: agents only work when mentioned, so one stops when you stop mentioning it. To interrupt one that\'s working, send "@name stop" as a message on its own.]',
     ].join(" ");
   }
@@ -980,7 +987,7 @@ export class Router {
    * same person. Agents on one bot can't hear each other through Discord (a bot ignores its own
    * messages), so this is how they work together; it stops after a few hand-offs in a row.
    */
-  private async handOver(thread: AnyThreadChannel, from: Agent, to: Agent, said: string, ping: WaitingForProject, posted: string[]) {
+  private async handOver(thread: AnyThreadChannel, from: Agent, to: Agent, said: string, ping: WaitingForProject, posted: string[], alongside: boolean) {
     const note = (content: string) => thread.send({ content: `-# ${content}`, allowedMentions: NO_MENTIONS }).catch(() => {});
     if (this.handOff(thread.id) > MAX_HANDOFFS) return note(`Not passing this to **${to.name}**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`);
     if (this.store.agentOff(to.id)) return note(`Not passing this to **${to.name}**: it's turned off.`);
@@ -997,6 +1004,7 @@ export class Router {
       messageId: thread.lastMessageId ?? "0",
       // The reply is the brief, so its messages stay out of the background.
       carried: posted,
+      ...(alongside ? { alongside } : {}),
     };
     await this.begin(thread, to, next, note, async () => note(`**${to.name}** will see it when it's done.`));
   }
@@ -1027,7 +1035,7 @@ export class Router {
     void acknowledge(ping.messages);
     this.active.set(key, turn);
     this.onBusyChange?.();
-    const workIn = await this.workingCopy(project, agent, thread);
+    const workIn = await this.workingCopy(project, agent, thread, ping.alongside);
     const release = await this.claimDirectory(workIn, agent, thread, turn.abort.signal);
     if (!release) {
       // Stopped while waiting for the directory.
@@ -1045,38 +1053,55 @@ export class Router {
   }
 
   /**
-   * Where a turn works: the directory itself, or the thread's own git worktree of it. A thread
-   * gets one when another thread is changing the directory as it starts, so the two run side by
-   * side rather than in line. Agents in one thread share its directory and take turns, since
-   * they're on one task. A thread whose agents already have sessions there stays put: sessions
+   * Where a turn works: the directory itself, or a git worktree of it. A thread gets its own when
+   * another thread is changing the directory as it starts, so the two run side by side rather than
+   * in line. Agents in one thread share its directory and take turns, since they're on one task,
+   * except agents handed work `alongside` others: each gets a worktree of its own off the thread's
+   * copy, so a team works at once. An agent with a session there already stays put, since sessions
    * belong to the folder they started in. Anything that can't have a worktree waits as before.
    */
-  private async workingCopy(project: string, agent: Agent, thread: AnyThreadChannel): Promise<string> {
+  private async workingCopy(project: string, agent: Agent, thread: AnyThreadChannel, alongside = false): Promise<string> {
     if (project === NO_DIRECTORY || this.access.level === "read") return project;
-    if (this.store.setting(`worktree:${thread.id}`) === project) {
-      // Cleanup may have removed it while the thread sat idle; its branch brings it back at the same path.
-      const back = await this.host?.worktree?.(project, thread.id).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
-      if (typeof back === "string") this.log("worktree failed", { thread: thread.id, agent: agent.id, directory: project, why: back });
-      this.store.setSetting(`worktreeUsed:${thread.id}`, String(Date.now()));
-      return typeof back === "string" ? project : `${project}@${thread.id}`;
-    }
+    const own = `${thread.id}-${agent.id}`;
+    const threadCopy = this.store.setting(`worktree:${thread.id}`) === project ? await this.reopenWorktree(project, thread.id, agent, project) : project;
+    if (this.store.setting(`worktree:${own}`) === project) return this.reopenWorktree(project, own, agent, threadCopy);
+    const started = (sessions: Session[]) => sessions.some((session) => session.sessionId && session.project === project);
+    if (alongside && !started([this.session(thread.id, agent)]))
+      return this.makeWorktree(project, own, agent, thread, threadCopy, (branch) => `**${agent.name}** works beside the others in its own copy, on branch \`${branch}\`.`);
+    if (threadCopy !== project) return threadCopy;
     const holder = this.writers.get(project)?.holder;
-    if (!holder || holder.threadId === thread.id || !this.host?.worktree) return project;
-    if (this.store.sessions(thread.id).some((session) => session.sessionId && session.project === project)) return project;
-    const made = await this.host.worktree(project, thread.id).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    if (!holder || holder.threadId === thread.id || started(this.store.sessions(thread.id))) return project;
+    return this.makeWorktree(
+      project,
+      thread.id,
+      agent,
+      thread,
+      project,
+      (branch) => `**${holder.agent}** is changing ${directoryLabel(project)} in <#${holder.threadId}>, so this thread works in its own copy, on branch \`${branch}\`, instead of waiting.`,
+    );
+  }
+
+  /** A worktree in use again; cleanup may have removed it while idle, and its branch brings it back at the same path. */
+  private async reopenWorktree(project: string, id: string, agent: Agent, from: string): Promise<string> {
+    const back = await this.host?.worktree?.(project, id, from).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    if (typeof back === "string") this.log("worktree failed", { worktree: id, agent: agent.id, directory: project, why: back });
+    this.store.setSetting(`worktreeUsed:${id}`, String(Date.now()));
+    return typeof back === "string" || !back ? from : back.project;
+  }
+
+  /** A new worktree for a thread or one agent in it (`id`), off `from`; where it can't be made, the work stays in `from`. */
+  private async makeWorktree(project: string, id: string, agent: Agent, thread: AnyThreadChannel, from: string, note: (branch: string) => string): Promise<string> {
+    const made = this.host?.worktree
+      ? await this.host.worktree(project, id, from).catch((error: unknown) => (error instanceof Error ? error.message : String(error)))
+      : "this machine can't make one";
     if (typeof made === "string") {
       this.log("worktree failed", { thread: thread.id, agent: agent.id, directory: project, why: made });
-      return project;
+      return from;
     }
-    this.store.setSetting(`worktree:${thread.id}`, project);
-    this.store.setSetting(`worktreeUsed:${thread.id}`, String(Date.now()));
+    this.store.setSetting(`worktree:${id}`, project);
+    this.store.setSetting(`worktreeUsed:${id}`, String(Date.now()));
     this.log("worktree", { thread: thread.id, agent: agent.id, directory: project, branch: made.branch });
-    void thread
-      .send({
-        content: `-# **${holder.agent}** is changing ${directoryLabel(project)} in <#${holder.threadId}>, so this thread works in its own copy, on branch \`${made.branch}\`, instead of waiting.`,
-        allowedMentions: NO_MENTIONS,
-      })
-      .catch(() => {});
+    void thread.send({ content: `-# ${note(made.branch)}`, allowedMentions: NO_MENTIONS }).catch(() => {});
     return made.project;
   }
 
@@ -1087,15 +1112,17 @@ export class Router {
   async cleanWorktrees(now = Date.now()): Promise<void> {
     if (!this.host?.removeWorktree) return;
     for (const { key, value: used } of this.store.settingsStartingWith("worktreeUsed:")) {
-      const threadId = key.slice("worktreeUsed:".length);
-      const project = this.store.setting(`worktree:${threadId}`);
+      // A thread's, or one agent's in it as `<threadId>-<agentId>`; either is busy while its thread is.
+      const id = key.slice("worktreeUsed:".length);
+      const threadId = id.split("-")[0]!;
+      const project = this.store.setting(`worktree:${id}`);
       const busy = [...this.active.keys()].some((active) => active.startsWith(`${threadId}:`));
       if (!project || busy || now - Number(used) < WORKTREE_IDLE_MS) continue;
-      const kept = await this.host.removeWorktree(project, threadId).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
-      if (kept) this.log("worktree kept", { thread: threadId, directory: project, why: kept });
+      const kept = await this.host.removeWorktree(project, id).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+      if (kept) this.log("worktree kept", { worktree: id, directory: project, why: kept });
       else {
         this.store.deleteSetting(key);
-        this.log("worktree removed", { thread: threadId, directory: project });
+        this.log("worktree removed", { worktree: id, directory: project });
       }
     }
   }
@@ -1347,7 +1374,7 @@ export class Router {
       handsTo: handTo.map((other) => other.id),
       ...(result.status === "failed" ? { error: clip(result.error ?? "unknown", 200) } : {}),
     });
-    for (const other of handTo) await this.handOver(thread, agent, other, reply.text, ping, posted);
+    for (const other of handTo) await this.handOver(thread, agent, other, reply.text, ping, posted, handTo.length > 1);
     if (result.status === "completed") this.awaitHelpers(thread, agent, reply.text, ping, started, posted);
     // Pings that came in while the agent worked go to it together, in order.
     if (turn.queue.length) void this.run(thread, agent, mergeQueue(turn.queue));
