@@ -40,7 +40,7 @@ import { parseAgentChoice, parseIntent } from "./intents.js";
 import { takeDirectory } from "./directories.js";
 import { acquireLock } from "./lock.js";
 import { Projects } from "./projects.js";
-import { MAX_HANDOFFS, Router, type Requester } from "./router.js";
+import { labelledFor, MAX_HANDOFFS, Router, type Requester } from "./router.js";
 import { registerSecret } from "./secrets.js";
 import { Store, type Agent } from "./store.js";
 
@@ -547,10 +547,12 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     const member = async (userId: string) => message.guild!.members.fetch(userId).catch(() => null);
     // What they asked, as an agent should read it: the goal every agent in the chain works toward.
     const said = (source: Message) => readableRequest(source.content, new Set(), (token) => mentionName(source, token));
-    const recent = await message.channel.messages.fetch({ limit: 50, before: message.id }).catch(() => null);
-    const asked = [...(recent?.values() ?? [])]
-      .sort((a, b) => b.createdTimestamp - a.createdTimestamp)
-      .find((other) => !other.author.bot && addressesAgent(other));
+    // shortcut: looks back 100 messages (one Discord page), so a request further back falls to the latest one; page further if busy threads miss it.
+    const recent = await message.channel.messages.fetch({ limit: 100, before: message.id }).catch(() => null);
+    const requests = [...(recent?.values() ?? [])].sort((a, b) => b.createdTimestamp - a.createdTimestamp).filter((other) => !other.author.bot && addressesAgent(other));
+    // A bot's label names whom its agent works for; it's believed only for someone who asked an agent here.
+    const claimed = message.author.bot ? labelledFor(message.content) : undefined;
+    const asked = (claimed && requests.find((other) => [other.member?.displayName, other.author.displayName, other.author.username].includes(claimed))) || requests[0];
     if (asked) return { id: asked.author.id, member: asked.member ?? (await member(asked.author.id)), startedWith: said(asked) };
     const starter = await message.channel.fetchStarterMessage().catch(() => null);
     const note = starter?.author.bot ? readTaskNote(starter.content) : undefined;

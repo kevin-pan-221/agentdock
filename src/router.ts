@@ -830,7 +830,7 @@ export class Router {
     return [
       `[AgentDock: you're ${agent.name}${own ? ` (@${own.name})` : ""}, working for people in a Discord thread where your replies are posted.`,
       "Discord shows no Markdown tables, LaTeX or links to local files: use lists, and paths relative to the repository. Keep updates short, and don't narrate waiting.",
-      "To notify someone, write @ and their name, like @amy.",
+      "Your reply answers whoever asked. To notify anyone else, write @ and their name, like @amy: a person for an update, or an agent to hand it more work.",
       "To post a file from your working directory (up to 10 MB), put [attach: path/to/file] on its own line.",
       ...(project === NO_DIRECTORY ? ["There's no repository here: you're in an empty scratch folder."] : []),
       ...(this.store.setting(`worktree:${thread.id}`) === project
@@ -1231,11 +1231,12 @@ export class Router {
       replyTo: ping.from && ping.messages?.[0]?.author?.bot ? ping.messageId : undefined,
     });
     // The card posts while the context loads; it's up before the agent can say anything.
-    const [asked, known, files] = await Promise.all([
+    const [asked, known, files, , forName] = await Promise.all([
       this.withContext(thread, agent, session, ping),
       this.mentionables(thread, agent, ping.userId, [...new Set((ping.messages ?? []).flatMap((message) => [...(message.mentions?.users.keys() ?? [])]))]),
       attached.length ? host.saveAttachments(workIn, attached) : { saved: [], problems: [] },
       card.start(),
+      thread.guild.members.fetch(ping.userId).then((member) => member.displayName, () => undefined),
     ]);
     const base = threadSink(
       thread,
@@ -1272,11 +1273,14 @@ export class Router {
       sink,
       1000,
       // A reply's first message says which agent and model wrote it; with several of this bot's
-      // agents in the thread, every message does.
+      // agents in the thread, every message does. One that mentions someone also says whom the
+      // work is for, so another bot's agent it hands work to works for the same person.
       (text) => {
-        const label = !labelled || this.store.sessions(thread.id).length > 1 ? `-# ${agentLabel(agent.name, modelName)}\n` : "";
+        const body = toDiscord(withoutVoiceTags(text), { project: session.project === NO_DIRECTORY ? undefined : session.project, mentions: people.list });
+        const mentions = /<@&?\d+>/.test(body);
+        const label = !labelled || mentions || this.store.sessions(thread.id).length > 1 ? `-# ${agentLabel(agent.name, modelName)}${mentions && forName ? ` · for ${forName}` : ""}\n` : "";
         labelled = true;
-        return `${label}${toDiscord(withoutVoiceTags(text), { project: session.project === NO_DIRECTORY ? undefined : session.project, mentions: people.list })}`;
+        return `${label}${body}`;
       },
       async (text) => {
         people.scan(text);
@@ -1454,6 +1458,8 @@ export class Router {
     // A hand-off names the person's own request as the goal, apart from the background, so it
     // can't scroll out of a long thread; the other agent's message is what's asked of this one.
     const handedOver = (ping.parts ?? []).filter((part) => part.from && !part.system);
+    // People's parts get answered even when agents' reports came in with them.
+    const asked = [...new Set(await Promise.all((ping.parts ?? []).filter((part) => !part.from && !part.system).map((part) => nameOf(part.userId))))];
     const ask = ping.parts
       ? [
           ...(ping.origin ? [`${await nameOf(ping.origin.userId)}'s request, which you're working on:`, ping.origin.text, ""] : []),
@@ -1464,6 +1470,7 @@ export class Router {
               ping.parts.map(async (part) => [part.system ? "AgentDock check-in:" : part.from ? `${part.from} handed you this:` : `${await nameOf(part.userId)} asked:`, part.text, ""]),
             )
           ).flat(),
+          ...(asked.length ? [`Your reply answers ${asked.join(" and ")}.`] : []),
           ...(handedOver.length
             ? [reportBack(`whoever sent it (${[...new Set(handedOver.map((part) => part.replyTo ?? part.from))].join(", ")})`, "an agent's message here")]
             : []),
@@ -1478,7 +1485,7 @@ export class Router {
           "",
           reportBack(ping.replyTo ?? "it", "this"),
         ]
-      : [`Request from ${author}:`, ping.text];
+      : [`Request from ${author} (your reply answers them):`, ping.text];
     if (!lines.length) return ask.join("\n");
     let context = lines.join("\n");
     if (context.length > CONTEXT_CHARS) context = `…${context.slice(-CONTEXT_CHARS)}`;
@@ -1626,6 +1633,11 @@ export function otherAgentBots(thread: Pick<AnyThreadChannel, "client" | "guild"
 }
 
 /** "Codex · gpt-6.3-astra", or just the agent's name while its model isn't known. */
+/** Whom a reply's label says the work is for, as `agentLabel` and the reply above write it. */
+export function labelledFor(content: string): string | undefined {
+  return /^-# [^\n]* · for ([^\n]+)\n/.exec(content)?.[1];
+}
+
 export function agentLabel(agent: string, model: string): string {
   return model === UNKNOWN_MODEL || model === "default" ? agent : `${agent} · ${model}`;
 }
