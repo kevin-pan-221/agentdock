@@ -17,6 +17,8 @@ export interface Requester {
   startedWith?: string;
   /** For a hand-off from another bot: the messages of its report after the one that mentioned us. */
   carried?: string[];
+  /** Asked in the same message as another of this bot's agents, which has the thread's folder. */
+  alongside?: boolean;
 }
 import { clip, LEVEL_NAMES, type Level } from "./agents/types.js";
 import { isAliasName, type Aliases } from "./discord/aliases.js";
@@ -620,7 +622,7 @@ export class Router {
         }
       : {};
     const named = takeDirectory(text);
-    const ping: WaitingForProject = { text: named.text, userId: requester.id, messageId: message.id, messages: [message], ...handedOver, ...(named.directory ? { directory: named.directory } : {}), ...(requester.carried?.length ? { carried: requester.carried } : {}) };
+    const ping: WaitingForProject = { text: named.text, userId: requester.id, messageId: message.id, messages: [message], ...handedOver, ...(named.directory ? { directory: named.directory } : {}), ...(requester.carried?.length ? { carried: requester.carried } : {}), ...(requester.alongside ? { alongside: true } : {}) };
     await this.begin(thread, agent, ping, reply, async (turn) => {
       await message.react("⏳").catch(() => {});
       // The first follow-up during a long turn hears why nothing happens yet; later ones just get ⏳.

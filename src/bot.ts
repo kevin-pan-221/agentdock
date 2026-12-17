@@ -370,11 +370,12 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     // With several agents @mentioned, the first named leads; the rest join and wait for it to hand
     // them a part, so they don't all do the same work. A phrase like "stop" goes to every one.
     const lead = team && team.length > 1 && !parseIntent(text) ? team[0]! : undefined;
-    for (const agent of targets) {
+    for (const [index, agent] of targets.entries()) {
       const role = aliases.role(message.guild!.id, agent.id);
       const own = new Set([`<@${client.user!.id}>`, ...(role ? [`<@&${role.id}>`] : [])]);
       if (lead && !own.has(lead)) await joinAndWait(message, agent, mentionName(message, lead) ?? "the first agent named", text, requester, thread);
-      else await router.handle(message, agent, `${text}${lead ? teamNote(team!, own, (token) => mentionName(message, token)) : ""}`, requester, thread);
+      // Agents started by one message work at once: the first in the thread's folder, the rest in worktrees.
+      else await router.handle(message, agent, `${text}${lead ? teamNote(team!, own, (token) => mentionName(message, token)) : ""}`, index ? { ...requester, alongside: true } : requester, thread);
     }
   }
 

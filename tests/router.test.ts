@@ -1285,3 +1285,20 @@ test("agents handed work in one reply each get a worktree and work at once; one 
   assert.equal(h.turns[4]?.provider, "claude");
   assert.equal(h.turns[4]?.project, `api@${h.thread.id}-claude`, "a helper keeps its worktree, where its session is");
 });
+
+test("agents started by one message work at once: the first in the thread's folder, the others in worktrees", async () => {
+  const h = harness(["api"], { worktrees: true });
+  const claude: Agent = { id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null };
+  h.store.saveAgent(claude);
+  h.store.saveSession({ threadId: h.thread.id, agentId: "codex", project: "api", sessionId: null, status: "done", seenMessageId: null });
+  const message = { id: "500", author: { id: "amy" }, member: { roles: ["role"] }, channel: h.thread, reply: async () => {}, react: async () => {} } as unknown as Message;
+  const amy = { id: "amy", member: { roles: ["role"] } as never };
+  await h.router.handle(message, h.store.agent("codex")!, "build the feature", amy, async () => h.thread as never);
+  await h.router.handle(message, claude, "build the feature", { ...amy, alongside: true }, async () => h.thread as never);
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.deepEqual(
+    h.turns.map((turn) => `${turn.provider}:${turn.project}`),
+    ["codex:api", `claude:api@${h.thread.id}-claude`],
+    "neither waits for the other",
+  );
+});
