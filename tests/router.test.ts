@@ -1341,6 +1341,47 @@ test("a reply's first message says which agent and model wrote it", async () => 
   assert.equal(agentLabel("Codex", "default model"), "Codex");
 });
 
+test("a helper on this bot that finishes without mentioning its lead still reports, once", async () => {
+  const h = harness(["api"], { aliases: { codex: { id: "60", name: "amy-codex" }, claude: { id: "61", name: "amy-claude" } } });
+  h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
+  h.says.push("@amy-claude review src/auth.ts", "Looks fine, one nit in line 4.", "Merged it. Summary for Amy.");
+  await h.ping("amy", "refactor auth");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 6; i++) await h.settle();
+  h.finishers[1]!({ status: "completed", sessionId: "s2" });
+  for (let i = 0; i < 6; i++) await h.settle();
+  assert.equal(h.turns[2]?.provider, "codex", "the lead hears back");
+  assert.match(h.turns[2]!.prompt, /Claude Code \(an agent on this bot\) handed you this:\nLooks fine, one nit in line 4\./);
+  h.finishers[2]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 6; i++) await h.settle();
+  assert.equal(h.turns.length, 3, "the lead's answer to a report isn't sent back as work");
+});
+
+test("a brief from another person's agent gets a report even when the reply doesn't mention it", async () => {
+  const h = harness(["api"]);
+  h.says.push("Built the kitchen loop.", "Fixed it, and told @rob-agents.");
+  const brief = (id: string) =>
+    h.router.handle(
+      { id, author: { id: "4242", bot: true, username: "rob-agents", displayName: "rob-agents" }, member: { displayName: "rob-agents" }, channel: h.thread, reply: async () => {}, react: async () => {}, mentions: { users: new Map() }, reactions: { cache: new Map() } } as unknown as Message,
+      h.store.agent("codex")!,
+      "build the kitchen loop",
+      { id: "amy", member: { roles: ["role"] } as never, startedWith: "make the game" },
+      async () => h.thread as never,
+    );
+  await brief("300");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.ok(h.voiced.some((message) => /^-# amy's Codex · for Amy\n<@4242> done: \*\*amy's Codex\*\* finished your brief without mentioning you/.test(message)), h.voiced.join("\n---\n"));
+  const reports = h.voiced.filter((message) => message.includes("<@4242>")).length;
+  await brief("301");
+  await h.settle();
+  h.finishers[1]!({ status: "completed", sessionId: "s" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  assert.equal(h.voiced.filter((message) => message.includes("<@4242>")).length, reports, "a reply that mentions it needs no extra report");
+});
+
 test("a reply that mentions someone says whom the work is for, so another bot can tell", async () => {
   const h = harness(["api"], { aliases: { codex: { id: "60", name: "amy-codex" }, claude: { id: "61", name: "amy-claude" } } });
   h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });

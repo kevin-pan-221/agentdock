@@ -179,6 +179,12 @@ export class Router {
   /** Hand-offs in a row per thread, between this bot's agents or from other bots; a person's message resets it. */
   /** Briefs to other people's agents awaiting an answer, by thread and helper bot. */
   private readonly awaiting = new Map<string, Awaiting>();
+  /**
+   * Work an agent on this bot handed another here and hasn't heard back on, as "thread:lead>helper",
+   * so a helper that finishes without mentioning its lead still reports, and a report isn't taken
+   * for new work. shortcut: in memory, so a restart forgets open hand-offs; persist if that bites.
+   */
+  private readonly delegated = new Set<string>();
   /** Helpers the lead already heard went silent, by thread and helper bot: once until they speak or a person does. */
   private readonly toldSilent = new Set<string>();
   /** Briefs to other people's agents, so each report is matched to the one it answers. */
@@ -848,7 +854,7 @@ export class Router {
       "Other people's agents run on their own machines with their own copy of the repository, so share work with them through git: push a branch and name it, and pull theirs. Never point them at files on yours.",
       ...(project === NO_DIRECTORY ? [] : [sharedBranchRule(thread.id)]),
       ...(project === NO_DIRECTORY ? [] : ["When you first brief one, add repo:owner/name (this repository's GitHub name) to the brief, so its machine works in its own copy, or clones one."]),
-      "Mentioning an agent starts it working on your whole reply, so mention one only to hand it work, written as a brief: what to do, why, what's known or already tried, and what to send back. Give each a distinct part, and if the work doesn't split into independent parts, do it yourself and hand others a review or check instead. Agents on this bot work in your folder, one after another, when you hand to one; when you hand to several in one reply, each works at the same time in its own worktree off your last commit, so commit what they need first, and their branches are in your repository to merge. Everyone's work lands on the thread's shared branch. If you hand out work, you own the result: check what lands there, and for code count a report as done only when it names a commit on that branch and a check that passed. Finish with one summary for the person.",
+      "Mentioning an agent starts it working on your whole reply, so mention one only to hand it work, written as a brief: what to do, why, what's known or already tried, and what to send back. Size the split to the job. A small request you do yourself. A feature splits into 2 or 3 parts, by layer. A project, like a whole app or game, starts with a short note of shared decisions (stack, interfaces, style, how to run and check it) on the shared branch; then each of 2 to 4 agents owns a whole area end to end and reports at milestones, not file by file; and if the work doesn't split into independent parts, do it yourself and hand others a review or check instead. While helpers work on a project, stay free to lead: hand big pieces out (an agent on this bot counts) instead of building them yourself, keep your own turns to short reviews, merges and fixes, and answer reports and people promptly. Agents on this bot work in your folder, one after another, when you hand to one; when you hand to several in one reply, each works at the same time in its own worktree off your last commit, so commit what they need first, and their branches are in your repository to merge. Everyone's work lands on the thread's shared branch. If you hand out work, you own the result: check what lands there, and for code count a report as done only when it names a commit on that branch and a check that passed. Finish with one summary for the person.",
       'Never mention one to notify, copy in, thank, sign off or stand down: agents only work when mentioned, so one stops when you stop mentioning it. To interrupt one that\'s working, send "@name stop" as a message on its own.]',
     ].join(" ");
   }
@@ -911,7 +917,7 @@ export class Router {
   private helpersMentioned(thread: AnyThreadChannel, text: string, ping: WaitingForProject): { briefed: { helperId: string; helper: string }[]; stopped: string[] } {
     const me = thread.client?.user?.id;
     const lower = text.toLowerCase();
-    const mention = (name: string) => `(^|[^\\w])@${escapeRegExp(name.toLowerCase())}(?![\\w]|[-.]\\w)`;
+    const mention = mentionPattern;
     const named = (name: string) => new RegExp(`${mention(name)}(?!\\s+stop\\b)`).test(lower);
     const stopping = (name: string) => new RegExp(`${mention(name)}\\s+stop\\b`).test(lower);
     const answering = new Set([ping, ...(ping.parts ?? [])].map((part) => part.replyTo?.toLowerCase()).filter(Boolean));
@@ -925,6 +931,13 @@ export class Router {
       if (hit) found.briefed.push({ helperId: member.id, helper: `@${hit}` });
     }
     return found;
+  }
+
+  /** Whether a reply mentions another bot, by its name or one of its agents' @names. */
+  private reaches(thread: AnyThreadChannel, text: string, botId: string, username: string): boolean {
+    const member = thread.guild?.members?.cache?.get(botId);
+    const names = [username, ...(member ? [...member.roles.cache.values()].map((role) => role.name).filter(isAliasName) : [])];
+    return text.includes(`<@${botId}>`) || names.some((name) => new RegExp(mentionPattern(name)).test(text.toLowerCase()));
   }
 
   /** After a reply briefs other people's agents, look back at each in a while unless it answers. */
@@ -1024,6 +1037,7 @@ export class Router {
     if (this.store.agentOff(to.id)) return note(`Not passing this to **${to.name}**: it's turned off.`);
     if (!this.host.online) return;
     await note(`Passed to **${to.name}**.`);
+    if (!this.delegated.delete(`${thread.id}:${to.id}>${from.id}`)) this.delegated.add(`${thread.id}:${from.id}>${to.id}`);
     this.log("handoff", { thread: thread.id, from: from.id, to: to.id, chars: said.length, inARow: this.handoffsInARow(thread.id) });
     const next: WaitingForProject = {
       text: said.length > 6_000 ? `${said.slice(0, 6_000)}…` : said,
@@ -1428,6 +1442,29 @@ export class Router {
       ...(result.status === "failed" ? { error: clip(result.error ?? "unknown", 200) } : {}),
     });
     for (const other of handTo) await this.handOver(thread, agent, other, reply.text, ping, posted, handTo.length > 1);
+    // A helper reports even when it doesn't mention whoever handed it the work; a stopped one doesn't.
+    if (!turn.restarting) {
+      const report = result.status === "failed" ? `ran out: ${clip(result.error ?? "unknown error", 300)}` : reply.text;
+      for (const lead of this.siblings(agent))
+        if (this.delegated.has(`${thread.id}:${lead.id}>${agent.id}`)) {
+          if (result.status === "interrupted") this.delegated.delete(`${thread.id}:${lead.id}>${agent.id}`);
+          else await this.handOver(thread, agent, lead, report, ping, posted, false);
+        }
+      const me = thread.client?.user?.id;
+      const leads = new Map((ping.messages ?? []).filter((sent) => sent.author?.bot && sent.author.id !== me).map((sent) => [sent.author.id, sent.author.username]));
+      // Only to a bot this one never briefed here: otherwise its message may be a report, not work.
+      for (const [botId, username] of leads)
+        if (result.status !== "interrupted" && !this.briefs.briefed(thread.id, botId) && !this.reaches(thread, reply.text, botId, username)) {
+          const outcome = result.status === "failed" ? report : "done";
+          await thread
+            .send({
+              content: `-# ${agentLabel(agent.name, modelName)}${forName ? ` · for ${forName}` : ""}\n<@${botId}> ${outcome}: **${agent.name}** finished your brief without mentioning you; its reply is above.`,
+              allowedMentions: { users: [botId] },
+            })
+            .catch(() => {});
+          this.log("auto report", { thread: thread.id, agent: agent.id, to: botId, outcome: result.status });
+        }
+    }
     if (result.status === "completed") this.awaitHelpers(thread, agent, reply.text, ping, started, posted);
     // Pings that came in while the agent worked go to it together, in order.
     if (turn.queue.length) void this.run(thread, agent, mergeQueue(turn.queue));
@@ -1537,6 +1574,11 @@ function aliasesOf(provider: Agent["provider"]): string[] {
 /** What a request for an agent its owner turned off gets told. */
 export function offNotice(agent: Agent): string {
   return `**${agent.name}** is turned off on this bot right now. <@${agent.ownerId}> can turn it back on with \`/agents enable\`.`;
+}
+
+/** "@name" in lowercased text, not inside a longer name like "@name-codex". */
+function mentionPattern(name: string): string {
+  return `(^|[^\\w])@${escapeRegExp(name.toLowerCase())}(?![\\w]|[-.]\\w)`;
 }
 
 function escapeRegExp(text: string): string {
