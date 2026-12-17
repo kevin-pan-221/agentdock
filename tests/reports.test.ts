@@ -9,7 +9,7 @@ test("another bot's report is collected whole, up to its outcome card, as one ha
   const posted = [piece("## Report, part 1", 500)];
   const later = [
     () => posted.push(piece("part 2, mentioning @nova-codex again", 2_500)),
-    () => posted.push(piece("-# Antigravity waits for Antigravity…", 3_000), piece("Brief for @nova-codex: …", 4_500)),
+    () => posted.push(piece("-# Antigravity waits for Antigravity…\n-# Running `npm test`", 3_000), piece("-# Codex · gpt-6.3-astra\nBrief for @nova-codex: …", 4_500)),
     () => posted.push(piece("", 5_000, "Done")),
   ];
   const report = await collectReport(piece("@nova-codex Report", 0), async () => [...posted], async (ms) => {
@@ -17,7 +17,7 @@ test("another bot's report is collected whole, up to its outcome card, as one ha
     later.shift()?.();
   }, () => now);
   assert.equal(report.ended, true, "the outcome card ends it");
-  assert.deepEqual(report.pieces.map((p) => p.content), ["## Report, part 1", "part 2, mentioning @nova-codex again", "Brief for @nova-codex: …"], "in order, without the bot's notes");
+  assert.deepEqual(report.pieces.map((p) => p.content), ["## Report, part 1", "part 2, mentioning @nova-codex again", "-# Codex · gpt-6.3-astra\nBrief for @nova-codex: …"], "in order, without the bot's notes, and labelled messages kept");
 });
 
 test("without an outcome card, a quiet spell ends the report, so a brief at the start of a long turn isn't held up", async () => {

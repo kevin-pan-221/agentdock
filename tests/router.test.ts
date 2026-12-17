@@ -5,7 +5,7 @@ import { Access } from "../src/access.js";
 import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
 import type { AgentHost, HostTurn } from "../src/hosts/types.js";
-import { autoApproves, describeStep, MAX_HANDOFFS, otherAgentBots, Router, untilStopped } from "../src/router.js";
+import { agentLabel, autoApproves, describeStep, MAX_HANDOFFS, otherAgentBots, Router, untilStopped } from "../src/router.js";
 import { Store, type Agent } from "../src/store.js";
 
 const amysCodex: Agent = { id: "codex", ownerId: "amy", provider: "codex", name: "amy's Codex", model: null };
@@ -186,7 +186,7 @@ test("a ping runs the agent in its only project, with the thread so far as conte
   assert.match(h.voiced.join("\n"), /on it/);
   assert.match(h.card()?.data.description ?? "", /^\*\*amy's Codex\*\* · default model\nin `api`$/, "the card says who and where");
   assert.ok(h.voiced.includes("-# Reading auth.ts"), "the step shows in the thread");
-  assert.equal(h.voiced.filter((message) => message !== "-# Reading auth.ts").some((message) => message.includes("-#")), false, "the reply has no footer");
+  assert.equal(h.voiced.filter((message) => message !== "-# Reading auth.ts").some((message) => message.replace(/^-# amy's Codex\n/, "").includes("-#")), false, "the reply has no footer, only its label");
   // The first turn's outcome is a card of its own, posted after its reply (then the next turn's card).
   const cards = (h.sent as { embeds?: Card[] }[]).flatMap((message) => message.embeds ?? []).map((card) => card.data.title);
   assert.deepEqual(cards, ["Working", "Done", "Working"]);
@@ -377,7 +377,7 @@ test("raw <@name> mentions written by an agent are resolved too", async () => {
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   await h.settle();
   await h.settle();
-  assert.equal(h.voiced[0], "<@555>", "the first paragraph goes out on its own, resolved");
+  assert.equal(h.voiced[0], "-# amy's Codex\n<@555>", "the first paragraph goes out on its own, resolved");
   assert.match(h.voiced[1] ?? "", /^Security report/);
   assert.deepEqual(h.pinged, ["555"]);
 });
@@ -805,7 +805,7 @@ test("people the request mentions can be pinged by name or by the ID an agent co
   await h.settle();
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   for (let i = 0; i < 3; i++) await h.settle();
-  assert.match(h.voiced.join("\n"), /^<@314159265358979323> Question 1/);
+  assert.match(h.voiced.join("\n"), /^-# amy's Codex\n<@314159265358979323> Question 1/);
   assert.ok(h.pinged.includes("314159265358979323"));
 });
 
@@ -1301,4 +1301,21 @@ test("agents started by one message work at once: the first in the thread's fold
     ["codex:api", `claude:api@${h.thread.id}-claude`],
     "neither waits for the other",
   );
+});
+
+test("a reply's first message says which agent and model wrote it", async () => {
+  const h = harness(["api"]);
+  h.store.saveSession({ threadId: h.thread.id, agentId: "codex", project: "api", sessionId: null, status: "done", seenMessageId: null });
+  h.says.push("First paragraph.\n\nSecond paragraph.");
+  await h.ping("amy", "fix it");
+  await h.settle();
+  h.turns[0]!.handlers.onModel?.("gpt-6.3-astra");
+  h.turns[0]!.handlers.onText("\n\nThird paragraph.");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 4; i++) await h.settle();
+  const texts = h.voiced.filter((message) => /paragraph/.test(message));
+  assert.match(texts[0]!, /^-# amy's Codex\nFirst paragraph/, "a model not known yet isn't guessed");
+  assert.ok(texts.slice(1).every((message) => !message.startsWith("-# ")), "later messages of the reply aren't labelled");
+  assert.equal(agentLabel("Codex", "gpt-6.3-astra"), "Codex · gpt-6.3-astra");
+  assert.equal(agentLabel("Codex", "default model"), "Codex");
 });

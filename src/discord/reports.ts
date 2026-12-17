@@ -32,6 +32,6 @@ export async function collectReport(
     const lastAt = Math.max(first.createdTimestamp, ...pieces.map((piece) => piece.createdTimestamp));
     if (ended || now() - lastAt >= REPORT_QUIET_MS || now() - started >= MAX_WAIT_MS)
       // Its notes ("-# … waits for …") are about the bot, not part of what the agent said.
-      return { pieces: pieces.filter((piece) => piece.content.trim() && !piece.content.startsWith("-# ")), waitedMs: now() - started, ended };
+      return { pieces: pieces.filter((piece) => piece.content.split("\n").some((line) => line.trim() && !line.startsWith("-# "))), waitedMs: now() - started, ended };
   }
 }

@@ -53,6 +53,8 @@ const CONTEXT_CHARS = 12_000;
  * each other, or another bot's agents bringing them in), the chain waits for a person.
  */
 export const MAX_HANDOFFS = 25;
+/** What a card shows for a model nobody picked and the agent hasn't named yet. */
+const UNKNOWN_MODEL = "default model";
 /** A follow-up this soon after a turn starts, before any step, restarts the turn with both messages. */
 const RESTART_WITHIN_MS = 20_000;
 /** A thread's worktree unused this long is removed, if nothing in it is uncommitted. */
@@ -497,7 +499,7 @@ export class Router {
 
   /** The name of the model an agent uses when its owner hasn't picked one, as far as it's known. */
   private defaultModelName(agent: Agent): string {
-    return this.modelCache.get(agent.id)?.models.find((model) => model.isDefault)?.label ?? "default model";
+    return this.modelCache.get(agent.id)?.models.find((model) => model.isDefault)?.label ?? UNKNOWN_MODEL;
   }
 
   /**
@@ -1235,11 +1237,19 @@ export class Router {
     const prompt = `${session.sessionId ? withFiles : `${this.briefing(agent, thread, project)}\n\n${withFiles}`}${heard}`;
     /** Whether anything the agent said was heard in a voice call, so its card offers to skip it. */
     let heardInCall = false;
+    /** The model as the agent reports it once it starts, for the label on its messages. */
+    let modelName = model ?? this.defaultModelName(agent);
+    let labelled = false;
     const reply = new ChatReply(
       sink,
       1000,
-      // With several of this bot's agents in the thread, each message says whose it is.
-      (text) => `${this.store.sessions(thread.id).length > 1 ? `-# ${agent.name}\n` : ""}${toDiscord(withoutVoiceTags(text), { project: session.project === NO_DIRECTORY ? undefined : session.project, mentions: people.list })}`,
+      // A reply's first message says which agent and model wrote it; with several of this bot's
+      // agents in the thread, every message does.
+      (text) => {
+        const label = !labelled || this.store.sessions(thread.id).length > 1 ? `-# ${agentLabel(agent.name, modelName)}\n` : "";
+        labelled = true;
+        return `${label}${toDiscord(withoutVoiceTags(text), { project: session.project === NO_DIRECTORY ? undefined : session.project, mentions: people.list })}`;
+      },
       async (text) => {
         people.scan(text);
         for (const { line, voice } of spokenLines(agent.name, text)) {
@@ -1298,7 +1308,11 @@ export class Router {
       prompt,
       signal: turn.abort.signal,
       handlers: {
-        onModel: (name) => !over && card.model(name),
+        onModel: (name) => {
+          if (over) return;
+          modelName = name;
+          card.model(name);
+        },
         onText: (delta) => {
           if (over) return;
           firstWords ??= Date.now();
@@ -1556,4 +1570,9 @@ export function otherAgentBots(thread: Pick<AnyThreadChannel, "client" | "guild"
     .map((member) => `@${member.user.username}`)
     .sort()
     .slice(0, 10);
+}
+
+/** "Codex · gpt-6.3-astra", or just the agent's name while its model isn't known. */
+export function agentLabel(agent: string, model: string): string {
+  return model === UNKNOWN_MODEL || model === "default" ? agent : `${agent} · ${model}`;
 }
