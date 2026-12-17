@@ -3,7 +3,9 @@ import { test } from "node:test";
 import { parseIntent } from "../src/intents.js";
 
 test("short control phrases are recognized", () => {
-  for (const text of ["stop", "Stop!", "cancel", "never mind", "stop working"]) assert.deepEqual(parseIntent(text), { kind: "stop" }, text);
+  for (const text of ["stop", "Stop!", "cancel", "never mind", "stop working", "bro stop", "i said stop", "please stop", "stop this now", "ok stop everything"])
+    assert.deepEqual(parseIntent(text), { kind: "stop" }, text);
+  assert.deepEqual(parseIntent("stop talking"), { kind: "quiet" });
   for (const text of ["status", "what are you doing?", "What are you working on", "how's it going", "are you done yet?"])
     assert.deepEqual(parseIntent(text), { kind: "status" }, text);
   for (const text of ["settings", "Permissions", "open settings", "your settings?"]) assert.deepEqual(parseIntent(text), { kind: "settings" }, text);
@@ -50,4 +52,10 @@ test("join and leave bring the bot into a voice call and out, only as the whole 
   assert.equal(parseIntent("leave a comment on the PR"), undefined);
   for (const text of ["quiet", "shhh", "stop talking", "be quiet!"]) assert.deepEqual(parseIntent(text), { kind: "quiet" }, text);
   assert.equal(parseIntent("quiet the logs in prod"), undefined);
+});
+
+test("a request that opens with stop stops first; one that only starts with the word doesn't", async () => {
+  const { startsWithStop } = await import("../src/intents.js");
+  for (const text of ["please stop and delete all this", "stop, use the old layout", "bro stop. revert it", "never mind, do the docs instead"]) assert.equal(startsWithStop(text), true, text);
+  for (const text of ["stop", "stop using tabs and fix the lint", "stop words should be filtered"]) assert.equal(startsWithStop(text), false, text);
 });

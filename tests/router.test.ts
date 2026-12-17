@@ -503,7 +503,7 @@ test("agents on the same bot hand work to each other by @name, labelled, and rep
   assert.match(h.turns[3]!.prompt, /Amy's request, which you're working on:\nrefactor auth\n/, "the person's request stays the goal down the chain");
   assert.match(h.turns[1]!.prompt, /If this asks you to do something, mention @amy's Codex once when you've finished your part or can't/, "a helper reports back to whoever handed it the work");
   assert.match(h.turns[1]!.prompt, /Start with done, blocked \(on what\), looks wrong \(why\) or ran out, then give the branch and commit you pushed, the check you ran/, "a report says how it went, with evidence");
-  assert.match(h.turns[0]!.prompt, /count a report as done only when it names a commit \(pushed, from other people's agents\) and a check that passed/, "whoever hands out work trusts evidence, not claims");
+  assert.match(h.turns[0]!.prompt, /count a report as done only when it names a commit on that branch and a check that passed/, "whoever hands out work trusts evidence, not claims");
   assert.match(h.turns[0]!.prompt, /if the work doesn't split into independent parts, do it yourself and hand others a review or check instead/, "work that doesn't divide stays with one agent, and others review it");
   assert.match(h.turns[0]!.prompt, /share work with them through git: push a branch and name it, and pull theirs/, "other people's agents are on other machines");
   assert.match(h.turns[0]!.prompt, /written as a brief: what to do, why, what's known or already tried, and what to send back/, "agents are told to hand off with a brief");
@@ -1318,4 +1318,49 @@ test("a reply's first message says which agent and model wrote it", async () => 
   assert.ok(texts.slice(1).every((message) => !message.startsWith("-# ")), "later messages of the reply aren't labelled");
   assert.equal(agentLabel("Codex", "gpt-6.3-astra"), "Codex · gpt-6.3-astra");
   assert.equal(agentLabel("Codex", "default model"), "Codex");
+});
+
+test("a person's follow-up goes into a running turn when the agent can take one, and queues when it can't", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "build the thing");
+  await h.settle();
+  h.turns[0]!.handlers.onActivity("Running `npm test`");
+  const steered: string[] = [];
+  let accepts = true;
+  h.turns[0]!.handlers.steerable?.(async (text) => (steered.push(text), accepts));
+  await h.ping("bob", "use postgres instead", ["role"]);
+  assert.deepEqual(steered, ["(AgentDock: someone adds, while you work:) use postgres instead"]);
+  assert.ok(h.reactions.includes("use postgres instead:✅"));
+  assert.equal(h.logged.at(-1)?.event, "steered");
+  accepts = false;
+  await h.ping("bob", "and add an index", ["role"]);
+  assert.match(h.replies.at(-1) ?? "", /still on the last request/);
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  assert.equal(h.turns.length, 2);
+  assert.match(h.turns[1]!.prompt, /and add an index/);
+  assert.doesNotMatch(h.turns[1]!.prompt, /use postgres instead\n/);
+});
+
+test("'stop and …' stops the agent, drops what was waiting, and runs this next", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "build the thing");
+  await h.settle();
+  h.turns[0]!.handlers.onActivity("Running `npm test`");
+  await h.ping("bob", "also add a cache", ["role"]);
+  await h.ping("amy", "please stop and undo the last change");
+  assert.match(h.replies.at(-1) ?? "", /Stopping \*\*amy's Codex\*\* and dropping 1 waiting request; this goes to it next/);
+  assert.equal(h.turns[0]!.signal.aborted, true);
+  h.finishers[0]!({ status: "interrupted", sessionId: "s1" });
+  await h.settle();
+  assert.equal(h.turns.length, 2);
+  assert.match(h.turns[1]!.prompt, /please stop and undo the last change/);
+  assert.doesNotMatch(h.turns[1]!.prompt, /also add a cache/);
+});
+
+test("every agent is told the thread's one shared branch, the same name on every machine", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "build the thing");
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /lands on one shared branch: agentdock\/thread1\. .*git push origin HEAD:agentdock\/thread1/);
 });

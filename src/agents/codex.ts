@@ -336,6 +336,14 @@ export class CodexRunner implements AgentRunner {
         .then(({ turn }) => {
           turnId = turn.id;
           if (signal.aborted) interrupt();
+          handlers.steerable?.((text) =>
+            turnAbort.signal.aborted || signal.aborted
+              ? Promise.resolve(false)
+              : this.server.request("turn/steer", { threadId: thread, expectedTurnId: turn.id, input: [{ type: "text", text, text_elements: [] }] }).then(
+                  () => true,
+                  () => false,
+                ),
+          );
         })
         .catch((cause: unknown) =>
           finish({ status: "failed", sessionId: thread, error: cause instanceof Error ? cause.message : String(cause) }),

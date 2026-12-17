@@ -24,8 +24,17 @@ export type Intent =
 const NAME = String.raw`[\`"']?([\w][\w.-]*)[\`"']?`;
 const FOLDER = String.raw`(?:directory|folder|dir|repo|project)`;
 
+// "bro stop", "i said stop", "stop this now": what people type when an agent won't stop.
+const FILLER = String.raw`(?:(?:bro|ok(?:ay)?|yo|hey|pls|please|just|i said|no)[,!.]*\s+)*`;
+const STOP = String.raw`(?:stop|cancel|abort|halt|never ?mind)(?:\s+(?:it|that|this|working|everything|all|now|right now|pls|please|bro))*`;
+
+/** "stop, and …" or "please stop and …": stop first, then this is the next request. */
+export function startsWithStop(text: string): boolean {
+  return new RegExp(String.raw`^${FILLER}${STOP}\s*(?:[,.!;]+\s*(?:and\s+)?|\s+and\s+)\S`, "i").test(text.trim());
+}
+
 const PATTERNS: [RegExp, (match: RegExpMatchArray) => Intent][] = [
-  [/^(?:stop|cancel|abort|halt|never ?mind|stop (?:it|that|working))$/i, () => ({ kind: "stop" })],
+  [new RegExp(String.raw`^${FILLER}${STOP}[\s!.]*$`, "i"), () => ({ kind: "stop" })],
   [
     /^(?:thanks?(?: you)?(?: so much)?|thx|ty|tysm|ty ?vm|cheers|nice(?: work| job| one)?|great(?: work| job)?|good (?:job|work|bot)|well done|awesome|amazing|perfect|love it|lgtm|looks good(?: to me)?|🙏|❤️|👍|🎉)(?: [!.]*)?$/iu,
     () => ({ kind: "thanks" }),

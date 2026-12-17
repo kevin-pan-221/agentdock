@@ -33,7 +33,7 @@ import { threadSink } from "./discord/voices.js";
 import type { AgentHost } from "./hosts/types.js";
 import type { ApprovalRequest, ModelOption, Usage } from "./agents/types.js";
 import { SCREENSHOTS_SETTING, type Agent, type Session, type SessionStatus, type Store } from "./store.js";
-import { parseIntent, type Intent } from "./intents.js";
+import { parseIntent, startsWithStop, type Intent } from "./intents.js";
 import { directoryLabel, directoryQuestion, LISTED, NO_DIRECTORY, readDirectoryAnswer, resolveDirectory, takeDirectory } from "./directories.js";
 import { toDiscord } from "./discord/format.js";
 import { MemberNames } from "./discord/names.js";
@@ -86,6 +86,8 @@ interface ActiveTurn {
   started: number;
   steps: number;
   lastStep?: string;
+  /** Passes a person's follow-up into the running turn, for agents that can take one (Codex). */
+  steer?: (text: string) => Promise<boolean>;
 }
 
 /** A first ping that arrived before its agent knew which directory to use. */
@@ -215,6 +217,16 @@ export class Router {
     if (inThread && this.asking.has(`${inThread.id}:${agent.id}`) && (await this.answerDirectory(message, text, { agent }))) return;
     const intent = parseIntent(text);
     if (intent && (await this.control(message, agent, intent, inThread, requester))) return;
+    // "stop and undo that" from a person: stop now, then this is the next request, not one queued behind the work.
+    if (inThread && !message.author.bot && startsWithStop(text)) {
+      const dropped = this.stopAgent(agent, requester, inThread.id);
+      if (dropped !== undefined) {
+        this.dropCheckIns(inThread.id);
+        this.stopBriefs(inThread.id, agent.id);
+        this.log("stop", { thread: inThread.id, agent: agent.id, by: requester.id, stopped: true, dropped });
+        await message.reply({ content: `-# Stopping **${agent.name}**${droppedNote(dropped)}; this goes to it next.`, allowedMentions: NO_MENTIONS }).catch(() => {});
+      }
+    }
     // Say no here, before opening a thread that nothing would run in.
     const refusal = this.refusal(agent, requester);
     if (refusal) return void (await message.reply({ content: refusal, allowedMentions: NO_MENTIONS }).catch(() => {}));
@@ -310,16 +322,17 @@ export class Router {
       return true;
     }
     if (intent.kind === "stop") {
-      const stopped = this.stopAgent(agent, requester, thread?.id);
+      const dropped = this.stopAgent(agent, requester, thread?.id);
+      const stopped = dropped !== undefined;
       if (thread) {
         this.dropCheckIns(thread.id);
         this.stopBriefs(thread.id, agent.id);
       }
       const working = thread && this.active.get(`${thread.id}:${agent.id}`);
-      this.log("stop", { thread: thread?.id, agent: agent.id, by: requester.id, stopped });
+      this.log("stop", { thread: thread?.id, agent: agent.id, by: requester.id, stopped, dropped });
       await reply(
         stopped
-          ? `Stopping **${agent.name}**.`
+          ? `Stopping **${agent.name}**${droppedNote(dropped)}.`
           : working
             ? `**${agent.name}** is working for <@${working.userId}> here, and you're not on <@${agent.ownerId}>'s list for it, so you can't stop it.`
             : `**${agent.name}** isn't working on anything you can stop${thread ? " here" : ". Say stop in the thread where it's working"}.`,
@@ -423,17 +436,17 @@ export class Router {
     return inThread && this.access.canUse(requester.id, requester.member, agent.id);
   }
 
-  /** Stops one agent, in one thread or wherever this person may stop it. */
-  private stopAgent(agent: Agent, requester: Requester, threadId?: string): boolean {
-    let stopped = false;
+  /** Stops one agent, in one thread or wherever this person may stop it: how many waiting requests it dropped, or undefined if nothing stopped. */
+  private stopAgent(agent: Agent, requester: Requester, threadId?: string): number | undefined {
+    let dropped: number | undefined;
     for (const [key, turn] of this.active) {
       if (!key.endsWith(`:${agent.id}`) || (threadId && !key.startsWith(`${threadId}:`))) continue;
       if (!this.mayStop(agent, turn, requester, Boolean(threadId))) continue;
+      dropped = (dropped ?? 0) + turn.queue.length;
       turn.queue.length = 0;
       turn.abort.abort();
-      stopped = true;
     }
-    return stopped;
+    return dropped;
   }
 
   /** Stops the agents working in a thread that this person may stop; returns their names. */
@@ -444,11 +457,14 @@ export class Router {
       const agent = this.store.agent(session.agentId);
       if (!turn || !agent) continue;
       if (!this.mayStop(agent, turn, requester, true)) continue;
+      const dropped = turn.queue.length;
       turn.queue.length = 0;
       turn.abort.abort();
       this.stopBriefs(threadId, agent.id);
-      stopped.push(agent.name);
+      this.log("stop", { thread: threadId, agent: agent.id, by: requester.id, stopped: true, dropped });
+      stopped.push(`**${agent.name}**${droppedNote(dropped)}`);
     }
+    if (stopped.length) this.dropCheckIns(threadId);
     return stopped;
   }
 
@@ -628,7 +644,7 @@ export class Router {
     await this.begin(thread, agent, ping, reply, async (turn) => {
       await message.react("⏳").catch(() => {});
       // The first follow-up during a long turn hears why nothing happens yet; later ones just get ⏳.
-      if (turn.queue.length === 1)
+      if (turn.queue.length === 1 && !turn.abort.signal.aborted)
         await reply(
           `-# **${agent.name}** is still on the last request (${formatDuration(Date.now() - turn.started)}, ${turn.lastStep ?? "thinking"}). This goes to it as soon as that's done; say "${this.me()} stop" to interrupt instead.`,
         );
@@ -656,6 +672,13 @@ export class Router {
         turn.queue.push(ping);
         turn.abort.abort();
         await reply("-# Starting over with this included.");
+        return;
+      }
+      // A person's words reach an agent that can take them mid-turn now, not after the work they're about.
+      const steerable = turn.steer && !ping.from && !ping.directory && !turn.restarting && !turn.abort.signal.aborted && !ping.messages?.some((sent) => sent.attachments?.size);
+      if (steerable && (await turn.steer!(`(AgentDock: ${ping.messages?.[0]?.member?.displayName ?? "someone"} adds, while you work:) ${ping.text}`))) {
+        this.log("steered", { thread: thread.id, agent: agent.id, chars: ping.text.length, busyMs: Date.now() - turn.started });
+        void acknowledge(ping.messages);
         return;
       }
       turn.queue.push(ping);
@@ -809,19 +832,20 @@ export class Router {
       ...(project === NO_DIRECTORY ? ["There's no repository here: you're in an empty scratch folder."] : []),
       ...(this.store.setting(`worktree:${thread.id}`) === project
         ? [
-            `You're in this thread's own git worktree of ${project}, on branch agentdock/${thread.id}, because another thread was changing ${project} itself. It starts from that checkout's last commit, without its uncommitted changes or installed dependencies. Commit your work on this branch and say so; it reaches ${project} when someone merges or pushes it.`,
+            `You're in this thread's own git worktree of ${project}, on branch agentdock/${thread.id}, because another thread was changing ${project} itself. It starts from that checkout's last commit, without its uncommitted changes or installed dependencies. Commit your work on this branch; it reaches the thread's shared branch as below.`,
           ]
         : []),
       ...(this.store.setting(`worktree:${thread.id}-${agent.id}`) === project
         ? [
-            `You're in your own git worktree of ${project}, on branch agentdock/${thread.id}-${agent.id}, because you were handed work at the same time as other agents on this bot, who each have their own. It starts from the thread's last commit, without uncommitted changes or installed dependencies. Commit your work on this branch and name it when you report; whoever handed you the work merges it.`,
+            `You're in your own git worktree of ${project}, on branch agentdock/${thread.id}-${agent.id}, because you were handed work at the same time as other agents on this bot, who each have their own. It starts from the thread's last commit, without uncommitted changes or installed dependencies. Commit your work on this branch, then bring it to the thread's shared branch as below.`,
           ]
         : []),
       ...(allows === "read" ? ["You can only read here, with no commands or file changes, so say so rather than trying."] : []),
       `Other agents you can work with: ${siblings.length ? `${siblings.join(", ")} on this bot, sharing this machine; and ` : ""}other people's, ${others.length ? `like ${others.join(", ")}` : "like @amy-agents"}.`,
       "Other people's agents run on their own machines with their own copy of the repository, so share work with them through git: push a branch and name it, and pull theirs. Never point them at files on yours.",
+      ...(project === NO_DIRECTORY ? [] : [sharedBranchRule(thread.id)]),
       ...(project === NO_DIRECTORY ? [] : ["When you first brief one, add repo:owner/name (this repository's GitHub name) to the brief, so its machine works in its own copy, or clones one."]),
-      "Mentioning an agent starts it working on your whole reply, so mention one only to hand it work, written as a brief: what to do, why, what's known or already tried, and what to send back. Give each a distinct part, and if the work doesn't split into independent parts, do it yourself and hand others a review or check instead. Agents on this bot work in your folder, one after another, when you hand to one; when you hand to several in one reply, each works at the same time in its own worktree off your last commit, so commit what they need first, and their branches are in your repository to merge. Other people's agents push theirs to a branch of their own off yours. If you hand out work, you own the result: name the branch where it lands, merge theirs into it, and for code count a report as done only when it names a commit (pushed, from other people's agents) and a check that passed. Finish with one summary for the person.",
+      "Mentioning an agent starts it working on your whole reply, so mention one only to hand it work, written as a brief: what to do, why, what's known or already tried, and what to send back. Give each a distinct part, and if the work doesn't split into independent parts, do it yourself and hand others a review or check instead. Agents on this bot work in your folder, one after another, when you hand to one; when you hand to several in one reply, each works at the same time in its own worktree off your last commit, so commit what they need first, and their branches are in your repository to merge. Everyone's work lands on the thread's shared branch. If you hand out work, you own the result: check what lands there, and for code count a report as done only when it names a commit on that branch and a check that passed. Finish with one summary for the person.",
       'Never mention one to notify, copy in, thank, sign off or stand down: agents only work when mentioned, so one stops when you stop mentioning it. To interrupt one that\'s working, send "@name stop" as a message on its own.]',
     ].join(" ");
   }
@@ -1308,6 +1332,9 @@ export class Router {
       prompt,
       signal: turn.abort.signal,
       handlers: {
+        steerable: (send) => {
+          if (!over) turn.steer = send;
+        },
         onModel: (name) => {
           if (over) return;
           modelName = name;
@@ -1497,6 +1524,19 @@ function escapeRegExp(text: string): string {
 }
 
 /** ✅ on each message a turn is answering, replacing the ⏳ it got while it waited in the queue. */
+/**
+ * Every bot's agents in a thread, on any machine, work toward one branch named after the thread,
+ * so the work can't scatter across branches and private clones that someone then has to merge.
+ */
+export function sharedBranchRule(threadId: string): string {
+  const branch = `agentdock/${threadId}`;
+  return `This thread's work, from every agent on every machine, lands on one shared branch: ${branch}. Work in the folder you're given; don't clone or copy the repository elsewhere, and don't make up other branch names to push. When a part is done and checked, rebase it onto origin/${branch} (or start that branch from the default branch if it isn't on the remote yet), push it with git push origin HEAD:${branch}, and name the commit. If the repository has no remote, commit and name your branch instead.`;
+}
+
+function droppedNote(dropped: number | undefined): string {
+  return dropped ? ` and dropping ${dropped} waiting request${dropped === 1 ? "" : "s"}` : "";
+}
+
 async function acknowledge(messages: Message[] | undefined) {
   for (const message of messages ?? []) {
     const waiting = message.reactions?.cache.get("⏳");

@@ -33,10 +33,11 @@ So agents can push without a password prompt, sign in to GitHub once with `gh au
 - **Pick an agent:** `@nova-claude …` or `codex: …`.
 - **Directory:** add `dir:web`, or `repo:owner/web` to clone it if needed. Otherwise the bot asks.
 - **Parallel threads:** threads in different directories run at once. When a thread starts on a git repo another thread is changing, it gets its own worktree on branch `agentdock/<thread id>` instead of waiting; merge or push that branch to bring the work back. Worktrees live in `~/.agentdock/worktrees`; one unused for 3 days is removed unless it has uncommitted changes, and comes back from its branch if the thread does.
-- **Several agents:** `@nova-codex work with @amy-antigravity on this`. The first named leads, splits the work and gives you one summary. Your bot's agents asked in one message, or handed parts in one reply, work at the same time: the first in the thread's folder, the others each in a worktree on branch `agentdock/<thread id>-<agent>`; helpers on other machines push to their own branches.
+- **Several agents:** `@nova-codex work with @amy-antigravity on this`. The first named leads, splits the work and gives you one summary. Your bot's agents asked in one message, or handed parts in one reply, work at the same time: the first in the thread's folder, the others each in a worktree on branch `agentdock/<thread id>-<agent>`. Every agent in the thread, on every machine, brings finished work to one shared branch, `agentdock/<thread id>`.
 - **Approvals:** reply `yes`, `no` or `always`.
 - **Voice:** say `join` while you're in a voice channel, and the bot reads out agents' questions and approvals and says when one can't finish. Agents speak up themselves when they have something worth hearing, or when you ask them to: what they say aloud starts with 🔊 in the thread. Each agent has its own voice. Answer in the thread. `quiet` cuts off what it's saying; `leave` sends it away. Works as is on macOS; on Linux, install `espeak-ng`. For natural voices in about 50 languages, run `agentdock install piper` (needs Python 3): it runs on your machine, and each line is spoken in its own language.
-- **Also:** `stop`, `status`, `settings`, `switch directory`, and files attached to a request.
+- **While an agent works:** what you say to Codex reaches it mid-turn; other agents get it when they finish. Mention the bot without naming an agent and a free one takes it. `stop` (on its own in a thread, or `@bot stop`) also drops what was waiting; `stop and …` makes that the next request.
+- **Also:** `status`, `settings`, `switch directory`, and files attached to a request.
 
 ## Settings
 

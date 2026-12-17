@@ -288,6 +288,12 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
           const answered = repliedTo ? await prompts.answer(message, true) : (await prompts.answer(message)) || (await router.answerDirectory(message));
           if (answered) return;
         }
+        // A plain "stop" in a thread stops this bot's agents there, as "@bot stop" does.
+        if (!mentioned && !to.tokens.length && message.channel.isThread() && parseIntent(message.content)?.kind === "stop") {
+          const stopped = router.stop(message.channelId, { id: message.author.id, member: message.member });
+          if (stopped.length) await message.reply({ content: `Stopping ${stopped.join(", ")}.`, allowedMentions: { parse: [] } }).catch(() => {});
+          return;
+        }
         if (!mentioned) return;
         requester = { id: message.author.id, member: message.member };
         const intent = parseIntent(readableRequest(message.content, new Set(to.tokens), () => undefined));
@@ -359,7 +365,19 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     // Named agents are asked even when off, so they can say so; otherwise an agent that's on answers.
     const fallback = answeringAgent(store, message.channelId);
     if (!chosen.length && !fallback) return void (await message.reply("All of my agents are turned off right now. My owner can turn one on with `/agents enable`."));
-    const targets = chosen.length ? chosen : [fallback!];
+    let targets = chosen.length ? chosen : [fallback!];
+    // A person mentioning the bot without naming an agent gets one that's free here, not a turn queued behind the busy one.
+    let rerouted = false;
+    if (!chosen.length && !message.author.bot && message.channel.isThread() && !parseIntent(text) && router.busyIn(fallback!).includes(message.channelId)) {
+      const idle = agents.find((agent) => !store.agentOff(agent.id) && access.canUse(requester.id, requester.member, agent.id) && !router.busyIn(agent).includes(message.channelId));
+      if (idle) {
+        targets = [idle];
+        rerouted = true;
+        await message
+          .reply({ content: `-# **${fallback!.name}** is busy, so **${idle.name}** takes this. To wait for ${fallback!.name} instead, start with \`${fallback!.provider}:\`.`, allowedMentions: { parse: [] } })
+          .catch(() => {});
+      }
+    }
     // Every agent named in the message works in the same thread, opened once.
     let opening: Promise<AnyThreadChannel> | undefined;
     const thread = () =>
@@ -375,7 +393,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       const own = new Set([`<@${client.user!.id}>`, ...(role ? [`<@&${role.id}>`] : [])]);
       if (lead && !own.has(lead)) await joinAndWait(message, agent, mentionName(message, lead) ?? "the first agent named", text, requester, thread);
       // Agents started by one message work at once: the first in the thread's folder, the rest in worktrees.
-      else await router.handle(message, agent, `${text}${lead ? teamNote(team!, own, (token) => mentionName(message, token)) : ""}`, index ? { ...requester, alongside: true } : requester, thread);
+      else await router.handle(message, agent, `${text}${lead ? teamNote(team!, own, (token) => mentionName(message, token)) : ""}`, index || rerouted ? { ...requester, alongside: true } : requester, thread);
     }
   }
 
