@@ -43,6 +43,7 @@ import { Projects } from "./projects.js";
 import { labelledFor, MAX_HANDOFFS, Router, type Requester } from "./router.js";
 import { registerSecret } from "./secrets.js";
 import { Store, type Agent } from "./store.js";
+import { joinTeam, SUPERVISED_FROM, type Tagged } from "./team.js";
 
 export interface BotSettings {
   token: string;
@@ -242,7 +243,10 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   });
 
   client.on(Events.MessageCreate, async (message) => {
-    if (!message.guild || !client.user || message.author.id === client.user.id || message.webhookId) return;
+    if (!message.guild || !client.user || message.webhookId) return;
+    // Every message counts here, this bot's own included: its agents bring others in too.
+    if (message.channel.isThread()) await countTeam(message, message.channel).catch((error: unknown) => console.error("Counting the team failed", error));
+    if (message.author.id === client.user.id) return;
     // An agent @name no bot here holds yet, as far as this bot knows: its bot may be new here.
     const unplaced = message.mentions.roles.some((role) => !role.tags?.botId && isAliasName(role.name) && !aliases.agentFor(role.guild.id, role.id) && !aliasBot(role.guild, role));
     if (unplaced) await refreshBots(message.guild);
@@ -299,6 +303,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         const intent = parseIntent(readableRequest(message.content, new Set(to.tokens), () => undefined));
         // "@me settings" or "@nova-codex settings": anyone may ask; the panel shows each person what's theirs to see.
         if (intent?.kind === "settings") return void (await panel.offer(message, named.length === 1 ? named[0] : undefined));
+        if (intent?.kind === "supervise" && to.tokens.length < 2) return void (await takeOver(message, named[0]));
         if (intent?.kind === "join" || intent?.kind === "leave" || intent?.kind === "quiet") return void (await voiceCommand(message, intent.kind));
       }
       // Turned away only when no agent is open to them; which agent they may use is checked per agent.
@@ -381,8 +386,9 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     // Every agent named in the message works in the same thread, opened once.
     let opening: Promise<AnyThreadChannel> | undefined;
     const thread = () =>
-      (opening ??= threadFor(message, takeDirectory(text).text).then((opened) => {
+      (opening ??= threadFor(message, takeDirectory(text).text).then(async (opened) => {
         if (chosen[0]) store.setSetting(`agent:${opened.id}`, chosen[0].id);
+        await countTeam(message, opened, true).catch((error: unknown) => console.error("Counting the team failed", error));
         return opened;
       }));
     // With several agents @mentioned, the first named leads; the rest join and wait for it to hand
@@ -395,6 +401,72 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       // Agents started by one message work at once: the first in the thread's folder, the rest in worktrees.
       else await router.handle(message, agent, `${text}${lead ? teamNote(team!, own, (token) => mentionName(message, token)) : ""}`, index || rerouted ? { ...requester, alongside: true } : requester, thread);
     }
+  }
+
+  /** The agents a message tags, by @name; one tagged as just its bot is this bot's answering agent, or unknown on another's. */
+  function tagged(message: Message, threadId: string): Tagged[] {
+    const guild = message.guild!;
+    return addressing(message).tokens.map((token) => {
+      const role = message.mentions.roles.get(/^<@&(\d+)>$/.exec(token)?.[1] ?? "");
+      const bot = role ? (role.tags?.botId ?? (aliases.agentFor(guild.id, role.id) ? client.user!.id : aliasBot(guild, role))!) : /\d+/.exec(token)![0];
+      const botName = message.mentions.users.get(bot)?.username ?? guild.members.cache.get(bot)?.user.username ?? "another bot";
+      if (role && !role.tags?.botId) return { name: role.name, bot: botName, botAgents: [], unnamed: false };
+      if (bot === client.user!.id) {
+        const agent = answeringAgent(store, threadId);
+        return { name: agent ? agentName(guild, agent) : botName, bot: botName, botAgents: store.agents().map((own) => agentName(guild, own)), unnamed: true };
+      }
+      const botAgents = guild.roles.cache.filter((other) => isAliasName(other.name) && aliasBot(guild, other) === bot).map((other) => other.name);
+      return { name: botName, bot: botName, botAgents, unnamed: true };
+    });
+  }
+
+  const agentName = (guild: Guild, agent: Agent) => aliases.role(guild.id, agent.id)?.name ?? agent.name;
+
+  /**
+   * Keeps the list of agents tagged in a thread, on the bot whose agent was tagged first. The
+   * third makes that first one the supervisor; the list goes in the thread's shared note.
+   * `opening`: the request the thread was opened for, so nobody came before it.
+   */
+  async function countTeam(message: Message, thread: AnyThreadChannel, opening = false) {
+    if (message.author.bot && message.author.id !== client.user!.id) router.noteArrived(thread, message);
+    const key = `team:${thread.id}`;
+    const joining = tagged(message, thread.id);
+    const before = store.setting(key);
+    if (!joining.length || before === "[]") return;
+    if (before === undefined) {
+      // Only a person's tag starts a team, and only the first agent's bot keeps it.
+      if (message.author.bot || !mineFirst(message)) return;
+      const earlier = opening ? undefined : await thread.messages.fetch({ limit: 100, before: message.id }).catch(() => undefined);
+      if (earlier?.some((other) => other.author.bot)) return void store.setSetting(key, "[]");
+    }
+    const team = before ? (JSON.parse(before) as string[]) : [];
+    const now = joinTeam(team, joining);
+    if (now.join() === team.join()) return;
+    store.setSetting(key, JSON.stringify(now));
+    const supervisor = router.supervisor(thread.id) ?? store.agents().find((agent) => agentName(thread.guild, agent) === now[0]);
+    if (supervisor && (now.length >= SUPERVISED_FROM || router.supervisor(thread.id))) await router.supervise(thread, supervisor, now);
+  }
+
+  function mineFirst(message: Message): boolean {
+    const { tokens, mine } = addressing(message);
+    return tokens[0] !== undefined && tokens[0] === mine[0];
+  }
+
+  /** "@nova-codex take over": a person picks the thread's supervisor, who carries on with the note as it is. */
+  async function takeOver(message: Message, named?: Agent) {
+    const say = (content: string) => message.reply({ content, allowedMentions: { parse: [] } }).catch(() => {});
+    const thread = message.channel;
+    if (!thread.isThread()) return say("Say that in the thread it should supervise.");
+    const agent = named ?? answeringAgent(store, thread.id);
+    if (!agent || store.agentOff(agent.id) || !access.canUse(message.author.id, message.member, agent.id)) return say(`${agent ? `**${agent.name}**` : "My agent"} isn't available to you here.`);
+    // Whoever worked here before: the old note's team, else the agents tagged lately.
+    const recent = [...((await thread.messages.fetch({ limit: 100 }).catch(() => null))?.values() ?? [])].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+    const team = (await router.teamIn(thread)) ?? recent.reduce((found, other) => joinTeam(found, tagged(other, thread.id)), [] as string[]);
+    const name = agentName(thread.guild, agent);
+    const now = [name, ...team.filter((other) => other !== name)];
+    store.setSetting(`team:${thread.id}`, JSON.stringify(now));
+    await router.supervise(thread, agent, now);
+    return say(`**${agent.name}** supervises this thread now, and keeps its shared note.`);
   }
 
   /** A helper agent joins the task's thread and says who it's waiting for; the lead's brief starts it. */

@@ -94,7 +94,15 @@ function harness(
       },
     },
     lastMessageId: "500",
-    messages: { fetch: async () => history },
+    // Like Discord: one message by ID, or a page of the latest ones before an ID.
+    messages: {
+      fetch: async (options?: { message?: string; before?: string; limit?: number }) => {
+        if (options?.message) return history.get(options.message);
+        const before = [...history.values()].filter((message) => !options?.before || BigInt((message as { id: string }).id) < BigInt(options.before));
+        const latest = before.sort((a, b) => Number((b as { id: string }).id) - Number((a as { id: string }).id)).slice(0, options?.limit);
+        return new Map(latest.map((message) => [(message as { id: string }).id, message]));
+      },
+    },
     // Agent replies are plain messages that may ping; notes, pickers and cards never ping this way.
     send: async (message: { content: string; components?: unknown[]; embeds?: unknown[]; files?: { name: string }[]; allowedMentions?: { users?: string[]; roles?: string[] } }) => {
       uploaded.push(...(message.files ?? []).map((file) => file.name));
@@ -1439,4 +1447,101 @@ test("every agent is told the thread's one shared branch, the same name on every
   await h.ping("amy", "build the thing");
   await h.settle();
   assert.match(h.turns[0]!.prompt, /lands on one shared branch: agentdock\/thread1\. .*git push origin HEAD:agentdock\/thread1/);
+});
+
+test("the background looks past agents' progress lines to find what people said", async () => {
+  const h = harness(["api"]);
+  h.history.clear();
+  const post = (id: number, content: string, bot: boolean) =>
+    h.history.set(String(id), { id: String(id), content, cleanContent: content, author: { id: bot ? "bot-rob" : "bob", bot, displayName: bot ? "rob-agents" : "Bob" }, createdTimestamp: id });
+  post(1000, "use the blue button", false);
+  for (let id = 1001; id < 1250; id++) post(id, "-# Running tests\n-# Reading app.ts", true);
+  h.nextRequestId(2000);
+  await h.ping("amy", "carry on");
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /Bob: use the blue button\n/);
+  assert.doesNotMatch(h.turns[0]!.prompt, /Reading app\.ts/);
+});
+
+/** A thread whose bot messages can be edited and read back, as the shared note needs. */
+function withNote() {
+  const h = harness(["api"], { aliases: { codex: { id: "60", name: "amy-codex" }, claude: { id: "61", name: "amy-claude" } } });
+  h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
+  const thread = h.thread as unknown as { client: unknown; send: (message: { content: string; embeds?: unknown[] }) => Promise<{ id: string }> };
+  thread.client = { user: { id: "999" } };
+  const pinned: string[] = [];
+  const send = thread.send;
+  thread.send = async (message) => {
+    const sent = await send(message);
+    if (!message.content?.startsWith("📋")) return sent;
+    const note = { id: sent.id, content: message.content, cleanContent: message.content, author: { id: "999", bot: true, displayName: "amy's bot" }, createdTimestamp: Number(sent.id), edit: async (to: { content: string }) => void (note.content = to.content), pin: async () => void pinned.push(sent.id) };
+    h.history.set(sent.id, note);
+    return note;
+  };
+  const note = () => [...h.history.values()].map((message) => (message as { content: string }).content).filter((content) => content.startsWith("📋"));
+  return { h, note, pinned, inThread: h.thread as never };
+}
+
+test("the supervisor's reply updates the shared note, and only a change reaches the other agents", async () => {
+  const { h, note, pinned, inThread } = withNote();
+  await h.router.supervise(inThread, h.store.agent("codex")!, ["amy-codex", "amy-claude", "rob-claude"]);
+  assert.equal(note().length, 1);
+  assert.match(note()[0]!, /👑 \*\*@amy-codex\*\* · supervisor\n├ @amy-claude\n└ @rob-claude\nNothing recorded yet\./);
+  assert.equal(pinned.length, 1);
+
+  h.nextRequestId(700);
+  h.says.push("On it.\n\n[note]\nGoal: a cooking game\nStack: Unity\n[/note]\n\nStarting now.");
+  await h.ping("amy", "make a game");
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /You're this thread's supervisor\. .*Under it: @amy-claude, @rob-claude\.\nNothing recorded yet\./s);
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 6; i++) await h.settle();
+  assert.equal(note().length, 1, "edited, not posted again");
+  assert.match(note()[0]!, /└ @rob-claude\nGoal: a cooking game\nStack: Unity\n-# Only the supervisor/);
+  const said = h.voiced.join("\n");
+  assert.match(said, /^-# amy's Codex · supervisor\nOn it\./);
+  assert.match(said, /Starting now\./);
+  assert.doesNotMatch(said, /\[\/?note\]|Stack: Unity/);
+
+  // Its own change isn't repeated to it; another agent gets the note, then only when it changes.
+  await h.ping("amy", "and sound");
+  await h.settle();
+  assert.doesNotMatch(h.turns[1]!.prompt, /Stack: Unity/);
+  h.finishers[1]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 6; i++) await h.settle();
+  const askClaude = async (id: string) => {
+    const message = { id, author: { id: "amy" }, member: { roles: ["role"] }, channel: h.thread, mentions: { users: new Map() }, reply: async () => {}, react: async () => {}, reactions: { cache: new Map() } } as unknown as Message;
+    await h.router.handle(message, h.store.agent("claude")!, "check the menu", { id: "amy", member: { roles: ["role"] } as never }, async () => inThread);
+    await h.settle();
+    h.finishers.at(-1)!({ status: "completed", sessionId: "c1" });
+    for (let i = 0; i < 6; i++) await h.settle();
+    return h.turns.at(-1)!.prompt;
+  };
+  assert.match(await askClaude("800"), /kept by its supervisor.*\nSupervisor: @amy-codex\. Under it: @amy-claude, @rob-claude\.\nGoal: a cooking game\nStack: Unity\n/);
+  assert.doesNotMatch(await askClaude("801"), /Stack: Unity/);
+});
+
+test("when another bot's agent takes over, this one stops supervising and its note points there", async () => {
+  const { h, note, inThread } = withNote();
+  const { noteContent } = await import("../src/team.js");
+  await h.router.supervise(inThread, h.store.agent("codex")!, ["amy-codex", "amy-claude", "rob-claude"]);
+  const mine = [...h.history.values()].find((message) => (message as { content: string }).content.startsWith("📋")) as { content: string };
+  const taken = { id: "900", content: noteContent({ team: ["rob-claude", "amy-codex"], body: "Goal: a cooking game" }), author: { id: "bot-rob", bot: true, displayName: "rob-agents" }, createdTimestamp: 900 };
+  h.history.set("900", { ...taken, cleanContent: taken.content });
+  const fetch = h.thread.messages.fetch;
+  h.thread.messages.fetch = async (options) => (typeof options === "string" ? h.history.get(options) : fetch(options));
+  h.router.noteArrived(inThread, taken as unknown as Message);
+  await h.settle();
+  assert.equal(h.router.supervisor("thread1"), undefined);
+  assert.equal(mine.content, "-# @rob-claude supervises now, and keeps the shared note.");
+  assert.equal(note().length, 1);
+  h.nextRequestId(1000);
+  h.says.push("[note]\nmine now\n[/note]");
+  await h.ping("amy", "go on");
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /Supervisor: @rob-claude/);
+  assert.doesNotMatch(h.turns[0]!.prompt, /You're this thread's supervisor/);
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  for (let i = 0; i < 6; i++) await h.settle();
+  assert.match(note()[0]!, /Goal: a cooking game/, "only the supervisor changes the note");
 });

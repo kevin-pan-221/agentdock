@@ -56,7 +56,7 @@ const SETTINGS_FILE = join(HOME, "bot.json");
 
 /**
  * What the bot needs in a server: read and answer (files the agents post included), in threads it
- * starts, plus Manage Roles for the @name role it gives each agent, Manage Channels to create the
+ * starts, pinning a thread's shared note, plus Manage Roles for the @name role it gives each agent, Manage Channels to create the
  * shared #tasks and #alerts when a server has none, and Manage Webhooks for the webhook GitHub
  * posts instant alerts through. It only touches roles, channels and webhooks it made. Nothing else
  * administrative.
@@ -67,6 +67,7 @@ export const BOT_PERMISSIONS = [
   PermissionFlagsBits.SendMessagesInThreads,
   PermissionFlagsBits.CreatePublicThreads,
   PermissionFlagsBits.ReadMessageHistory,
+  PermissionFlagsBits.PinMessages,
   PermissionFlagsBits.EmbedLinks,
   PermissionFlagsBits.AttachFiles,
   PermissionFlagsBits.Connect,

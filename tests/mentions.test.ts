@@ -62,13 +62,14 @@ test("a message addresses an agent when it mentions a bot or an agent's @name, o
 
 test("the lead of several @mentioned agents is told the others wait for its brief", async () => {
   const { teamNote } = await import("../src/discord/mentions.js");
-  const names: Record<string, string> = { "<@&1>": "@nova-antigravity", "<@&2>": "@robin-antigravity" };
+  const names: Record<string, string> = { "<@&1>": "@nova-antigravity", "<@&2>": "@robin-antigravity", "<@&3>": "@lee-codex" };
   const name = (token: string) => names[token];
-  const team = ["<@&1>", "<@&2>"];
+  const team = ["<@&1>", "<@&2>", "<@&3>"];
   assert.equal(
     teamNote(team, new Set(["<@&1>"]), name),
-    "\n\n(Also asked: @robin-antigravity. You lead, and they wait for you: start your reply by mentioning each with a distinct part (what to do, why, what's known or tried, what to send back), sized to the job: for a project, a whole area each, after a short note of shared decisions. Then do your own share, kept small on a project so you stay free to lead. If the work doesn't split into independent parts, do it yourself and give them a review or check instead. You own the result: everyone's work lands on the thread's shared branch, so count a part done once its report names a commit there and a passing check, and finish with one summary for the person. Ask for the same work twice only to verify it.)",
+    "\n\n(Also asked: @robin-antigravity, @lee-codex. You lead, and they wait for you: start your reply by mentioning each with a distinct part (what to do, why, what's known or tried, what to send back), sized to the job: for a project, a whole area each, after a short note of shared decisions. Then do your own share, kept small on a project so you stay free to lead. If the work doesn't split into independent parts, do it yourself and give them a review or check instead. You own the result: everyone's work lands on the thread's shared branch, so count a part done once its report names a commit there and a passing check, and finish with one summary for the person. Ask for the same work twice only to verify it.)",
   );
+  assert.match(teamNote(team.slice(0, 2), new Set(["<@&1>"]), name), /Also asked: @robin-antigravity\. You two work as equals, with no supervisor\./, "two agents have no lead");
   assert.equal(teamNote(team, new Set(["<@&2>"]), name), "", "a helper starts from the lead's brief instead");
   assert.equal(teamNote(["<@&1>"], new Set(["<@&1>"]), name), "", "alone, nothing to add");
 });
