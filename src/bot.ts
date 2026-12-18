@@ -28,9 +28,9 @@ import { Alerts, RepoWatcher } from "./alerts.js";
 import { aliasBot, Aliases, isAliasName, loadBots } from "./discord/aliases.js";
 import { channelDeleted, ensureSharedChannels, sharedChannel } from "./discord/channels.js";
 import { addressedIn, addressesAgent, readableRequest, readTaskNote, taskNote, teamNote, threadTitle } from "./discord/mentions.js";
-import { COMMANDS, handleAutocomplete, handleCommand, type CommandContext } from "./discord/commands.js";
+import { COMMANDS, handleAutocomplete, handleCommand, stopTurn, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
-import { SKIP_PREFIX } from "./discord/card.js";
+import { SKIP_PREFIX, STOP_PREFIX } from "./discord/card.js";
 import { Teams } from "./discord/teams.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
 import { Prompts } from "./discord/prompts.js";
@@ -236,6 +236,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     try {
       if ((await prompts.handle(interaction)) || (await panel.handle(interaction)) || (await router.handlePicker(interaction))) return;
       if (interaction.isButton() && interaction.customId.startsWith(SKIP_PREFIX)) return void (await skipSpeech(interaction));
+      if (interaction.isButton() && interaction.customId.startsWith(STOP_PREFIX)) return void (await stopTurn(interaction, router));
       if (interaction.isAutocomplete()) await handleAutocomplete(interaction, context);
       else if (interaction.isChatInputCommand()) await handleCommand(interaction, context, panel);
     } catch (error) {

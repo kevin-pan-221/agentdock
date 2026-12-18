@@ -463,13 +463,13 @@ export class Router {
     return dropped;
   }
 
-  /** Stops the agents working in a thread that this person may stop; returns their names. */
-  stop(threadId: string, requester: Requester): string[] {
+  /** Stops the agents working in a thread that this person may stop, or just the turn `only` names (see `turnId`); returns their names. */
+  stop(threadId: string, requester: Requester, only?: string): string[] {
     const stopped: string[] = [];
     for (const session of this.store.sessions(threadId)) {
       const turn = this.active.get(`${threadId}:${session.agentId}`);
       const agent = this.store.agent(session.agentId);
-      if (!turn || !agent) continue;
+      if (!turn || !agent || (only && only !== turnId(agent, turn))) continue;
       if (!this.mayStop(agent, turn, requester, true)) continue;
       const dropped = turn.queue.length;
       turn.queue.length = 0;
@@ -1249,12 +1249,16 @@ export class Router {
       // Work another person's agent handed over: the card answers its brief, so that agent's bot
       // can tell which of its briefs this report is for.
       replyTo: ping.from && ping.messages?.[0]?.author?.bot ? ping.messageId : undefined,
+      turnId: turnId(agent, turn),
     });
     // The card posts while the context loads; it's up before the agent can say anything.
-    const [asked, known, files, , forName] = await Promise.all([
+    const [asked, known, { files, changed }, , forName] = await Promise.all([
       this.withContext(thread, agent, session, ping),
       this.mentionables(thread, agent, ping.userId, [...new Set((ping.messages ?? []).flatMap((message) => [...(message.mentions?.users.keys() ?? [])]))]),
-      attached.length ? host.saveAttachments(workIn, attached) : { saved: [], problems: [] },
+      (attached.length ? host.saveAttachments(workIn, attached) : Promise.resolve({ saved: [], problems: [] })).then(async (files) => ({
+        files,
+        changed: this.access.level === "read" ? undefined : await host.trackChanges?.(workIn),
+      })),
       card.start(),
       thread.guild.members.fetch(ping.userId).then((member) => member.displayName, () => undefined),
     ]);
@@ -1421,6 +1425,7 @@ export class Router {
     });
     const result = await untilStopped(working, turn.abort.signal, STOP_GRACE_MS, { status: "interrupted", sessionId: session.sessionId });
     over = true;
+    const changes = changed?.();
     // The note is up to date before anyone this reply mentions starts on its work.
     if (tap) {
       reply.append(tap.end());
@@ -1443,7 +1448,7 @@ export class Router {
     }
     // A turn restarted by a follow-up just makes way for the next one, with no outcome to show.
     if (turn.restarting) await card.discard();
-    else await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took, heardInCall ? agent.name : undefined);
+    else await card.end(result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed", took, { spoke: heardInCall ? agent.name : undefined, changes: await changes });
     // A stop is someone's own doing, so only finishing and failing are said aloud.
     if (!turn.restarting && result.status === "failed") this.onSpeak?.(thread.guildId, spokenFailure(agent.name, project), agent.name);
     this.active.delete(key);
@@ -1704,6 +1709,11 @@ function escapeRegExp(text: string): string {
 export function sharedBranchRule(threadId: string): string {
   const branch = `agentdock/${threadId}`;
   return `This thread's work, from every agent on every machine, lands on one shared branch: ${branch}. Work in the folder you're given; don't clone or copy the repository elsewhere, and don't make up other branch names to push. When a part is done and checked, rebase it onto origin/${branch} (or start that branch from the default branch if it isn't on the remote yet), push it with git push origin HEAD:${branch}, and name the commit. If the repository has no remote, commit and name your branch instead.`;
+}
+
+/** Names one turn, so a Stop button left on an old card can't stop a later one. */
+function turnId(agent: Agent, turn: ActiveTurn): string {
+  return `${agent.id}:${turn.started}`;
 }
 
 function droppedNote(dropped: number | undefined): string {

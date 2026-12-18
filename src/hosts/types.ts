@@ -1,4 +1,5 @@
 import type { Ceiling, Effort, ModelOption, Provider, TurnHandlers, TurnResult, Usage } from "../agents/types.js";
+import type { Changes } from "../changes.js";
 import type { Attachment } from "../files.js";
 
 export interface HostTurn {
@@ -43,5 +44,7 @@ export interface AgentHost {
    * `worktree` call brings it back at the same path. Returns why it was kept, if it was.
    */
   removeWorktree?(project: string, threadId: string): Promise<string | undefined>;
+  /** Notes how a project's files stand; call what it returns, once, for what changed since. undefined when it isn't a git repository. */
+  trackChanges?(project: string): Promise<(() => Promise<Changes | undefined>) | undefined>;
   readShared(project: string, path: string): Promise<{ name: string; data: Buffer } | string>;
 }

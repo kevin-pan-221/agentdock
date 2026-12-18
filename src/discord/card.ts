@@ -1,5 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, type Message } from "discord.js";
 import type { ToolImage } from "../agents/types.js";
+import type { Changes } from "../changes.js";
 import { NO_DIRECTORY } from "../directories.js";
 
 interface Upload {
@@ -27,11 +28,25 @@ const SCREENSHOT_EVERY_MS = 10_000;
 /** Bigger pictures than this are skipped rather than risk Discord refusing the edit. */
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 const SCREENSHOT_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
-const STARTING = 'Follow-ups wait until this finishes · mention me with "stop" to interrupt';
+const STARTING = "Follow-ups wait until this finishes";
 
 /** The Skip button under a card whose agent was heard in a voice call; Discord caps an ID at 100. */
 export const SKIP_PREFIX = "voice:skip:";
 export const skipId = (speaker: string) => `${SKIP_PREFIX}${speaker}`.slice(0, 100);
+
+/** The Stop button on a working card; the rest of its ID says which turn (see `turnId` in the router). */
+export const STOP_PREFIX = "stop:";
+
+const button = (id: string, label: string, emoji: string) =>
+  new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(id).setLabel(label).setEmoji(emoji).setStyle(ButtonStyle.Secondary));
+
+/** What a turn changed, for its finished card: "Changed 3 files, +40 −12 · `fix/login`, not pushed". */
+export function changedLine({ files, added, removed, branch, state, url }: Changes): string {
+  const lines = added || removed ? `, +${added} −${removed}` : "";
+  const name = branch ? `\`${branch}\`` : "";
+  const where = url ? `[${name}](${url})` : [name, ...(state === "pushed" ? [] : [state])].filter(Boolean).join(", ");
+  return `Changed ${files} file${files === 1 ? "" : "s"}${lines}${where ? ` · ${where}` : ""}`;
+}
 
 /** The card's footer while it works: the latest step, how many, and for how long. */
 export function progressLine(step: string, steps: number, elapsedMs: number): string {
@@ -68,7 +83,7 @@ export class WorkingCard {
   constructor(
     private readonly channel: CardChannel,
     /** `replyTo`: the message the card answers (another agent's brief), shown above it on Discord. */
-    private readonly details: { agent: string; model: string; project: string; note?: string; replyTo?: string },
+    private readonly details: { agent: string; model: string; project: string; note?: string; replyTo?: string; turnId: string },
   ) {
     this.embed = new EmbedBuilder().setColor(COLORS.working).setTitle("Working").setFooter({ text: STARTING });
     this.describe();
@@ -88,7 +103,7 @@ export class WorkingCard {
   }
 
   async start() {
-    this.message = await this.channel.send({ embeds: [this.embed], ...this.answering() }).catch(() => undefined);
+    this.message = await this.channel.send({ embeds: [this.embed], components: [button(`${STOP_PREFIX}${this.details.turnId}`, "Stop", "⏹️")], ...this.answering() }).catch(() => undefined);
     this.lastEdit = Date.now();
     this.ticker = setInterval(() => this.schedule(), TICK_MS);
     this.ticker.unref?.();
@@ -116,7 +131,7 @@ export class WorkingCard {
   }
 
   /** `spoke`: the agent's name, when it was heard in a voice call, for a button that cuts it off. */
-  async end(outcome: "done" | "stopped" | "failed", took: string, spoke?: string) {
+  async end(outcome: "done" | "stopped" | "failed", took: string, { spoke, changes }: { spoke?: string; changes?: Changes } = {}) {
     this.ended = true;
     if (this.pending) clearTimeout(this.pending);
     if (this.ticker) clearInterval(this.ticker);
@@ -126,12 +141,13 @@ export class WorkingCard {
       .setColor(COLORS[outcome])
       .setTitle(title)
       .setFooter({ text: `${took}${steps}${outcome === "done" ? " · mention me to continue" : ""}` });
+    if (changes) outcomeCard.setDescription(`${this.embed.data.description}\n${changedLine(changes)}`);
     // The outcome goes below the reply, where people are reading, and the working card above it
     // goes away. If posting fails, the working card shows the outcome instead.
     // The last screenshot stays with the outcome, since the working card that showed it goes.
     const files = this.screen ? [this.screen] : [];
     if (this.screen) outcomeCard.setImage(`attachment://${this.screen.name}`);
-    const components = spoke ? [new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(skipId(spoke)).setLabel("Skip").setEmoji("⏭️").setStyle(ButtonStyle.Secondary))] : [];
+    const components = spoke ? [button(skipId(spoke), "Skip", "⏭️")] : [];
     const finished = await this.channel.send({ embeds: [outcomeCard], files, components, ...this.answering() }).catch(() => undefined);
     if (finished) await this.message?.delete().catch(() => {});
     else await this.message?.edit({ embeds: [outcomeCard], files, components, attachments: [] }).catch(() => {});

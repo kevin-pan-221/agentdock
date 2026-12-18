@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, rmdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { trackChanges } from "../changes.js";
 import { NO_DIRECTORY } from "../directories.js";
 import { readShared, saveAttachments, type Attachment } from "../files.js";
 import type { Projects } from "../projects.js";
@@ -87,6 +88,11 @@ export class LocalHost implements AgentHost {
   async readShared(project: string, path: string) {
     const folder = this.folder(project);
     return folder ? readShared(folder.path, path) : `there's no project folder called \`${project}\` here`;
+  }
+
+  async trackChanges(project: string) {
+    const folder = this.folder(project);
+    return folder && trackChanges(folder.path);
   }
 
   async removeWorktree(project: string, threadId: string): Promise<string | undefined> {

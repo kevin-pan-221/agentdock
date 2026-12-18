@@ -4,6 +4,7 @@ import { ForumChannel, type Message } from "discord.js";
 import { formatDuration, MAX_HANDOFFS } from "../src/router.js";
 import { registerSecret } from "../src/secrets.js";
 import { SCREENSHOTS_SETTING } from "../src/store.js";
+import { stopTurn } from "../src/discord/commands.js";
 import { harness, type Card } from "./harness.js";
 
 /** Amy's Codex and Claude, asked by anyone in any thread. Bob may use them; they aren't his. */
@@ -323,4 +324,75 @@ test("the model the agent says it's using shows on its card", async () => {
   await t.end("completed");
   const last = (t.sent as { embeds?: Card[] }[]).flatMap((message) => message.embeds ?? []).at(-1);
   assert.match(JSON.stringify(last), /made-up-model-9/);
+});
+
+test("a card's Stop button stops its own agent's turn, not others or a later one, and only for people who may", async (test) => {
+  // Agents asked together can start in the same millisecond.
+  let clock = Date.now();
+  test.mock.method(Date, "now", () => clock);
+  const t = setup();
+  const button = (agent: number) =>
+    (t.sent as { components?: { toJSON(): { components: { custom_id: string }[] } }[] }[]).filter((message) => message.components?.length)[agent]!.components![0]!.toJSON().components[0]!.custom_id;
+  const said: string[] = [];
+  const press = async (customId: string, by = "amy", roles = ["role"]) => {
+    const interaction = {
+      customId,
+      channelId: "thread1",
+      user: { id: by },
+      member: { roles },
+      reply: async ({ content, flags }: { content: string; flags?: number }) => void said.push(`${flags ? "only them" : "everyone"}: ${content}`),
+      update: async ({ components }: { components: unknown[] }) => void said.push(`${components.length} buttons`),
+      followUp: async ({ content }: { content: string }) => void said.push(`everyone: ${content}`),
+    };
+    await stopTurn(interaction as never, t.router);
+    await t.settle();
+    return said.splice(0);
+  };
+  // Read-only work shares the directory, so both run at once.
+  t.store.setSetting("level", "read");
+  await t.ask("codex", "one");
+  await t.ask("claude", "two");
+  const [codex, claude] = [button(0), button(1)];
+  const refused = await press(codex, "stranger", []);
+  assert.equal(refused.length, 1);
+  assert.match(refused[0]!, /^only them: I can't stop that/);
+  assert.deepEqual(t.turns.map((turn) => turn.signal.aborted), [false, false]);
+
+  assert.deepEqual(await press(codex, "bob"), ["0 buttons", "everyone: Stopping **amy's Codex**… (<@bob>)"], "anyone who may use it may stop it");
+  assert.deepEqual(t.turns.map((turn) => turn.signal.aborted), [true, false]);
+  await t.end("interrupted", undefined, 0);
+  assert.match((await press(codex))[0]!, /^only them: /, "already stopped");
+
+  await t.end("completed", undefined, 1);
+  clock += 1000;
+  await t.ask("claude", "three");
+  assert.match((await press(claude))[0]!, /^only them: /, "an old card's button");
+  assert.equal(t.turns[2]!.signal.aborted, false);
+});
+
+test("a finished card says what changed since the agent started, however the turn ended", async () => {
+  for (const [status, title] of [["completed", "Done"], ["interrupted", "Stopped"], ["failed", "Couldn't finish"]] as const) {
+    const t = setup();
+    const order: string[] = [];
+    t.host.trackChanges = async (project) => {
+      order.push(`start ${project}, ${t.turns.length} running`);
+      return async () => (order.push("end"), { files: 2, added: 7, removed: 1, branch: "main", state: "not committed" });
+    };
+    await t.ask("codex", "go");
+    assert.deepEqual(order, ["start api, 0 running"]);
+    await t.end(status);
+    assert.deepEqual(order.slice(1), ["end"]);
+    const card = (t.sent as { embeds?: Card[] }[]).flatMap((message) => message.embeds ?? []).at(-1)!;
+    assert.equal(card.data.title, title);
+    assert.match(card.data.description!, /\nChanged 2 files, \+7 −1 · `main`, not committed$/);
+  }
+});
+
+test("an agent that may only read isn't checked for changes", async () => {
+  const t = setup();
+  t.store.setSetting("level", "read");
+  t.host.trackChanges = async () => assert.fail("looked");
+  await t.ask("codex", "go");
+  await t.end("completed");
+  assert.equal(t.cards().at(-1), "Done");
 });

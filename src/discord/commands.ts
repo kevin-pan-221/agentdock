@@ -8,12 +8,14 @@ import {
   SlashCommandBuilder,
   TextChannel,
   type AutocompleteInteraction,
+  type ButtonInteraction,
   type ChatInputCommandInteraction,
 } from "discord.js";
 import type { Access } from "../access.js";
 import { NPX_AGENTDOCK } from "../command.js";
 import { AlertError, parseRepo, type AlertChannel, type Alerts, type Blocker } from "../alerts.js";
 import { aliasBot, aliasPrefix, readRename } from "./aliases.js";
+import { STOP_PREFIX } from "./card.js";
 import { channelDeleted } from "./channels.js";
 import type { Router } from "../router.js";
 import type { Agent, Store } from "../store.js";
@@ -98,7 +100,7 @@ export function help(me: string, agents: string[] = []): string {
       : []),
     "",
     "**Things you can say** (after mentioning me)",
-    "- `stop`: stop what I'm doing in this thread (anyone who can use me can)",
+    "- `stop`, or the Stop button on a card: stop what I'm doing in this thread (anyone who can use me can)",
     "- `thanks`: I'll react ❤️ (I react ✅ when I start on a request, ⏳ when it's queued behind another)",
     "- `status` or `what are you doing?`: progress, while I'm working",
     "- `settings`: who can use me and my agents, and their models, opened just for you; said to one agent's @name, that agent's",
@@ -209,6 +211,16 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
     console.error(`/${interaction.commandName} failed`, error);
     if (!interaction.replied && !interaction.deferred) await say("Something went wrong; the details are in the bot's log.").catch(() => {});
   }
+}
+
+/** The Stop button on a working card: stops that agent's turn, for anyone who may stop it here, as saying "stop" to it does. */
+export async function stopTurn(interaction: ButtonInteraction, router: Pick<Router, "stop">) {
+  const stopped = router.stop(interaction.channelId, { id: interaction.user.id, member: interaction.member }, interaction.customId.slice(STOP_PREFIX.length));
+  if (!stopped.length)
+    return void (await interaction.reply({ content: "I can't stop that: it has finished, or you're not on the list to use that agent.", flags: MessageFlags.Ephemeral }));
+  // The button goes at once, since stopping can take a few seconds and the card stays until then.
+  await interaction.update({ components: [] });
+  await interaction.followUp({ content: `Stopping ${stopped.join(", ")}… (<@${interaction.user.id}>)`, allowedMentions: { parse: [] } });
 }
 
 /**
