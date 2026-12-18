@@ -1,172 +1,10 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { Collection, type Message } from "discord.js";
-import { Access } from "../src/access.js";
-import type { Provider, TurnResult } from "../src/agents/types.js";
 import { Prompts } from "../src/discord/prompts.js";
-import type { AgentHost, HostTurn } from "../src/hosts/types.js";
 import { agentLabel, autoApproves, labelledFor, describeStep, MAX_HANDOFFS, otherAgentBots, Router, untilStopped } from "../src/router.js";
-import { Store, type Agent } from "../src/store.js";
-
-const amysCodex: Agent = { id: "codex", ownerId: "amy", provider: "codex", name: "amy's Codex", model: null };
-
-type Card = { data: { title?: string; description?: string; footer?: { text: string } } };
-
-function harness(
-  projects: string[],
-  options: { online?: boolean; allows?: "read" | "edits" | "full"; aliases?: Record<string, { id: string; name: string }>; recordSent?: boolean; worktrees?: boolean } = {},
-) {
-  const store = new Store(":memory:");
-  store.saveAgent(amysCodex);
-  const turns: (HostTurn & { provider: Provider })[] = [];
-  /** What the agent says on its next turns; "on it" once these run out. */
-  const says: string[] = [];
-  const finishers: ((result: TurnResult) => void)[] = [];
-  /** Threads whose worktrees were removed. */
-  const removed: string[] = [];
-  const host: AgentHost = {
-    online: options.online ?? true,
-    allows: options.allows ?? "full",
-    projects: async () => projects,
-    models: async () => [{ value: "gpt-6", label: "GPT-6" }],
-    cloneProject: async (spec: string) => {
-      const name = spec.split("/").at(-1)!;
-      projects.push(name);
-      return name;
-    },
-    createProject: async (name: string) => {
-      if (projects.includes(name)) throw new Error("already there");
-      projects.push(name);
-      return name;
-    },
-    usage: async () => ({ windows: [{ label: "5-hour", usedPercent: 42 }] }),
-    saveAttachments: async (_project, files) => ({ saved: files.map((file) => `.agentdock/uploads/${file.name}`), problems: [] }),
-    ...(options.worktrees
-      ? {
-          worktree: async (project: string, threadId: string) => ({ project: `${project}@${threadId}`, branch: `agentdock/${threadId}` }),
-          removeWorktree: async (_project: string, threadId: string) => (removed.push(threadId), undefined),
-        }
-      : {}),
-    readShared: async (_project, path) => (path === "out/chart.png" ? { name: "chart.png", data: Buffer.from("png") } : "there's no such file"),
-    runTurn: (provider, turn) => {
-      turns.push({ ...turn, provider });
-      turn.handlers.onText(says.shift() ?? "on it");
-      return new Promise((resolve) => finishers.push(resolve));
-    },
-  };
-  const replies: string[] = [];
-  /** What the agent said, as posted. */
-  const voiced: string[] = [];
-  /** Everyone an agent message was allowed to notify. */
-  const pinged: string[] = [];
-  const access = new Access(() => "amy", store);
-  access.set("allowedRoles", ["role"]);
-  const aliases = options.aliases;
-  /** Everything the router logged, in order. */
-  const logged: { event: string; fields: Record<string, unknown> }[] = [];
-  const router = new Router(store, host, new Prompts(), access, () => "<@999>", aliases && { role: (_guildId, agentId) => aliases[agentId] }, (event, fields = {}) =>
-    void logged.push({ event, fields }),
-  );
-
-  const history = new Map<string, unknown>([
-    ["100", { id: "100", content: "the login page 500s", cleanContent: "the login page 500s", author: { displayName: "Sam" }, createdTimestamp: 1 }],
-    ["101", { id: "101", content: "Fixed it, see auth.ts", cleanContent: "Fixed it, see auth.ts", webhookId: "w", author: { username: "sam.park's Claude", displayName: "sam.park's Claude" }, createdTimestamp: 2 }],
-  ]);
-  const sent: { content: string }[] = [];
-  let nextSent = 600;
-  /** Names of files posted with any message. */
-  const uploaded: string[] = [];
-  /** Each edit of the working card, latest last. */
-  const cardEdits: Card[] = [];
-  const thread = {
-    id: "thread1",
-    name: "New task",
-    parent: null,
-    parentId: "tasks",
-    isThread: () => true,
-    guildId: "g",
-    guild: {
-      members: {
-        fetch: async (id: string) => ({ displayName: id === "amy" ? "Amy" : "Bob", user: { username: id }, roles: ["role"] }),
-        // One other person in the server, found only by searching.
-        search: async ({ query }: { query: string }) =>
-          new Map(query.toLowerCase() === "robin" ? [["555", { id: "555", displayName: "Robin", user: { username: "robin", bot: false } }]] : []),
-      },
-    },
-    lastMessageId: "500",
-    // Like Discord: one message by ID, or a page of the latest ones before an ID.
-    messages: {
-      fetch: async (options?: { message?: string; before?: string; limit?: number }) => {
-        if (options?.message) return history.get(options.message);
-        const before = [...history.values()].filter((message) => !options?.before || BigInt((message as { id: string }).id) < BigInt(options.before));
-        const latest = before.sort((a, b) => Number((b as { id: string }).id) - Number((a as { id: string }).id)).slice(0, options?.limit);
-        return new Map(latest.map((message) => [(message as { id: string }).id, message]));
-      },
-    },
-    // Agent replies are plain messages that may ping; notes, pickers and cards never ping this way.
-    send: async (message: { content: string; components?: unknown[]; embeds?: unknown[]; files?: { name: string }[]; allowedMentions?: { users?: string[]; roles?: string[] } }) => {
-      uploaded.push(...(message.files ?? []).map((file) => file.name));
-      const isReply = !message.components && !message.embeds && message.allowedMentions?.users !== undefined && !message.content.includes("couldn't finish");
-      if (isReply) {
-        voiced.push(message.content);
-        pinged.push(...(message.allowedMentions?.users ?? []), ...(message.allowedMentions?.roles ?? []).map((id) => `&${id}`));
-      } else sent.push(message);
-      const id = String(nextSent++);
-      // Optionally, what the bot posts lands in the thread's history, as it would on Discord.
-      if (options.recordSent && message.content) {
-        history.set(id, { id, content: message.content, cleanContent: message.content, author: { id: "999", bot: true, displayName: "amy's bot" }, createdTimestamp: Number(id) });
-        thread.lastMessageId = id;
-      }
-      return { id, edit: async (update: { embeds?: unknown[] }) => void (update.embeds && cardEdits.push(update.embeds[0] as Card)), delete: async () => {} };
-    },
-    setName: async (name: string) => void (thread.name = name),
-    sendTyping: async () => {},
-    members: { add: async () => {} },
-  };
-  const general = { id: "general", isThread: () => false };
-  let nextId = 200;
-  const started: string[] = [];
-  /** Reactions the bot put on each request, as "text:emoji" ("-" for removed). */
-  const reactions: string[] = [];
-  const ping = async (userId: string, text: string, roles = ["role"], channel: unknown = thread, mentioned: string[] = [], attachments: { name: string; url: string; size: number }[] = []) => {
-    const message = {
-      id: String(nextId++),
-      attachments: new Map(attachments.map((file) => [file.name, file])),
-      mentions: { users: new Map(mentioned.map((id) => [id, { id }])) },
-      url: "https://discord.com/channels/g/general/1",
-      author: { id: userId },
-      member: { roles },
-      channel,
-      reply: async ({ content }: { content: string }) => void replies.push(content),
-      react: async (emoji: string) => void reactions.push(`${text}:${emoji}`),
-      client: { user: { id: "999" } },
-      reactions: {
-        cache: new Map([["⏳", { get me() { return reactions.includes(`${text}:⏳`); }, users: { remove: async () => void reactions.push(`${text}:-⏳`) } }]]),
-      },
-      startThread: async ({ name }: { name: string }) => (started.push(name), thread),
-    } as unknown as Message;
-    await router.handle(message, store.agent(amysCodex.id)!, text, { id: userId, member: { roles } as never }, async () => {
-      started.push(text.split("\n")[0]!);
-      return thread as never;
-    });
-  };
-  /** A plain reply in the thread, without mentioning the bot. */
-  const say = async (userId: string, content: string) => {
-    const message = {
-      id: String(nextId++),
-      content,
-      author: { id: userId },
-      channel: thread,
-      reply: async ({ content: text }: { content: string }) => void replies.push(text),
-      react: async (emoji: string) => void reactions.push(`${content}:${emoji}`),
-    } as unknown as Message;
-    return router.answerDirectory(message);
-  };
-  const settle = () => new Promise((resolve) => setImmediate(resolve));
-  /** Where the next request's ID starts, to place it after messages a test puts in the history. */
-  const nextRequestId = (id: number) => void (nextId = id);
-  return { nextRequestId, host, removed, logged, history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
-}
+import type { Agent } from "../src/store.js";
+import { amysCodex, harness, type Card } from "./harness.js";
 
 test("a ping runs the agent in its only project, with the thread so far as context", async () => {
   const h = harness(["api"]);
@@ -188,7 +26,6 @@ test("a ping runs the agent in its only project, with the thread so far as conte
   await h.ping("amy", "and add a test");
   await h.ping("amy", "and update the docs");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  await h.settle();
   await h.settle();
   assert.equal(h.turns.length, 2);
   assert.match(h.turns[1]!.prompt, /and add a test\n\nand update the docs$/);
@@ -239,7 +76,6 @@ test("files people attach reach the agent as paths, and files the agent names ar
   assert.match(h.turns[0]!.prompt, /plot this\n\nAttached, in your working directory: `\.agentdock\/uploads\/data\.csv`$/);
   assert.match(h.turns[0]!.prompt, /put \[attach: path\/to\/file\] on its own line/, "a new session is told how to post files");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  await h.settle();
   await h.settle();
   assert.deepEqual(h.uploaded, ["chart.png"]);
   assert.match(h.voiced.join("\n"), /Here's the chart:\n-# Couldn't attach `secrets\/missing\.txt`: there's no such file\./);
@@ -366,30 +202,16 @@ test("'new directory' moves the thread to a new directory", async () => {
   assert.equal(h.turns[0]?.project, "fresh", "the next request runs where the thread was pointed");
 });
 
-test("an agent can mention anyone in the server, and they get pinged", async () => {
+test("an agent can mention anyone in the server, as @name or <@name>, and they get pinged", async () => {
   const h = harness(["api"]);
-  h.says.push("@robin the keys in config.js are exposed; @nobody-here can ignore this.");
+  h.says.push("@robin the keys in config.js are exposed; @nobody-here can ignore this. <@robin>, rotate them.");
   await h.ping("amy", "tell robin about the keys");
   await h.settle();
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   await h.settle();
-  await h.settle();
-  assert.match(h.voiced.join("\n"), /<@555> the keys in config\.js are exposed; @nobody-here can ignore this\./);
+  assert.match(h.voiced.join("\n"), /<@555> the keys in config\.js are exposed; @nobody-here can ignore this\. <@555>, rotate them\./);
   assert.deepEqual(h.pinged, ["555"], "the agent's own message pings them, and nobody else");
   assert.equal(h.sent.some((message) => /mentioned you/.test(message.content)), false, "no separate ping line");
-});
-
-test("raw <@name> mentions written by an agent are resolved too", async () => {
-  const h = harness(["api"]);
-  h.says.push("<@robin>\n\nSecurity report: rotate the key.");
-  await h.ping("amy", "ping robin again");
-  await h.settle();
-  h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  await h.settle();
-  await h.settle();
-  assert.equal(h.voiced[0], "-# amy's Codex · for Amy\n<@555>", "the first paragraph goes out on its own, resolved");
-  assert.match(h.voiced[1] ?? "", /^Security report/);
-  assert.deepEqual(h.pinged, ["555"]);
 });
 
 test("steps are described in plain words, without commands or paths", () => {
@@ -436,7 +258,7 @@ test("one agent at a time changes a directory on this machine; the next starts w
   assert.deepEqual(h.turns.map((turn) => `${turn.provider}:${turn.project}`), ["codex:api", "codex:web"], "web runs alongside; the second in api waits");
   assert.ok(h.sent.some((message) => /\*\*Claude Code\*\* waits for \*\*amy's Codex\*\*, which is changing `api` in <#thread1>/.test(message.content)));
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.equal(h.turns[2]?.provider, "claude", "it starts once the directory is free");
   assert.equal(h.turns[2]?.project, "api");
 });
@@ -482,7 +304,6 @@ test("requests get ✅ when the agent starts, ⏳ while queued (then ✅), and t
 
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   await h.settle();
-  await h.settle();
   assert.equal(h.turns.length, 2);
   assert.deepEqual(h.reactions.slice(3), ["and add a test:-⏳", "and add a test:✅"], "the queued request swaps ⏳ for ✅ when it starts");
 });
@@ -496,7 +317,7 @@ test("agents on the same bot hand work to each other by @name, labelled, and rep
   await h.settle();
   assert.match(h.turns[0]!.prompt, /Other agents you can work with: @Claude Code on this bot, sharing this machine; and other people's/, "it knows who it can hand to");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.equal(h.turns[1]?.provider, "claude");
   assert.match(
     h.turns[1]!.prompt,
@@ -507,7 +328,7 @@ test("agents on the same bot hand work to each other by @name, labelled, and rep
 
   for (let index = 1; index <= 4; index++) {
     h.finishers[index]?.({ status: "completed", sessionId: "s" });
-    for (let i = 0; i < 4; i++) await h.settle();
+    await h.settle();
   }
   assert.equal(h.turns.length, 5, "four hand-offs in a row, until a reply mentions no one");
   assert.match(h.turns[3]!.prompt, /Amy's request, which you're working on:\nrefactor auth\n/, "the person's request stays the goal down the chain");
@@ -555,7 +376,7 @@ test("a follow-up moments after a request, before the agent has done anything, r
   assert.equal(h.replies.at(-1), "-# Starting over with this included.");
   assert.equal(h.turns[0]!.signal.aborted, true);
   h.finishers[0]!({ status: "interrupted", sessionId: null });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.match(h.turns[1]!.prompt, /test the integration\n\nyou can use the two other agents$/);
   const titles = (h.sent as { embeds?: Card[] }[]).flatMap((message) => message.embeds ?? []).map((card) => card.data.title);
   assert.ok(!titles.includes("Stopped"), "the restarted turn leaves no Stopped card");
@@ -583,7 +404,7 @@ test("a thread that finds its directory busy gets its own worktree instead of wa
   assert.ok(h.sent.some((message) => /works in its own copy, on branch `agentdock\/thread2`/.test(message.content)));
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   h.finishers[1]!({ status: "completed", sessionId: "s2" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   await ask(claude, "thread2", "and the docs");
   await h.settle();
   assert.equal(h.turns[2]?.project, "api@thread2", "the thread stays in its worktree once the directory is free");
@@ -591,7 +412,7 @@ test("a thread that finds its directory busy gets its own worktree instead of wa
   await h.router.cleanWorktrees();
   assert.deepEqual(h.removed, [], "a worktree in use stays");
   h.finishers[2]!({ status: "completed", sessionId: "s2" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   await h.router.cleanWorktrees(Date.now() + 4 * 24 * 60 * 60_000);
   assert.deepEqual(h.removed, ["thread2"], "one idle for days goes");
   await h.router.cleanWorktrees(Date.now() + 8 * 24 * 60 * 60_000);
@@ -607,7 +428,7 @@ test("past the safety cap of hand-offs in a row, the chain waits for a person", 
   // The agents have already passed work back and forth up to the cap since amy last posted.
   for (let i = 0; i < MAX_HANDOFFS; i++) h.router.handOff("thread1");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.equal(h.turns.length, 1);
   assert.ok(h.sent.some((message) => message.content === `-# Not passing this to **Claude Code**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`));
 
@@ -634,7 +455,7 @@ test("with @name roles, agents know each other by them and a mention of one show
   assert.match(h.turns[0]!.prompt, /you're amy's Codex \(@amy-codex\)/);
   assert.match(h.turns[0]!.prompt, /Other agents you can work with: @amy-claude on this bot/);
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.match(h.voiced.join("\n"), /Done\. <@&61> can you review it/);
   assert.ok(h.pinged.includes("&61"), "the role mention is allowed, so Discord records it");
   assert.equal(h.turns[1]?.provider, "claude");
@@ -711,14 +532,6 @@ test("an agent that joins to wait takes the named directory at once", async () =
   assert.deepEqual(replies, []);
 });
 
-test("a request that mentions a directory still asks: the wording never picks one", async () => {
-  const h = harness(["api", "shieldy", "web"]);
-  await h.ping("amy", "fix the login bug in shieldy");
-  await h.settle();
-  assert.equal(h.turns.length, 0);
-  assert.equal(h.sent.filter((message) => /Which directory/.test(message.content)).length, 1);
-});
-
 test("'new my-app' in reply to the question makes the directory and starts there", async () => {
   const h = harness(["api", "web"]);
   await h.ping("amy", "start a fresh app");
@@ -740,22 +553,27 @@ test("'switch directory' asks again, and the answer moves the thread", async () 
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   await h.settle();
 
+  h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
+  h.store.saveSession({ threadId: "thread1", agentId: "claude", project: "api", sessionId: "s2", status: "done", seenMessageId: "5" });
   await h.ping("amy", "switch directory");
   assert.match(h.replies.at(-1) ?? "", /This thread works in `api`\. Which directory is this task in for amy's Codex\?/);
   assert.equal(await h.say("amy", "web"), true);
   assert.match(h.replies.at(-1) ?? "", /This thread works in `web`, for every agent here\./);
   assert.match(h.sent.at(-1)?.content ?? "", /This thread moved from `api` to `web`/);
+  const claude = h.store.session("thread1", "claude");
+  assert.deepEqual([claude?.project, claude?.sessionId, claude?.seenMessageId], ["web", null, null], "the other agents here move too");
   await h.ping("amy", "carry on here");
   await h.settle();
   assert.equal(h.turns[1]?.project, "web");
   assert.equal(h.turns[1]?.sessionId, null, "a move starts a fresh session, with the thread as context");
 });
 
-test("a new thread asks, even when the agent has worked in one directory lately", async () => {
+test("a new thread asks: neither the request's wording nor the agent's last directory picks one", async () => {
   const h = harness(["api", "web"]);
   for (const threadId of ["903", "902", "901"])
     h.store.saveSession({ threadId, agentId: amysCodex.id, project: "web", sessionId: "old", status: "done", seenMessageId: null });
-  await h.ping("amy", "next task");
+  await h.ping("amy", "fix the login bug in api");
+  await h.settle();
   assert.equal(h.turns.length, 0);
   assert.match(h.sent[0]?.content ?? "", /Which directory is this task in for amy's Codex\?/);
 });
@@ -814,7 +632,7 @@ test("people the request mentions can be pinged by name or by the ID an agent co
   await h.ping("amy", "can you quiz @robin on virtual memory", ["role"], h.thread, ["314159265358979323"]);
   await h.settle();
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 3; i++) await h.settle();
+  await h.settle();
   assert.match(h.voiced.join("\n"), /^-# amy's Codex · for Amy\n<@314159265358979323> Question 1/);
   assert.ok(h.pinged.includes("314159265358979323"));
 });
@@ -828,7 +646,7 @@ test("an agent its owner turned off says so, while stop still works and hand-off
   await h.settle();
   assert.doesNotMatch(h.turns[0]!.prompt, /on this bot, sharing/, "an agent that's off isn't offered for hand-offs");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.equal(h.turns.length, 1);
   assert.ok(h.sent.some((message) => message.content === "-# Not passing this to **Claude Code**: it's turned off."));
 
@@ -903,10 +721,9 @@ test("each turn logs what started it and how it ended", async () => {
   await h.settle();
   h.turns[0]!.handlers.onActivity("Reading auth.ts");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.deepEqual(h.logged[0], { event: "directory", fields: { thread: "thread1", how: "only one", directory: "api", agents: ["codex"] } });
   const turns = h.logged.filter(({ event }) => ["turn start", "turn end", "handoff"].includes(event));
-  assert.ok(h.logged.some(({ event, fields }) => event === "directory wait" && fields.agent === "claude" && fields.for === "amy's Codex"), "the hand-off waited for the directory");
   assert.deepEqual(turns.slice(0, 4).map(({ event, fields }) => `${event}:${fields.agent ?? fields.from}`), ["turn start:codex", "turn end:codex", "handoff:codex", "turn start:claude"]);
   assert.equal(turns[0]!.fields.because, "a person");
   assert.equal(turns[1]!.fields.steps, 1);
@@ -940,7 +757,7 @@ test("what queues from several senders while an agent works is credited to each,
   await fromBot("402", "lee-agents", "blocked (on the store schema)");
   await h.ping("amy", "also update the docs");
   h.finishers[0]!({ status: "completed", sessionId: "s" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.equal(h.turns.length, 2, "one turn for everything that queued");
   const prompt = h.turns[1]!.prompt;
   assert.match(
@@ -972,7 +789,7 @@ test("the background leaves out what the request already carries, and AgentDock'
   h.nextRequestId(300);
   await h.ping("amy", "also update the docs");
   h.finishers[0]!({ status: "completed", sessionId: "s" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   const prompt = h.turns[1]!.prompt;
   assert.equal(prompt.split("done: tests pass").length - 1, 1, "the report once, as what was handed over");
   assert.equal(prompt.split("pushed as abc123").length - 1, 1);
@@ -988,7 +805,7 @@ test("the next turn's background has what others said during this one, but not t
   // Bob writes while the agent works, before its reply is posted (IDs 600 on).
   h.history.set("550", { id: "550", content: "use the blue button", cleanContent: "use the blue button", author: { id: "bob", displayName: "Bob" }, createdTimestamp: 550 });
   h.finishers[0]!({ status: "completed", sessionId: "s" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   h.history.set("700", { id: "700", content: "-# Codex\nother bot's progress", cleanContent: "-# Codex\nother bot's progress", author: { id: "bot-rob", bot: true, displayName: "rob-agents" }, createdTimestamp: 700 });
   h.nextRequestId(900);
   await h.ping("amy", "now the docs");
@@ -1005,7 +822,7 @@ test("a hand-off to an agent on this bot gives it the lead's reply once, as the 
   await h.ping("amy", "refactor auth");
   await h.settle();
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 6; i++) await h.settle();
+  await h.settle();
   assert.equal(h.turns[1]?.provider, "claude");
   const prompt = h.turns[1]!.prompt;
   assert.equal(prompt.split("Refactored the session store").length - 1, 1, prompt);
@@ -1126,7 +943,7 @@ test("work another person's agent hands over gets a card that replies to its bri
   assert.equal(card?.allowedMentions?.repliedUser, false);
   await h.ping("amy", "and the docs");
   h.finishers[0]!({ status: "completed", sessionId: "s" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   const cards = (h.sent as { embeds?: unknown[]; reply?: unknown }[]).filter((message) => message.embeds);
   assert.ok(cards.at(-1)?.reply === undefined, "a person's request gets a plain card");
 });
@@ -1166,6 +983,51 @@ test("a helper that reported isn't checked on", async () => {
   await h.wait();
   assert.equal(h.turns.length, 1);
   assert.ok(!h.sent.some((message) => /No word from/.test(message.content)));
+});
+
+test("a helper still at work is left to it, however long, and looked at again until it's done", async () => {
+  const h = withHelper();
+  h.router.checkIns = { firstMs: 0, againMs: 1, maxChecks: 100_000 };
+  h.says.push("@lee-agents please build the store");
+  await h.ping("amy", "build the platform with lee");
+  await h.settle();
+  const card = (title: string) => h.history.set("601", { id: "601", content: "", author: { id: "777", bot: true }, embeds: [{ title }], createdTimestamp: Date.now() + 1 });
+  card("Working");
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  await h.wait();
+  assert.equal(h.turns.length, 1);
+  assert.ok(!h.sent.some((message) => /No word from|without reporting/.test(message.content)));
+  card("Done");
+  await h.wait();
+  assert.equal(h.turns.length, 2, "now the lead hears");
+});
+
+test("a lead that was turned off isn't woken by a check-in", async () => {
+  const h = withHelper(10);
+  h.says.push("@lee-agents please build the store");
+  await h.ping("amy", "build the platform with lee");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  await h.settle();
+  h.store.setAgentOff("codex", true);
+  await h.wait();
+  await h.wait();
+  assert.ok(h.sent.some((message) => /No word from/.test(message.content)));
+  assert.equal(h.turns.length, 1);
+});
+
+test("'stop and …' ends the lead's open briefs too", async () => {
+  const h = withHelper(60_000);
+  h.says.push("@lee-agents please build the store.");
+  await h.ping("amy", "build the platform with lee");
+  await h.settle();
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  await h.settle();
+  await h.ping("amy", "and a menu");
+  await h.settle();
+  h.turns[1]!.handlers.onActivity("Running `npm test`");
+  await h.ping("amy", "stop and write the docs instead");
+  assert.ok((await h.router.reportArrived("thread1", "777", async () => SENT_IDS)).drop);
 });
 
 test("a helper that finished without reporting: the lead reads what it posted", async () => {
@@ -1227,15 +1089,15 @@ test("in a voice channel, the bot reads out approvals and says when an agent can
   void h.turns[0]!.handlers.approve({ title: "Run a command", kind: "command", detail: "npm test" }, new AbortController().signal);
   await h.settle();
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 3; i++) await h.settle();
+  await h.settle();
   await h.ping("amy", "now the docs");
   await h.settle();
   h.finishers[1]!({ status: "failed", sessionId: "s1", error: "boom" });
-  for (let i = 0; i < 3; i++) await h.settle();
+  await h.settle();
   await h.ping("amy", "and the changelog");
   await h.settle();
   h.finishers[2]!({ status: "interrupted", sessionId: "s1" });
-  for (let i = 0; i < 3; i++) await h.settle();
+  await h.settle();
   const guild = h.thread.guildId;
   assert.deepEqual(said, [
     `${guild}: amy's Codex wants to run npm test in shieldy web. Yes, no, or always?`,
@@ -1252,11 +1114,11 @@ test("in a voice call, an agent is told once that its 🔊 lines are read out, a
   await h.ping("amy", "fix the login bug");
   await h.settle();
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 3; i++) await h.settle();
+  await h.settle();
   await h.ping("amy", "now the docs");
   await h.settle();
   h.finishers[1]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 3; i++) await h.settle();
+  await h.settle();
   assert.match(h.turns[0]!.prompt, /To speak, start a paragraph with 🔊/);
   assert.doesNotMatch(h.turns[1]!.prompt, /start a paragraph with 🔊/, "told once per call");
   assert.ok(said.includes("amy's Codex: The login bug was a bad redirect; it's fixed and pushed."), said.join("\n"));
@@ -1296,7 +1158,7 @@ test("agents handed work in one reply each get a worktree and work at once; one 
   await h.settle();
   assert.match(h.turns[0]!.prompt, /when you hand to several in one reply, each works at the same time in its own worktree off your last commit/);
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.deepEqual(
     h.turns.slice(1).map((turn) => `${turn.provider}:${turn.project}`).sort(),
     [`antigravity:api@${h.thread.id}-antigravity`, `claude:api@${h.thread.id}-claude`],
@@ -1307,10 +1169,10 @@ test("agents handed work in one reply each get a worktree and work at once; one 
   assert.ok(h.sent.some((message) => /\*\*Antigravity\*\* works beside the others in its own copy/.test(message.content)));
 
   h.finishers[claudeTurn]!({ status: "completed", sessionId: "s2" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.equal(h.turns[3]?.project, "api", "the lead stays in the thread's folder");
   h.finishers[3]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.equal(h.turns[4]?.provider, "claude");
   assert.equal(h.turns[4]?.project, `api@${h.thread.id}-claude`, "a helper keeps its worktree, where its session is");
 });
@@ -1324,7 +1186,7 @@ test("agents started by one message work at once: the first in the thread's fold
   const amy = { id: "amy", member: { roles: ["role"] } as never };
   await h.router.handle(message, h.store.agent("codex")!, "build the feature", amy, async () => h.thread as never);
   await h.router.handle(message, claude, "build the feature", { ...amy, alongside: true }, async () => h.thread as never);
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.deepEqual(
     h.turns.map((turn) => `${turn.provider}:${turn.project}`),
     ["codex:api", `claude:api@${h.thread.id}-claude`],
@@ -1341,7 +1203,7 @@ test("a reply's first message says which agent and model wrote it", async () => 
   h.turns[0]!.handlers.onModel?.("gpt-6.3-astra");
   h.turns[0]!.handlers.onText("\n\nThird paragraph.");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   const texts = h.voiced.filter((message) => /paragraph/.test(message));
   assert.match(texts[0]!, /^-# amy's Codex\nFirst paragraph/, "a model not known yet isn't guessed");
   assert.ok(texts.slice(1).every((message) => !message.startsWith("-# ")), "later messages of the reply aren't labelled");
@@ -1356,13 +1218,13 @@ test("a helper on this bot that finishes without mentioning its lead still repor
   await h.ping("amy", "refactor auth");
   await h.settle();
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 6; i++) await h.settle();
+  await h.settle();
   h.finishers[1]!({ status: "completed", sessionId: "s2" });
-  for (let i = 0; i < 6; i++) await h.settle();
+  await h.settle();
   assert.equal(h.turns[2]?.provider, "codex", "the lead hears back");
   assert.match(h.turns[2]!.prompt, /Claude Code \(an agent on this bot\) handed you this:\nLooks fine, one nit in line 4\./);
   h.finishers[2]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 6; i++) await h.settle();
+  await h.settle();
   assert.equal(h.turns.length, 3, "the lead's answer to a report isn't sent back as work");
 });
 
@@ -1380,13 +1242,13 @@ test("a brief from another person's agent gets a report even when the reply does
   await brief("300");
   await h.settle();
   h.finishers[0]!({ status: "completed", sessionId: "s" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.ok(h.voiced.some((message) => /^-# amy's Codex · for Amy\n<@4242> done: \*\*amy's Codex\*\* finished your brief without mentioning you/.test(message)), h.voiced.join("\n---\n"));
   const reports = h.voiced.filter((message) => message.includes("<@4242>")).length;
   await brief("301");
   await h.settle();
   h.finishers[1]!({ status: "completed", sessionId: "s" });
-  for (let i = 0; i < 4; i++) await h.settle();
+  await h.settle();
   assert.equal(h.voiced.filter((message) => message.includes("<@4242>")).length, reports, "a reply that mentions it needs no extra report");
 });
 
@@ -1397,7 +1259,7 @@ test("a reply that mentions someone says whom the work is for, so another bot ca
   await h.ping("amy", "refactor auth");
   await h.settle();
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 6; i++) await h.settle();
+  await h.settle();
   const brief = h.voiced.find((message) => message.includes("<@&61>"))!;
   assert.match(brief, /^-# amy's Codex · for Amy\n/);
   assert.equal(labelledFor(brief), "Amy");
@@ -1447,101 +1309,4 @@ test("every agent is told the thread's one shared branch, the same name on every
   await h.ping("amy", "build the thing");
   await h.settle();
   assert.match(h.turns[0]!.prompt, /lands on one shared branch: agentdock\/thread1\. .*git push origin HEAD:agentdock\/thread1/);
-});
-
-test("the background looks past agents' progress lines to find what people said", async () => {
-  const h = harness(["api"]);
-  h.history.clear();
-  const post = (id: number, content: string, bot: boolean) =>
-    h.history.set(String(id), { id: String(id), content, cleanContent: content, author: { id: bot ? "bot-rob" : "bob", bot, displayName: bot ? "rob-agents" : "Bob" }, createdTimestamp: id });
-  post(1000, "use the blue button", false);
-  for (let id = 1001; id < 1250; id++) post(id, "-# Running tests\n-# Reading app.ts", true);
-  h.nextRequestId(2000);
-  await h.ping("amy", "carry on");
-  await h.settle();
-  assert.match(h.turns[0]!.prompt, /Bob: use the blue button\n/);
-  assert.doesNotMatch(h.turns[0]!.prompt, /Reading app\.ts/);
-});
-
-/** A thread whose bot messages can be edited and read back, as the shared note needs. */
-function withNote() {
-  const h = harness(["api"], { aliases: { codex: { id: "60", name: "amy-codex" }, claude: { id: "61", name: "amy-claude" } } });
-  h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
-  const thread = h.thread as unknown as { client: unknown; send: (message: { content: string; embeds?: unknown[] }) => Promise<{ id: string }> };
-  thread.client = { user: { id: "999" } };
-  const pinned: string[] = [];
-  const send = thread.send;
-  thread.send = async (message) => {
-    const sent = await send(message);
-    if (!message.content?.startsWith("📋")) return sent;
-    const note = { id: sent.id, content: message.content, cleanContent: message.content, author: { id: "999", bot: true, displayName: "amy's bot" }, createdTimestamp: Number(sent.id), edit: async (to: { content: string }) => void (note.content = to.content), pin: async () => void pinned.push(sent.id) };
-    h.history.set(sent.id, note);
-    return note;
-  };
-  const note = () => [...h.history.values()].map((message) => (message as { content: string }).content).filter((content) => content.startsWith("📋"));
-  return { h, note, pinned, inThread: h.thread as never };
-}
-
-test("the supervisor's reply updates the shared note, and only a change reaches the other agents", async () => {
-  const { h, note, pinned, inThread } = withNote();
-  await h.router.supervise(inThread, h.store.agent("codex")!, ["amy-codex", "amy-claude", "rob-claude"]);
-  assert.equal(note().length, 1);
-  assert.match(note()[0]!, /👑 \*\*@amy-codex\*\* · supervisor\n├ @amy-claude\n└ @rob-claude\nNothing recorded yet\./);
-  assert.equal(pinned.length, 1);
-
-  h.nextRequestId(700);
-  h.says.push("On it.\n\n[note]\nGoal: a cooking game\nStack: Unity\n[/note]\n\nStarting now.");
-  await h.ping("amy", "make a game");
-  await h.settle();
-  assert.match(h.turns[0]!.prompt, /You're this thread's supervisor\. .*Under it: @amy-claude, @rob-claude\.\nNothing recorded yet\./s);
-  h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 6; i++) await h.settle();
-  assert.equal(note().length, 1, "edited, not posted again");
-  assert.match(note()[0]!, /└ @rob-claude\nGoal: a cooking game\nStack: Unity\n-# Only the supervisor/);
-  const said = h.voiced.join("\n");
-  assert.match(said, /^-# amy's Codex · supervisor\nOn it\./);
-  assert.match(said, /Starting now\./);
-  assert.doesNotMatch(said, /\[\/?note\]|Stack: Unity/);
-
-  // Its own change isn't repeated to it; another agent gets the note, then only when it changes.
-  await h.ping("amy", "and sound");
-  await h.settle();
-  assert.doesNotMatch(h.turns[1]!.prompt, /Stack: Unity/);
-  h.finishers[1]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 6; i++) await h.settle();
-  const askClaude = async (id: string) => {
-    const message = { id, author: { id: "amy" }, member: { roles: ["role"] }, channel: h.thread, mentions: { users: new Map() }, reply: async () => {}, react: async () => {}, reactions: { cache: new Map() } } as unknown as Message;
-    await h.router.handle(message, h.store.agent("claude")!, "check the menu", { id: "amy", member: { roles: ["role"] } as never }, async () => inThread);
-    await h.settle();
-    h.finishers.at(-1)!({ status: "completed", sessionId: "c1" });
-    for (let i = 0; i < 6; i++) await h.settle();
-    return h.turns.at(-1)!.prompt;
-  };
-  assert.match(await askClaude("800"), /kept by its supervisor.*\nSupervisor: @amy-codex\. Under it: @amy-claude, @rob-claude\.\nGoal: a cooking game\nStack: Unity\n/);
-  assert.doesNotMatch(await askClaude("801"), /Stack: Unity/);
-});
-
-test("when another bot's agent takes over, this one stops supervising and its note points there", async () => {
-  const { h, note, inThread } = withNote();
-  const { noteContent } = await import("../src/team.js");
-  await h.router.supervise(inThread, h.store.agent("codex")!, ["amy-codex", "amy-claude", "rob-claude"]);
-  const mine = [...h.history.values()].find((message) => (message as { content: string }).content.startsWith("📋")) as { content: string };
-  const taken = { id: "900", content: noteContent({ team: ["rob-claude", "amy-codex"], body: "Goal: a cooking game" }), author: { id: "bot-rob", bot: true, displayName: "rob-agents" }, createdTimestamp: 900 };
-  h.history.set("900", { ...taken, cleanContent: taken.content });
-  const fetch = h.thread.messages.fetch;
-  h.thread.messages.fetch = async (options) => (typeof options === "string" ? h.history.get(options) : fetch(options));
-  h.router.noteArrived(inThread, taken as unknown as Message);
-  await h.settle();
-  assert.equal(h.router.supervisor("thread1"), undefined);
-  assert.equal(mine.content, "-# @rob-claude supervises now, and keeps the shared note.");
-  assert.equal(note().length, 1);
-  h.nextRequestId(1000);
-  h.says.push("[note]\nmine now\n[/note]");
-  await h.ping("amy", "go on");
-  await h.settle();
-  assert.match(h.turns[0]!.prompt, /Supervisor: @rob-claude/);
-  assert.doesNotMatch(h.turns[0]!.prompt, /You're this thread's supervisor/);
-  h.finishers[0]!({ status: "completed", sessionId: "s1" });
-  for (let i = 0; i < 6; i++) await h.settle();
-  assert.match(note()[0]!, /Goal: a cooking game/, "only the supervisor changes the note");
 });

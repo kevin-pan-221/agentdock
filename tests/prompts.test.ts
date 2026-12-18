@@ -31,6 +31,8 @@ test("questions take a number, an option's name, or your own words", () => {
   assert.deepEqual(readAnswer({ ...pick, multiSelect: true }, "1, 3"), ["Camera", "GPS"]);
   assert.deepEqual(readAnswer({ ...pick, multiSelect: true }, "1 and 2"), ["Camera", "Lidar"]);
   assert.deepEqual(readAnswer(pick, "7"), ["7"]);
+  assert.deepEqual(readAnswer({ ...pick, multiSelect: true }, "1, 7"), ["1, 7"], "no such option 7");
+  assert.deepEqual(readAnswer({ ...pick, multiSelect: true }, "1 but not at night"), ["1 but not at night"]);
 });
 
 function fakeThread() {
@@ -82,6 +84,7 @@ test("with two cards waiting, a Discord reply picks one; otherwise the newest", 
   await new Promise((resolve) => setImmediate(resolve));
   await prompts.answer(t.say("sam", "no"));
   assert.equal(await second, "deny");
+  assert.match(t.cards[1]!.edits[0]![0]!.data.footer?.text ?? "", /^Denied — sam/);
   await prompts.answer(t.say("sam", "3", "card0"));
   assert.deepEqual(await first, { q: ["GPS"] });
 });

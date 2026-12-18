@@ -65,7 +65,7 @@ function fakeGuild(canManage = true) {
 test("syncing gives each agent a role, reuses one by the same name, and removes dropped agents' roles", async () => {
   const store = new Store(":memory:");
   const aliases = new Aliases(store, () => "nova-agents");
-  const { guild, roles, make } = fakeGuild();
+  const { guild, roles, held, make } = fakeGuild();
   make("nova-claude"); // Left from an earlier setup on another machine.
 
   assert.equal(await aliases.sync(guild, [agent("claude"), agent("codex")]), undefined);
@@ -73,6 +73,7 @@ test("syncing gives each agent a role, reuses one by the same name, and removes 
   const codexRole = aliases.role("g", "codex")!;
   assert.equal(codexRole.name, "nova-codex");
   assert.equal(aliases.agentFor("g", codexRole.id), "codex");
+  assert.ok(held.has(codexRole.id), "the bot holds them, so other bots can tell they're its agents");
 
   await aliases.sync(guild, [agent("codex")]);
   assert.deepEqual([...roles.values()].map((role) => role.name), ["nova-codex"]);
@@ -86,14 +87,6 @@ test("without Manage Roles, syncing says what's missing and changes nothing", as
   const problem = await new Aliases(store, () => "nova-agents").sync(guild, [agent("codex")]);
   assert.match(problem ?? "", /Manage Roles/);
   assert.equal(roles.size, 0);
-});
-
-test("the bot holds its own @name roles, so other bots can tell they're its agents", async () => {
-  const store = new Store(":memory:");
-  const { guild, held } = fakeGuild();
-  const aliases = new Aliases(store, () => "nova-agents");
-  await aliases.sync(guild, [agent("codex")]);
-  assert.deepEqual([...held], [aliases.role("g", "codex")!.id]);
 });
 
 test("when Discord won't let the bot take its @name roles, it says how to fix the role order", async () => {

@@ -98,9 +98,6 @@ export class NoteTap {
 
   /** What's still held when the reply ends: a note that was never closed is shown rather than lost. */
   end(): string {
-    const rest = this.inside ? `${OPEN}${this.held}` : this.held;
-    this.held = "";
-    this.inside = false;
-    return rest;
+    return this.inside ? `${OPEN}${this.held}` : this.held;
   }
 }

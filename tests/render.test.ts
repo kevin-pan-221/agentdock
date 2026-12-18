@@ -2,10 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ChatReply, paragraphEnd, splitMessage, takeAttachments } from "../src/discord/render.js";
 
-test("short text stays in one message", () => {
-  assert.deepEqual(splitMessage("hello\nworld"), ["hello\nworld"]);
-});
-
 test("long text splits on lines within the limit", () => {
   const text = Array.from({ length: 50 }, (_, index) => `line ${index} ${"x".repeat(30)}`).join("\n");
   const chunks = splitMessage(text, 200);

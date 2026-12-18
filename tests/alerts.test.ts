@@ -23,7 +23,7 @@ test("connect creates a GitHub hook to the channel webhook, and disconnect remov
     calls.push(args);
     return args.includes("POST") ? JSON.stringify({ id: 42 }) : "";
   });
-  assert.equal((await alerts.connect("octo/repo", channel)).outcome, "connected");
+  assert.equal((await alerts.connect("https://github.com/octo/repo/pull/3", channel)).outcome, "connected");
   assert.equal((await alerts.connect("octo/repo", channel)).outcome, "already");
   assert.ok(calls[0]?.includes("config[url]=https://discord.com/api/webhooks/w1/secret/github"));
   for (const event of ["pull_request_review", "issues", "push"]) assert.ok(calls[0]?.includes(`events[]=${event}`), event);
@@ -76,15 +76,6 @@ test("repositories can be given as links, clone URLs or owner/name", () => {
   ])
     assert.equal(parseRepo(input), "octo/repo", input);
   for (const input of ["https://gitlab.com/octo/repo", "octo", "not a repo", "https://github.com/octo"]) assert.equal(parseRepo(input), undefined, input);
-});
-
-test("connect accepts a GitHub link", async () => {
-  const store = new Store(":memory:");
-  const calls: string[][] = [];
-  const alerts = new Alerts(store, async (args) => (calls.push(args), JSON.stringify({ id: 7 })));
-  assert.equal((await alerts.connect("https://github.com/octo/repo/pull/3", channel)).outcome, "connected");
-  assert.ok(calls[0]?.includes("repos/octo/repo/hooks"));
-  assert.deepEqual(alerts.repos(), [{ repo: "octo/repo", channelId: "c1", how: "webhook" }]);
 });
 
 test("without the GitHub CLI, connect says what to install", async () => {

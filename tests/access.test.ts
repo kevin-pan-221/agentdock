@@ -22,8 +22,11 @@ test("who can use the bot: just the owner, everyone in the server, or picked rol
   access.set("allowedUsers", ["bob"]);
   assert.equal(access.canUse("amy", withRoles("devs")), true);
   assert.equal(access.canUse("amy", cachedRoles("devs")), true);
+  assert.equal(access.canUse("amy", withRoles("gamers", "devs")), true, "one picked role is enough");
   assert.equal(access.canUse("cat", withRoles("other")), false);
+  assert.equal(access.canUse("cat", withRoles()), false, "no roles at all isn't a picked role");
   assert.equal(access.canUse("bob", null), true);
+  assert.equal(access.canUse("stranger", null), false, "nor anyone who isn't in the server");
 
   access.audience = "me";
   assert.equal(access.canUse("bob", null), false, "the picked list only counts when it's chosen");

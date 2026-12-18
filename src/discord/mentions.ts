@@ -1,5 +1,5 @@
 import type { Message } from "discord.js";
-import { isAliasName } from "./aliases.js";
+import { aliasBot, isAliasName, type Aliases } from "./aliases.js";
 
 /** A user, role or channel mention as Discord writes it in a message. */
 const TOKEN = /<@!?\d+>|<@&\d+>|<#\d+>/g;
@@ -73,13 +73,33 @@ export function addressesAgent(message: Pick<Message, "mentions">): boolean {
 }
 
 /**
+ * Which agents a message addresses: every agent @mentioned, in order, so the first named leads
+ * ("@nova-codex work with @robin-antigravity" starts both). `mine` are the ones that are the bot
+ * `me`'s; `bots` (lowest ID first) are the bots behind them, one of which opens a shared thread.
+ * `opened` says the message starts with a mention, so a Discord reply isn't read as one to us.
+ */
+export function addressedIn(message: Message, me: string, aliases: Pick<Aliases, "agentFor">): { tokens: string[]; mine: string[]; bots: string[]; opened: boolean } {
+  const botOf = (token: string): string | undefined => {
+    const userId = /^<@(\d+)>$/.exec(token)?.[1];
+    if (userId) return message.mentions.users.get(userId)?.bot ? userId : undefined;
+    const role = message.mentions.roles.get(/^<@&(\d+)>$/.exec(token)?.[1] ?? "");
+    if (!role) return undefined;
+    return role.tags?.botId ?? (aliases.agentFor(role.guild.id, role.id) ? me : aliasBot(role.guild, role));
+  };
+  // Every agent @mentioned starts on it, wherever in the message; the first named leads.
+  const tokens = [...new Set([...message.content.matchAll(/<@!?\d+>|<@&\d+>/g)].map((match) => normal(match[0])))].filter((token) => botOf(token));
+  const bots = [...new Set(tokens.map((token) => botOf(token)!))].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+  return { tokens, mine: tokens.filter((token) => botOf(token) === me), bots, opened: leadingMentions(message.content).some((token) => botOf(token)) };
+}
+
+/**
  * For the lead of a request that @mentions several agents (the first named): the others joined
  * and wait for it to hand them their parts. `team` are the agents' mentions in order, `own` the
  * lead's. Empty for anyone but the lead, since helpers start from the lead's brief instead.
  */
 export function teamNote(team: string[], own: Set<string>, name: (token: string) => string | undefined): string {
   const others = team.filter((token) => !own.has(token)).map((token) => name(token) ?? "another agent");
-  if (team.length < 2 || !others.length || !own.has(team[0]!)) return "";
+  if (!others.length || !own.has(team[0]!)) return "";
   if (others.length === 1)
     return `\n\n(Also asked: ${others[0]}. You two work as equals, with no supervisor. It waits for your opening, so start your reply by mentioning it with a distinct part (what to do, why, what's known or tried, what to send back), sized to the job, then do yours; sort out questions with each other directly. If the work doesn't split into independent parts, do it yourself and give it a review or check instead. Everyone's work lands on the thread's shared branch, so count a part done once its report names a commit there and a passing check, and finish with one summary for the person. Ask for the same work twice only to verify it.)`;
   return `\n\n(Also asked: ${others.join(", ")}. You lead, and they wait for you: start your reply by mentioning each with a distinct part (what to do, why, what's known or tried, what to send back), sized to the job: for a project, a whole area each, after a short note of shared decisions. Then do your own share, kept small on a project so you stay free to lead. If the work doesn't split into independent parts, do it yourself and give them a review or check instead. You own the result: everyone's work lands on the thread's shared branch, so count a part done once its report names a commit there and a passing check, and finish with one summary for the person. Ask for the same work twice only to verify it.)`;

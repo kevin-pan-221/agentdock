@@ -56,3 +56,31 @@ test("a thread's worktree is a branch of the repo, found again by its project na
   assert.equal(await host.worktree("api", "../123"), "there's nowhere to put one");
   assert.equal((await host.runTurn("codex", { project: "../x@123", sessionId: null, prompt: "hi", signal: new AbortController().signal, handlers: {} } as never)).status, "failed");
 });
+
+test("a machine set to read only refuses every change itself, whatever Discord says", async () => {
+  const home = mkdtempSync(join(tmpdir(), "agentdock-"));
+  const asked: string[] = [];
+  const runner = {
+    runTurn: async ({ ceiling, handlers }: TurnOptions) => {
+      asked.push(`${ceiling}: ${await handlers.approve({ title: "Run a command", kind: "command", detail: "rm -rf ." }, new AbortController().signal)}`);
+      return { status: "completed" as const, sessionId: "s" };
+    },
+  } as unknown as AgentRunner;
+  for (const level of ["read", "ask"] as const) {
+    const host = new LocalHost({ codex: runner }, new Projects(join(home, "repos")), () => level, join(home, "scratch"));
+    await host.runTurn("codex", { project: ".none", sessionId: null, prompt: "hi", signal: new AbortController().signal, handlers: { approve: async () => "allow" } } as never);
+  }
+  assert.deepEqual(asked, ["read: deny", "full: allow"]);
+});
+
+test("an agent this machine doesn't have, or a directory it can't make, says so", async () => {
+  const root = mkdtempSync(join(tmpdir(), "agentdock-"));
+  const host = new LocalHost({}, new Projects(root), () => "full");
+  const turn = await host.runTurn("codex", { project: "api", sessionId: null, prompt: "hi", signal: new AbortController().signal, handlers: {} } as never);
+  assert.equal(turn.status, "failed");
+  assert.match(turn.error ?? "", /codex/);
+  await assert.rejects(host.createProject("../escape"), Error);
+  await assert.rejects(host.cloneProject("not a repo"), Error);
+  assert.equal(await host.createProject("api"), "api");
+  assert.deepEqual(await host.projects(), ["api"]);
+});
