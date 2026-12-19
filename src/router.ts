@@ -57,6 +57,8 @@ const CONTEXT_CHARS = 12_000;
  * each other, or another bot's agents bringing them in), the chain waits for a person.
  */
 export const MAX_HANDOFFS = 25;
+/** A swarm has more agents reporting back, so it may go on for longer. */
+const MAX_SWARM_HANDOFFS = 100;
 /** What a card shows for a model nobody picked and the agent hasn't named yet. */
 const UNKNOWN_MODEL = "default model";
 /** A follow-up this soon after a turn starts, before any step, restarts the turn with both messages. */
@@ -420,7 +422,7 @@ export class Router {
    * The thread's directory: chosen once for the task and shared by every agent working in it.
    * Threads from before this had one per agent; the first agent's stands for the thread.
    */
-  private threadDirectory(threadId: string): string | undefined {
+  threadDirectory(threadId: string): string | undefined {
     return this.store.setting(`directory:${threadId}`) ?? this.store.sessions(threadId).find((session) => session.project)?.project ?? undefined;
   }
 
@@ -466,10 +468,18 @@ export class Router {
   /** Stops the agents working in a thread that this person may stop, or just the turn `only` names (see `turnId`); returns their names. */
   stop(threadId: string, requester: Requester, only?: string): string[] {
     const stopped: string[] = [];
+    let waiting = false;
     for (const session of this.store.sessions(threadId)) {
       const turn = this.active.get(`${threadId}:${session.agentId}`);
       const agent = this.store.agent(session.agentId);
-      if (!turn || !agent || (only && only !== turnId(agent, turn))) continue;
+      if (!agent || (only && (!turn || only !== turnId(agent, turn)))) continue;
+      if (!turn) {
+        // Idle, but perhaps waiting on agents it briefed: their reports mustn't start it again.
+        if (!this.access.canUse(requester.id, requester.member, agent.id)) continue;
+        this.stopBriefs(threadId, agent.id);
+        waiting = true;
+        continue;
+      }
       if (!this.mayStop(agent, turn, requester, true)) continue;
       const dropped = turn.queue.length;
       turn.queue.length = 0;
@@ -478,7 +488,7 @@ export class Router {
       this.log("stop", { thread: threadId, agent: agent.id, by: requester.id, stopped: true, dropped });
       stopped.push(`**${agent.name}**${droppedNote(dropped)}`);
     }
-    if (stopped.length) this.dropCheckIns(threadId);
+    if (stopped.length || waiting) this.dropCheckIns(threadId);
     return stopped;
   }
 
@@ -750,6 +760,20 @@ export class Router {
     else await reply(`**${agent.name}** will start too, once you say where. ${still}`);
   }
 
+  /** Asks where a thread's work goes before there is a request, unless this machine has only one place. */
+  async askDirectory(thread: AnyThreadChannel, agent: Agent, userId: string): Promise<void> {
+    const projects = await this.host.projects();
+    if (projects.length === 1) return this.setThreadDirectory(thread, projects[0]!, userId);
+    const choices = projects.slice(0, LISTED);
+    this.asking.set(`${thread.id}:${agent.id}`, { userId, choices });
+    await thread.send({ content: directoryQuestion(choices, projects.length, this.mentionOf(thread.guildId, agent)), allowedMentions: NO_MENTIONS });
+  }
+
+  /** Stops waiting to hear where a thread's work goes. */
+  dropQuestion(threadId: string) {
+    for (const key of this.asking.keys()) if (key.startsWith(`${threadId}:`)) this.asking.delete(key);
+  }
+
   /**
    * The directory a request named, on this machine: one it has, or a GitHub repo cloned for it.
    * A name it lacks says so, with any close ones, and the thread asks instead.
@@ -897,6 +921,11 @@ export class Router {
     return count;
   }
 
+  /** How many hand-offs in a row a thread may have before a person has to step in. */
+  maxHandOffs(threadId: string): number {
+    return this.store.setting(`goal:${threadId}`) ? MAX_SWARM_HANDOFFS : MAX_HANDOFFS;
+  }
+
   private handoffsInARow(threadId: string): number {
     return Number(this.store.setting(`handoffs:${threadId}`) ?? 0);
   }
@@ -1039,7 +1068,8 @@ export class Router {
    */
   private async handOver(thread: AnyThreadChannel, from: Agent, to: Agent, said: string, ping: WaitingForProject, posted: string[], alongside: boolean) {
     const note = (content: string) => thread.send({ content: `-# ${content}`, allowedMentions: NO_MENTIONS }).catch(() => {});
-    if (this.handOff(thread.id) > MAX_HANDOFFS) return note(`Not passing this to **${to.name}**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`);
+    const most = this.maxHandOffs(thread.id);
+    if (this.handOff(thread.id) > most) return note(`Not passing this to **${to.name}**: the agents have handed off ${most} times in a row. Mention me to go on.`);
     if (this.store.agentOff(to.id)) return note(`Not passing this to **${to.name}**: it's turned off.`);
     if (!this.host.online) return;
     await note(`Passed to **${to.name}**.`);

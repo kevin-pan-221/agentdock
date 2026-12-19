@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, rmdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { trackChanges } from "../changes.js";
+import { githubRepo, trackChanges } from "../changes.js";
 import { NO_DIRECTORY } from "../directories.js";
 import { readShared, saveAttachments, type Attachment } from "../files.js";
 import type { Projects } from "../projects.js";
@@ -88,6 +88,12 @@ export class LocalHost implements AgentHost {
   async readShared(project: string, path: string) {
     const folder = this.folder(project);
     return folder ? readShared(folder.path, path) : `there's no project folder called \`${project}\` here`;
+  }
+
+  /** A project's GitHub repository, "owner/name", when it has one. */
+  async githubRepo(project: string): Promise<string | undefined> {
+    const folder = this.folder(project);
+    return folder && githubRepo(folder.path);
   }
 
   async trackChanges(project: string) {

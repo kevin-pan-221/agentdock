@@ -1,0 +1,279 @@
+import type { AnyThreadChannel, Guild, GuildMember, Message, TextChannel } from "discord.js";
+import type { Access, Member } from "../access.js";
+import { NO_DIRECTORY, takeDirectory } from "../directories.js";
+import { parseIntent } from "../intents.js";
+import type { Router } from "../router.js";
+import type { Agent, Store } from "../store.js";
+import { aliasBot, isAliasName, type Aliases } from "./aliases.js";
+import { readableRequest, threadTitle } from "./mentions.js";
+
+/**
+ * `/swarm`: a thread where one agent leads every agent its person may use, on this bot and other
+ * people's. The bots settle it in the thread itself, with these three messages. Other bots read
+ * them, perhaps running another version, so keep how each one starts.
+ */
+const GOAL = (userId: string) => `🎯 <@${userId}> **What's the swarm's goal?** Every agent here you can use, other people's included, will work on your answer.`;
+const ROLL = "📣 **Roll call**";
+const HERE = "🙋 **Here**";
+const LINE = /^(✅|❌) @([\w.-]+)(?: · (.+))?$/;
+
+/** An agent's answer to a roll call; `why` it's out, or what limits it. */
+interface Answer {
+  name: string;
+  in: boolean;
+  why?: string;
+}
+
+/** A swarm being set up by this bot, kept in the store as `swarm:<thread>` until its lead starts. */
+interface Setup {
+  lead: string;
+  by: string;
+  /** The goal has been asked for. */
+  asked?: boolean;
+}
+
+const NO_PINGS = { parse: [] as [] };
+const shown = ({ name, in: isIn, why }: Answer) => `${isIn ? "✅" : "❌"} @${name}${why ? ` · ${why}` : ""}`;
+
+export class Swarms {
+  /** Roll calls under way: who has answered, what else the person said meanwhile, and how to end the wait. */
+  private readonly calling = new Map<string, { answers: Map<string, Answer[]>; more: string[]; heard(): void }>();
+
+  constructor(
+    private readonly store: Store,
+    private readonly router: Pick<Router, "answerDirectory" | "askDirectory" | "dropQuestion" | "handle" | "joinDirectory" | "supervise" | "threadDirectory">,
+    private readonly aliases: Pick<Aliases, "role">,
+    private readonly access: Pick<Access, "canUse" | "level">,
+    /** This bot's user ID. */
+    private readonly me: () => string,
+    /** A directory's GitHub repository, "owner/name", when it has one. */
+    private readonly repoOf: (project: string) => Promise<string | undefined>,
+    /** How long to wait for other bots, and, shorter, how long one may spend copying the repository first. */
+    private readonly waits = { answersMs: 15_000, copyMs: 10_000 },
+  ) {}
+
+  /** Opens a swarm's thread in `channel` with whoever asked in it, and asks where the work goes. */
+  async open(channel: Pick<TextChannel, "send">, agent: Agent, userId: string, guild: Guild): Promise<AnyThreadChannel> {
+    const note = await channel.send({ content: `**Swarm** led by **@${this.nameOf(guild, agent)}**, started by <@${userId}>`, allowedMentions: NO_PINGS });
+    const thread = await note.startThread({ name: "New swarm" });
+    await thread.members.add(userId).catch(() => {});
+    this.store.createThread({ threadId: thread.id, ownerId: userId });
+    this.save(thread.id, { lead: agent.id, by: userId });
+    await this.router.askDirectory(thread, agent, userId);
+    await this.askGoal(thread);
+    return thread;
+  }
+
+  /** A person's message in a thread whose swarm is being set up. True when it was part of that. */
+  async answer(message: Message): Promise<boolean> {
+    const thread = message.channel;
+    if (!thread.isThread()) return false;
+    const setup = this.setup(thread.id);
+    if (!setup || message.author.id !== setup.by) return false;
+    const agent = this.store.agent(setup.lead);
+    const role = agent && this.aliases.role(thread.guildId, agent.id);
+    const text = readableRequest(message.content, new Set([`<@${this.me()}>`, ...(role ? [`<@&${role.id}>`] : [])]), (token) => {
+      const id = /\d+/.exec(token)![0];
+      const name = token.startsWith("<@&") ? message.mentions.roles.get(id)?.name : message.mentions.users.get(id)?.username;
+      return name && `@${name}`;
+    });
+    if (!agent || parseIntent(text)?.kind === "stop") {
+      this.store.deleteSetting(`swarm:${thread.id}`);
+      this.router.dropQuestion(thread.id);
+      this.calling.get(thread.id)?.heard();
+      await message.reply({ content: agent ? "Swarm called off." : "The agent leading this swarm is gone, so it's called off.", allowedMentions: NO_PINGS }).catch(() => {});
+      return true;
+    }
+    const call = this.calling.get(thread.id);
+    if (!this.router.threadDirectory(thread.id)) {
+      // Not waiting for an answer any more: the bot restarted since it asked.
+      if (!(await this.router.answerDirectory(message, text))) await this.router.askDirectory(thread, agent, setup.by);
+      await this.askGoal(thread);
+    } else if (!setup.asked) await this.askGoal(thread);
+    else if (!text) return false;
+    else if (call) {
+      call.more.push(text);
+      await message.react("✅").catch(() => {});
+    } else await this.start(message, thread, agent, text);
+    return true;
+  }
+
+  /** Another bot's message: answers its roll call, or takes its answer to this bot's. True when it was either. */
+  async hear(message: Message): Promise<boolean> {
+    const thread = message.channel;
+    if (!thread.isThread()) return false;
+    if (message.content.startsWith(ROLL)) {
+      await this.answerRoll(message, thread);
+      return true;
+    }
+    if (!message.content.startsWith(HERE)) return false;
+    const call = this.calling.get(thread.id);
+    // Each bot speaks only for its own agents.
+    const theirs = new Set(this.others(thread.guild).get(message.author.id));
+    const answers = message.content.split("\n").flatMap((line) => {
+      const [, mark, name, why] = LINE.exec(line) ?? [];
+      return name && theirs.has(name) ? [{ name, in: mark === "✅", ...(why ? { why: why.slice(0, 100) } : {}) }] : [];
+    });
+    if (answers.length) call?.answers.set(message.author.id, answers);
+    call?.heard();
+    return true;
+  }
+
+  /** Who a swarm in this thread works for, once this bot has checked the goal is theirs; undefined in other threads. */
+  async goal(thread: Message["channel"]): Promise<Message | undefined> {
+    const id = thread.isThread() && this.store.setting(`goal:${thread.id}`);
+    return id ? thread.messages.fetch(id).catch(() => undefined) : undefined;
+  }
+
+  private async askGoal(thread: AnyThreadChannel): Promise<void> {
+    const setup = this.setup(thread.id);
+    if (!setup || !this.router.threadDirectory(thread.id)) return;
+    await thread.send({
+      content: `${GOAL(setup.by)}\n-# Say it in your own words; no need to tag anyone. \`stop\` calls the swarm off.`,
+      allowedMentions: { parse: [], users: [setup.by] },
+    });
+    this.save(thread.id, { ...setup, asked: true });
+  }
+
+  /** The goal is in: finds out who can work on it, then starts the lead with the team. */
+  private async start(message: Message, thread: AnyThreadChannel, lead: Agent, goal: string): Promise<void> {
+    void thread.setName(threadTitle(goal, "Swarm")).catch(() => {});
+    this.store.setSetting(`goal:${thread.id}`, message.id);
+    const more: string[] = [];
+    const answers = await this.rollCall(message, thread, lead, more);
+    // Called off while the bots answered.
+    if (!answers) return;
+    this.store.deleteSetting(`swarm:${thread.id}`);
+    const helpers = answers.filter((answer) => answer.in);
+    const name = this.nameOf(thread.guild, lead);
+    const team = [name, ...helpers.map((helper) => helper.name)];
+    // The lead also answers here when nobody is named.
+    this.store.setSetting(`agent:${thread.id}`, lead.id);
+    this.store.setSetting(`team:${thread.id}`, JSON.stringify(team));
+    if (helpers.length) await this.router.supervise(thread, lead, team);
+    const requester = { id: message.author.id, member: message.member };
+    await this.router.handle(message, lead, `${[goal, ...more].join("\n")}\n\n${leadNote(helpers, answers.filter((answer) => !answer.in))}`, requester, async () => thread);
+  }
+
+  /** Asks every bot here which of its agents are in; undefined when the swarm was called off meanwhile. */
+  private async rollCall(message: Message, thread: AnyThreadChannel, lead: Agent, more: string[]): Promise<Answer[] | undefined> {
+    const name = this.nameOf(thread.guild, lead);
+    const others = this.others(thread.guild);
+    const answers = new Map<string, Answer[]>();
+    let over!: () => void;
+    const done = new Promise<void>((resolve) => (over = resolve));
+    const heard = () => {
+      if (!this.setup(thread.id) || [...others.keys()].every((bot) => answers.has(bot))) over();
+    };
+    // Set before anything is waited for, so neither a second message nor a quick answer is missed.
+    this.calling.set(thread.id, { answers, more, heard });
+    let timer: NodeJS.Timeout | undefined;
+    let asking: Message;
+    try {
+      const project = this.router.threadDirectory(thread.id)!;
+      const repo = project === NO_DIRECTORY ? undefined : await this.repoOf(project).catch(() => undefined);
+      const where = project === NO_DIRECTORY ? "dir:none" : repo ? `repo:${repo}` : `dir:${project}`;
+      asking = await thread.send({
+        content: `${ROLL} · who can work on this with @${name}?\n-# ${where}`,
+        reply: { messageReference: message.id, failIfNotExists: false },
+        allowedMentions: { ...NO_PINGS, repliedUser: false },
+      });
+      timer = setTimeout(over, this.waits.answersMs);
+      heard();
+      await done;
+    } finally {
+      clearTimeout(timer);
+      this.calling.delete(thread.id);
+    }
+    const off = !this.setup(thread.id);
+    const own = this.store.agents().filter((agent) => agent.id !== lead.id).map((agent) => this.ownAnswer(agent, thread.guild, message.author.id, message.member));
+    const all = [...own, ...[...others].flatMap(([bot, names]) => answers.get(bot) ?? names.map((other) => ({ name: other, in: false, why: "no answer" })))];
+    // The question becomes its result, so the thread keeps one message.
+    const result = off ? "The swarm was called off." : [`✅ @${name} · leads`, ...all.map(shown)].join("\n").slice(0, 1900);
+    await asking.edit({ content: `📣 **Who's in**\n${result}`, allowedMentions: NO_PINGS }).catch(() => {});
+    return off ? undefined : all;
+  }
+
+  /** Says which of this bot's agents are in, for the person whose goal it is, and readies the directory. */
+  private async answerRoll(message: Message, thread: AnyThreadChannel): Promise<void> {
+    const goal = await this.checkedGoal(message, thread);
+    if (!goal) return;
+    const userId = goal.author.id;
+    const member: GuildMember | null = await thread.guild.members.fetch(userId).catch(() => null);
+    let answers = this.store.agents().map((agent) => this.ownAnswer(agent, thread.guild, userId, member));
+    const first = this.store.agents().find((_, index) => answers[index]!.in);
+    if (first) {
+      const spec = takeDirectory(message.content).directory ?? "";
+      let timer: NodeJS.Timeout | undefined;
+      const copying = new Promise<"copying">((resolve) => (timer = setTimeout(() => resolve("copying"), this.waits.copyMs)));
+      const joined = await Promise.race([this.router.joinDirectory(thread, first, message.content, userId, async () => {}), copying]);
+      clearTimeout(timer);
+      const why = joined === "copying" ? `still copying \`${spec}\`` : this.router.threadDirectory(thread.id) ? undefined : `can't get \`${spec}\` on its machine`;
+      if (why) answers = answers.map((answer) => (answer.in ? { ...answer, in: false, why } : answer));
+      // Work handed over here from now on is this person's.
+      this.store.createThread({ threadId: thread.id, ownerId: userId });
+      this.store.setSetting(`goal:${thread.id}`, goal.id);
+    }
+    if (answers.length) await thread.send({ content: [HERE, ...answers.map(shown)].join("\n"), allowedMentions: NO_PINGS }).catch(() => {});
+  }
+
+  /**
+   * The goal a roll call replies to, if its person really gave it to a swarm: the bot calling had
+   * asked them for it by name, and it's the next thing they said. Otherwise any bot could pass off
+   * something a person once said as a request, and use agents that are open to them.
+   */
+  private async checkedGoal(roll: Message, thread: AnyThreadChannel): Promise<Message | undefined> {
+    const id = roll.reference?.messageId;
+    const goal = id ? await thread.messages.fetch(id).catch(() => undefined) : undefined;
+    if (!goal || goal.author.bot) return undefined;
+    const earlier = await thread.messages.fetch({ limit: 50, before: goal.id }).catch(() => undefined);
+    const last = [...(earlier?.values() ?? [])]
+      .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? 1 : -1))
+      .find((other) => other.author.id === goal.author.id || other.content.split("\n")[0] === GOAL(goal.author.id));
+    return last?.author.id === roll.author.id && !last.editedTimestamp ? goal : undefined;
+  }
+
+  private ownAnswer(agent: Agent, guild: Guild, userId: string, member: Member): Answer {
+    const name = this.nameOf(guild, agent);
+    if (!this.access.canUse(userId, member, agent.id)) return { name, in: false, why: "not open to you" };
+    if (this.store.agentOff(agent.id)) return { name, in: false, why: "turned off" };
+    return { name, in: true, ...(this.access.level === "read" ? { why: "read only" } : {}) };
+  }
+
+  /** The @names of other bots' agents in a server, by bot. */
+  private others(guild: Guild): Map<string, string[]> {
+    const found = new Map<string, string[]>();
+    for (const role of guild.roles.cache.values()) {
+      const bot = isAliasName(role.name) ? aliasBot(guild, role) : undefined;
+      if (bot && bot !== this.me()) found.set(bot, [...(found.get(bot) ?? []), role.name]);
+    }
+    return found;
+  }
+
+  private nameOf(guild: Guild, agent: Agent): string {
+    return this.aliases.role(guild.id, agent.id)?.name ?? agent.name;
+  }
+
+  private setup(threadId: string): Setup | undefined {
+    const saved = this.store.setting(`swarm:${threadId}`);
+    return saved ? (JSON.parse(saved) as Setup) : undefined;
+  }
+
+  private save(threadId: string, setup: Setup) {
+    this.store.setSetting(`swarm:${threadId}`, JSON.stringify(setup));
+  }
+}
+
+/** What the lead is told beside the goal. */
+export function leadNote(helpers: Answer[], out: Answer[]): string {
+  const missing = out.length ? ` Not available: ${out.map(({ name, why }) => `${name} (${why})`).join(", ")}.` : "";
+  if (!helpers.length) return `(AgentDock: this was started as a swarm, but no other agent is available, so it's yours alone.${missing})`;
+  const names = helpers.map(({ name, why }) => `@${name}${why ? ` (${why})` : ""}`).join(", ");
+  return [
+    `(AgentDock: this is a swarm and you lead it. In and waiting for you: ${names}.${missing}`,
+    "First write the plan into the shared note, between [note] and [/note]: the goal, the shared decisions, and which agent owns which part.",
+    "Then, in the same reply, start the agents: mention each by name with its part (what to do, why, what's known, what to send back), so that parts don't overlap or wait on each other.",
+    "Use them all if the goal splits that far; if it doesn't, use fewer and say why in a line, writing the names of those you leave out without the @.",
+    "Keep your own share small so you stay free to lead. You own the result: everyone's work lands on the thread's shared branch, so count a part done once its report names a commit there and a passing check, hand a part that failed to someone else, and finish with one summary for the person.)",
+  ].join(" ");
+}

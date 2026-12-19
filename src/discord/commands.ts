@@ -2,6 +2,7 @@ import { versionLabel } from "../version.js";
 import {
   ChannelType,
   ForumChannel,
+  type Guild,
   MessageFlags,
   NewsChannel,
   PermissionFlagsBits,
@@ -21,6 +22,7 @@ import type { Router } from "../router.js";
 import type { Agent, Store } from "../store.js";
 import type { Aliases } from "./aliases.js";
 import type { AgentsPanel } from "./panel.js";
+import type { Swarms } from "./swarm.js";
 
 export const COMMANDS = [
   new SlashCommandBuilder()
@@ -45,6 +47,10 @@ export const COMMANDS = [
         .setDescription("Change what the agents are called, like @orbit-codex (bot owner only)")
         .addStringOption((option) => option.setName("name").setDescription("The new name, like orbit; the bot's own name puts it back").setRequired(true).setMaxLength(32)),
     ),
+  new SlashCommandBuilder()
+    .setName("swarm")
+    .setDescription("One agent plans a goal and leads every agent here that you can use, other people's too")
+    .addMentionableOption((option) => option.setName("agent").setDescription("Which of this bot's agents leads, like @nova-codex").setRequired(true)),
   new SlashCommandBuilder().setName("status").setDescription("What this bot's agents are doing, here or anywhere"),
   new SlashCommandBuilder().setName("stop").setDescription("Stop this bot's agents in this thread"),
   new SlashCommandBuilder().setName("help").setDescription("How to talk to this bot's agents, and how to get your own"),
@@ -84,6 +90,9 @@ export interface CommandContext {
   alerts: Alerts;
   /** Each agent's @name role per server. */
   aliases: Aliases;
+  swarms: Pick<Swarms, "open">;
+  /** The server's #tasks channel, when this bot can open threads in it. */
+  tasksChannel(guild: Guild | null): TextChannel | undefined;
   /** What's missing of the shared #tasks and #alerts channels in a server, and why. */
   channelNotes(guildId: string): string[];
   ownerId(): string;
@@ -111,7 +120,7 @@ export function help(me: string, agents: string[] = []): string {
     "- Answer my questions and approvals by replying in the thread: `yes`, `no`, `always`, an option's number, or your own words",
     "- Mention several bots in one message and we all work in the same thread; I can mention another bot too, to hand it something",
     "",
-    "**Commands**: `/agents settings` (who can use me, models), `/agents disable` and `/agents enable` with an agent's @name (my owner turns one agent off or back on), `/agents rename` (my owner changes what we're called), `/status`, `/stop`, `/alerts` (GitHub pull requests, issues and commits, for my owner)",
+    "**Commands**: `/swarm` (pick one of my agents to lead, then give it a goal in the thread: it plans, and puts every agent you can use here to work, other people's too), `/agents settings` (who can use me, models), `/agents disable` and `/agents enable` with an agent's @name (my owner turns one agent off or back on), `/agents rename` (my owner changes what we're called), `/status`, `/stop`, `/alerts` (GitHub pull requests, issues and commits, for my owner)",
     "",
     "**Want your own agent bot?** It runs on your machine with the Claude Code, Codex or Antigravity you're signed in to there:",
     "1. At <https://discord.com/developers/applications>, click **New Application** (its name is what people will @mention), then on **Bot**, **Reset Token** and copy it. Keep it secret: never paste it in Discord.",
@@ -191,6 +200,7 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
       context.router.onBusyChange?.();
       return await say(said);
     }
+    if (interaction.commandName === "swarm") return await startSwarm(interaction, context);
     if (interaction.commandName === "alerts") {
       if (!context.access.isOwner(userId)) return await say("Alerts use my owner's GitHub login, so only they can set them up. You can get your own bot: see /help.");
       return await alertsCommand(interaction, context);
@@ -209,8 +219,25 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
     }
   } catch (error) {
     console.error(`/${interaction.commandName} failed`, error);
-    if (!interaction.replied && !interaction.deferred) await say("Something went wrong; the details are in the bot's log.").catch(() => {});
+    if (interaction.deferred) await interaction.editReply("Something went wrong; the details are in the bot's log.").catch(() => {});
+    else if (!interaction.replied) await say("Something went wrong; the details are in the bot's log.").catch(() => {});
   }
+}
+
+/** `/swarm`: opens the thread and leaves the rest to it. */
+export async function startSwarm(interaction: ChatInputCommandInteraction, context: Pick<CommandContext, "store" | "aliases" | "access" | "swarms" | "tasksChannel">) {
+  const say = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  const found = agentFromMention(context, interaction);
+  if ("problem" in found) return void (await say(`${found.problem} Another bot's agents lead swarms started with that bot's own \`/swarm\`.`));
+  const { agent } = found;
+  if (!context.access.canUse(interaction.user.id, interaction.member, agent.id)) return void (await say(`**${agent.name}** isn't open to you; <@${agent.ownerId}> can change that in /agents settings.`));
+  if (context.store.agentOff(agent.id)) return void (await say(`**${agent.name}** is turned off.`));
+  const here = interaction.channel?.isThread() ? interaction.channel.parent : interaction.channel;
+  const channel = context.tasksChannel(interaction.guild) ?? (here instanceof TextChannel ? here : undefined);
+  if (!channel) return void (await say("I need a text channel to open the swarm's thread in. Run this in one."));
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const thread = await context.swarms.open(channel, agent, interaction.user.id, interaction.guild!);
+  await interaction.editReply({ content: `Your swarm is in ${thread}: answer the questions there and it starts.` });
 }
 
 /** The Stop button on a working card: stops that agent's turn, for anyone who may stop it here, as saying "stop" to it does. */

@@ -862,7 +862,9 @@ function withHelper(firstMs = 0) {
   (h.thread.guild.members as unknown as { cache: Collection<string, unknown> }).cache = new Collection([
     ["777", { id: "777", user: { bot: true, username: "lee-agents" }, roles: { cache: new Collection() } }],
   ]);
-  const wait = async () => {
+  /** `past`: also sits out a first check set late, for tests that act before it. */
+  const wait = async (past = 0) => {
+    await new Promise((resolve) => setTimeout(resolve, past));
     for (let i = 0; i < 6; i++) {
       await new Promise((resolve) => setTimeout(resolve, 5));
       await h.settle();
@@ -1003,15 +1005,15 @@ test("a helper still at work is left to it, however long, and looked at again un
 });
 
 test("a lead that was turned off isn't woken by a check-in", async () => {
-  const h = withHelper(10);
+  const h = withHelper(300);
   h.says.push("@lee-agents please build the store");
   await h.ping("amy", "build the platform with lee");
   await h.settle();
   h.finishers[0]!({ status: "completed", sessionId: "s" });
   await h.settle();
   h.store.setAgentOff("codex", true);
-  await h.wait();
-  await h.wait();
+  await h.wait(300);
+  await h.wait(300);
   assert.ok(h.sent.some((message) => /No word from/.test(message.content)));
   assert.equal(h.turns.length, 1);
 });
@@ -1309,4 +1311,26 @@ test("every agent is told the thread's one shared branch, the same name on every
   await h.ping("amy", "build the thing");
   await h.settle();
   assert.match(h.turns[0]!.prompt, /lands on one shared branch: agentdock\/thread1\. .*git push origin HEAD:agentdock\/thread1/);
+});
+
+test("a plain stop also ends the waiting of a lead that isn't working right now, for people who may use it", async () => {
+  const waiting = async () => {
+    const h = withHelper(300);
+    h.says.push("@lee-agents please build the store");
+    await h.ping("amy", "build the platform with lee");
+    await h.settle();
+    h.finishers[0]!({ status: "completed", sessionId: "s" });
+    await h.settle();
+    return h;
+  };
+  const h = await waiting();
+  assert.deepEqual(h.router.stop("thread1", { id: "amy", member: null }), [], "nothing was running");
+  await h.wait(300);
+  assert.equal(h.turns.length, 1, "no check-in wakes it");
+  assert.ok((await h.router.reportArrived("thread1", "777", async () => SENT_IDS)).drop, "and a late report doesn't either");
+
+  const other = await waiting();
+  other.router.stop("thread1", { id: "stranger", member: null });
+  await other.wait(300);
+  assert.equal(other.turns.length, 2, "a stranger's stop changes nothing");
 });

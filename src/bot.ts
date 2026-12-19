@@ -27,10 +27,12 @@ import { PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./a
 import { Alerts, RepoWatcher } from "./alerts.js";
 import { aliasBot, Aliases, isAliasName, loadBots } from "./discord/aliases.js";
 import { channelDeleted, ensureSharedChannels, sharedChannel } from "./discord/channels.js";
-import { addressedIn, addressesAgent, readableRequest, readTaskNote, taskNote, teamNote, threadTitle } from "./discord/mentions.js";
+import { addressedIn, readableRequest, taskNote, teamNote, threadTitle } from "./discord/mentions.js";
 import { COMMANDS, handleAutocomplete, handleCommand, stopTurn, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
 import { SKIP_PREFIX, STOP_PREFIX } from "./discord/card.js";
+import { drivingPerson } from "./discord/driving.js";
+import { Swarms } from "./discord/swarm.js";
 import { Teams } from "./discord/teams.js";
 import { AgentsPanel, defaultAgent } from "./discord/panel.js";
 import { Prompts } from "./discord/prompts.js";
@@ -41,7 +43,7 @@ import { parseAgentChoice, parseIntent } from "./intents.js";
 import { takeDirectory } from "./directories.js";
 import { acquireLock } from "./lock.js";
 import { Projects } from "./projects.js";
-import { labelledFor, MAX_HANDOFFS, Router, type Requester } from "./router.js";
+import { Router, type Requester } from "./router.js";
 import { registerSecret } from "./secrets.js";
 import { Store, type Agent } from "./store.js";
 
@@ -130,6 +132,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const log = ownerLog(join(home, "logs"));
   const router = new Router(store, host, prompts, access, me, aliases, log);
   const teams = new Teams(store, router, aliases, access, () => client.user!.id, (channelId) => answeringAgent(store, channelId));
+  const swarms = new Swarms(store, router, aliases, access, () => client.user!.id, (project) => host.githubRepo(project));
   const speech = findSpeech(home);
   const voice = new Voice(speech, log);
   router.onSpeak = (guildId, line, speaker, accent) => voice.say(guildId, line, speaker, accent);
@@ -164,7 +167,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   );
   /** Per server, what's missing of #tasks and #alerts, for /agents settings. */
   const channelNotes = new Map<string, string[]>();
-  const context: CommandContext = { store, router, access, alerts, aliases, ownerId: () => ownerId, me, channelNotes: (guildId) => channelNotes.get(guildId) ?? [] };
+  const context: CommandContext = { store, router, access, alerts, aliases, swarms, tasksChannel, ownerId: () => ownerId, me, channelNotes: (guildId) => channelNotes.get(guildId) ?? [] };
   const panel = new AgentsPanel(context);
 
   client.once(Events.ClientReady, async (ready) => {
@@ -254,9 +257,9 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     if (message.author.id === client.user.id) return;
     const to = addressing(message);
     // "@nova-codex": a role standing for one of this bot's agents, which goes straight to it.
-    const named = to.tokens
-      .map((token) => store.agent(aliases.agentFor(message.guild!.id, /^<@&(\d+)>$/.exec(token)?.[1] ?? "") ?? ""))
-      .filter((agent): agent is Agent => Boolean(agent));
+    const namedIn = (tokens: string[]) =>
+      tokens.map((token) => store.agent(aliases.agentFor(message.guild!.id, /^<@&(\d+)>$/.exec(token)?.[1] ?? "") ?? "")).filter((agent): agent is Agent => Boolean(agent));
+    const named = namedIn(to.tokens);
     // A Discord reply that pings the bot counts, unless the message opens by addressing other agents.
     const repliedTo = !to.opened && message.mentions.repliedUser?.id === client.user.id && message.mentions.users.has(client.user.id);
     const mentioned = to.bots.includes(client.user.id) || repliedTo;
@@ -264,6 +267,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     // Only messages for this bot: a busy thread's other traffic would bury what matters.
     if (mentioned || named.length) log("mention", { thread: message.channelId, from: message.author.bot ? `bot ${message.author.username}` : "person", agents: named.map((agent) => agent.id), viaReply: repliedTo && !to.bots.includes(client.user.id) });
     try {
+      if (await (message.author.bot ? swarms.hear(message) : swarms.answer(message))) return;
       let requester: Requester;
       if (message.author.bot) {
         // Another agent's bot bringing this one in. It acts for the person driving the thread, so
@@ -274,15 +278,16 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         reportKey = `${message.channelId}:${message.author.id}`;
         if (collecting.has(reportKey)) return void (reportKey = undefined);
         collecting.add(reportKey);
-        const person = await drivingPerson(message);
+        const person = await drivingPerson(message, client.channels, await swarms.goal(message.channel), mentionName);
         if (!person) return;
         requester = person;
         const count = router.handOff(message.channelId);
-        if (count > MAX_HANDOFFS) {
-          if (count === MAX_HANDOFFS + 1)
+        const most = router.maxHandOffs(message.channelId);
+        if (count > most) {
+          if (count === most + 1)
             // Not a ping: the other bot would take a reply that pings it as more work.
             await message
-              .reply({ content: `-# The agents have handed off ${MAX_HANDOFFS} times in a row here. Someone needs to mention me to go on.`, allowedMentions: { parse: [], repliedUser: false } })
+              .reply({ content: `-# The agents have handed off ${most} times in a row here. Someone needs to mention me to go on.`, allowedMentions: { parse: [], repliedUser: false } })
               .catch(() => {});
           return;
         }
@@ -322,6 +327,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         );
         const pieces = report.pieces.map((piece) => readableRequest(piece.content, new Set(), (token) => mentionName(piece as Message, token)));
         text = [text, ...pieces].filter(Boolean).join("\n\n");
+        // A long hand-off may name another of this bot's agents further on.
+        for (const piece of report.pieces) named.push(...namedIn(addressing(piece as Message).tokens).filter((agent) => !named.includes(agent)));
         requester = { ...requester, carried: report.pieces.map((piece) => (piece as Message).id) };
         log("handoff in", { thread: message.channelId, from: message.author.username, pieces: 1 + pieces.length, chars: text.length, waitedMs: report.waitedMs, turnEnded: report.ended });
         // Its bot's newest card replies to the brief it worked on, which says which brief this answers.
@@ -426,7 +433,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
    */
   async function threadFor(message: Message, text: string): Promise<AnyThreadChannel> {
     const name = threadTitle(text, "New task");
-    const tasks = tasksChannel(message);
+    const tasks = tasksChannel(message.guild);
     if (!tasks || message.channelId === tasks.id) return pullIn(message, await threadOn(message, name));
     const opener = addressing(message).bots[0];
     if (opener && opener !== client.user!.id) {
@@ -510,9 +517,9 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   }
 
   /** The server's #tasks text channel, when this bot can open threads in it. */
-  function tasksChannel(message: Message): TextChannel | undefined {
-    const me = message.guild?.members.me;
-    const channel = message.guild ? sharedChannel(message.guild, "tasks") : undefined;
+  function tasksChannel(guild: Guild | null): TextChannel | undefined {
+    const me = guild?.members.me;
+    const channel = guild ? sharedChannel(guild, "tasks") : undefined;
     if (!channel || !me) return undefined;
     const needed = [
       PermissionFlagsBits.ViewChannel,
@@ -523,36 +530,6 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     ];
     return channel.permissionsFor(me).has(needed) ? channel : undefined;
   }
-
-  /**
-   * Who a chain of agents in this thread works for: the person whose message to an agent started
-   * it. People chatting in between without addressing an agent don't change whose access and
-   * approvals apply. A #tasks thread opened from a note works for whoever the note says asked,
-   * once the message it links to confirms it.
-   */
-  async function drivingPerson(message: Message): Promise<Requester | undefined> {
-    if (!message.channel.isThread()) return undefined;
-    const member = async (userId: string) => message.guild!.members.fetch(userId).catch(() => null);
-    // What they asked, as an agent should read it: the goal every agent in the chain works toward.
-    const said = (source: Message) => readableRequest(source.content, new Set(), (token) => mentionName(source, token));
-    // shortcut: looks back 100 messages (one Discord page), so a request further back falls to the latest one; page further if busy threads miss it.
-    const recent = await message.channel.messages.fetch({ limit: 100, before: message.id }).catch(() => null);
-    const requests = [...(recent?.values() ?? [])].sort((a, b) => b.createdTimestamp - a.createdTimestamp).filter((other) => !other.author.bot && addressesAgent(other));
-    // A bot's label names whom its agent works for; it's believed only for someone who asked an agent here.
-    const claimed = message.author.bot ? labelledFor(message.content) : undefined;
-    const asked = (claimed && requests.find((other) => [other.member?.displayName, other.author.displayName, other.author.username].includes(claimed))) || requests[0];
-    if (asked) return { id: asked.author.id, member: asked.member ?? (await member(asked.author.id)), startedWith: said(asked) };
-    const starter = await message.channel.fetchStarterMessage().catch(() => null);
-    const note = starter?.author.bot ? readTaskNote(starter.content) : undefined;
-    if (note) {
-      const source = await client.channels.fetch(note.channelId).catch(() => null);
-      const linked = source && "messages" in source ? await source.messages.fetch(note.messageId).catch(() => null) : null;
-      if (linked && linked.author.id === note.userId && !linked.author.bot) return { id: note.userId, member: await member(note.userId), startedWith: said(linked) };
-    }
-    // A thread started on someone's message: they're the one who asked.
-    return starter && !starter.author.bot ? { id: starter.author.id, member: starter.member, startedWith: said(starter) } : undefined;
-  }
-
 
   /** "join" while in a voice channel brings the bot in to say when agents finish or need someone; "quiet" cuts it off; "leave" sends it away. */
   async function voiceCommand(message: Message, kind: "join" | "leave" | "quiet") {

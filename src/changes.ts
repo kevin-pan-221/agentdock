@@ -16,6 +16,12 @@ export interface Changes {
   url?: string;
 }
 
+/** The GitHub repository a folder's origin is, "owner/name"; a login written into the remote's address stays out of it. */
+export async function githubRepo(folder: string): Promise<string | undefined> {
+  const { stdout } = await promisify(execFile)("git", ["-C", folder, "remote", "get-url", "origin"], { timeout: 5_000 }).catch(() => ({ stdout: "" }));
+  return parseRepo(stdout.trim().replace(/^(https:\/\/)[^/]*@/, "$1"));
+}
+
 /**
  * Notes how a git repository's files stand, and returns what tells the changes since; undefined
  * where that can't be told. Snapshots go through an index and object store of their own in a
@@ -71,7 +77,7 @@ export async function trackChanges(folder: string): Promise<(() => Promise<Chang
         const remote = (await git("for-each-ref", "--contains", now, "--format=%(refname:lstrip=3)", "refs/remotes/origin")).split("\n").filter((name) => name && name !== "HEAD");
         const branch = remote.includes(current) ? current : remote[0];
         if (!branch) return where("not pushed");
-        const repo = parseRepo((await maybe("remote", "get-url", "origin")).replace(/^(https:\/\/)[^/]*@/, "$1"));
+        const repo = await githubRepo(folder);
         return { ...where("pushed", branch), ...(repo ? { url: `https://github.com/${repo}/tree/${branch.split("/").map(encodeURIComponent).join("/")}` } : {}) };
       } catch {
         return undefined;
