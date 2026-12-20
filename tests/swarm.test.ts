@@ -125,6 +125,7 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
       projects: async () => projects,
       models: async () => [],
       usage: async () => undefined,
+      createProject: async (name: string) => (projects.push(name), name),
       cloneProject: async (repo: string) => {
         clones.push(repo);
         await cloning();
@@ -140,9 +141,33 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
     const access = new Access(() => owner, store);
     const aliases = new Aliases(store, () => Object.values(ROLES).find((role) => role.botId === id)!.name);
     const router = new Router(store, host, new Prompts(), access, () => `<@${id}>`, aliases);
-    const swarms = new Swarms(store, router, aliases, access, () => id, async (project) => (project === "web" ? "nova/web" : undefined), { answersMs, copyMs });
+    const github = {
+      repos: new Map([["web", "nova/web"]]),
+      published: [] as string[],
+      invites: [] as string[],
+      login: undefined as string | undefined,
+    };
+    const swarms = new Swarms(
+      store,
+      router,
+      aliases,
+      access,
+      () => id,
+      {
+        repo: async (project) => github.repos.get(project),
+        publish: async (project) => {
+          if (project !== "fresh") return undefined;
+          github.published.push(project);
+          github.repos.set(project, "amy/fresh");
+          return { repo: "amy/fresh" };
+        },
+        login: async () => github.login,
+        invite: async (repo, login) => (github.invites.push(`${repo} ${login}`), true),
+      },
+      { answersMs, copyMs },
+    );
     bots.push({ id, swarms });
-    return { id, store, access, aliases, router, swarms, turns, finish, clones, slowClone: (wait: () => Promise<void>) => void (cloning = wait) };
+    return { id, store, access, aliases, router, swarms, turns, finish, clones, github, slowClone: (wait: () => Promise<void>) => void (cloning = wait) };
   }
   const amy = bot("901", AMY, ["11", "12"], ["api", "web"]);
   const nic = bot("902", NIC, ["21", "22"], ["web"]);
@@ -256,21 +281,71 @@ test("a bot without the repository copies it first, and is out when it can't in 
     const s = server();
     (await (s.nic.router as unknown as { host: AgentHost }).host.projects()).splice(0);
     s.nic.slowClone(clone);
+    s.nic.github.login = "nic-gh";
     await s.open();
     await s.say(AMY, directory);
     await s.say(AMY, "Go");
-    return { clones: s.nic.clones, who: s.from("901").find((content) => content.includes("Who's in"))! };
+    return { clones: s.nic.clones, who: s.from("901").find((content) => content.includes("Who's in"))!, here: s.from("902").find((content) => content.startsWith("🙋"))! };
   };
   const quick = await without(async () => {});
   assert.deepEqual(quick.clones, ["nova/web"]);
   assert.match(quick.who, /✅ @nic-codex/);
   assert.match((await without(() => new Promise((resolve) => setTimeout(resolve, 400)))).who, /❌ @nic-codex · still copying/);
-  assert.match((await without(async () => Promise.reject(new Error("no access")))).who, /❌ @nic-codex · can't get/);
+  assert.match((await without(async () => Promise.reject(new Error("no access")))).who, /❌ @nic-codex · no access to the repo/);
   const local = await without(async () => {}, "api");
   assert.deepEqual(local.clones, [], "no GitHub repository to copy");
   assert.match(local.who, /❌ @nic-codex · can't get/);
+  assert.doesNotMatch(local.here, /github:/, "a login is only for a repo it can't see");
   const nowhere = await without(async () => {}, "none");
   assert.match(nowhere.who, /✅ @nic-codex/, "work that needs no directory needs no copy");
+});
+
+test("a new directory goes on GitHub for the other bots, and those that can't see it are invited", async () => {
+  const s = server();
+  s.nic.github.login = "nic-gh";
+  s.nic.slowClone(async () => Promise.reject(new Error("no access")));
+  await s.open();
+  await s.say(AMY, "new fresh");
+  await s.say(AMY, "Go");
+  assert.deepEqual(s.amy.github.published, ["fresh"]);
+  assert.ok(s.from("901").some((content) => content.includes("private GitHub repo, `amy/fresh`")));
+  assert.deepEqual(s.nic.clones, ["amy/fresh"], "Nic's bot tried the repo before saying it can't");
+  assert.match(s.from("902").find((content) => content.startsWith("🙋"))!, /-# github:nic-gh$/);
+  assert.deepEqual(s.amy.github.invites, ["amy/fresh nic-gh"]);
+  const who = s.from("901").find((content) => content.includes("Who's in"))!;
+  assert.match(who, /✅ @nic-codex · invited to the repo/);
+  assert.match(s.amy.turns[0]!.prompt, /@nic-codex \(invited to the repo\)/);
+
+  // A bot that can already get it gives no login and isn't invited.
+  const open = server();
+  open.nic.github.login = "nic-gh";
+  await open.open();
+  await open.say(AMY, "new fresh");
+  await open.say(AMY, "Go");
+  assert.deepEqual(open.nic.clones, ["amy/fresh"]);
+  assert.doesNotMatch(open.from("902").find((content) => content.startsWith("🙋"))!, /github:/);
+  assert.deepEqual(open.amy.github.invites, []);
+  assert.match(open.from("901").find((content) => content.includes("Who's in"))!, /✅ @nic-codex$/m);
+
+  // Someone's existing repo isn't shared by itself: no invite, and the bot is out.
+  const existing = server();
+  existing.nic.github.login = "nic-gh";
+  (await (existing.nic.router as unknown as { host: AgentHost }).host.projects()).splice(0);
+  existing.nic.slowClone(async () => Promise.reject(new Error("no access")));
+  await existing.open();
+  await existing.say(AMY, "web");
+  await existing.say(AMY, "Go");
+  assert.deepEqual(existing.amy.github.invites, []);
+  assert.match(existing.from("901").find((content) => content.includes("Who's in"))!, /❌ @nic-codex · no access to the repo/);
+
+  // With no other bots, nothing goes online.
+  const alone = server();
+  for (const id of ["2", "3"]) (alone.guild.roles.cache as Collection<string, unknown>).delete(id);
+  await alone.open();
+  await alone.say(AMY, "new fresh");
+  await alone.say(AMY, "Go");
+  assert.deepEqual(alone.amy.github.published, []);
+  assert.equal(alone.amy.turns.length, 1);
 });
 
 test("stop calls a swarm off at any step, and nothing starts", async () => {

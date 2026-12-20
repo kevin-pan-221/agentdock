@@ -71,6 +71,10 @@ export class LocalHost implements AgentHost {
     return created.name;
   }
 
+  async publishProject(name: string) {
+    return this.folders.publish(name);
+  }
+
   async models(provider: Provider): Promise<ModelOption[]> {
     return (await this.runners[provider]?.models?.()) ?? [];
   }

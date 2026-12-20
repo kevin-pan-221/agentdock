@@ -16,6 +16,19 @@ const GOAL = (userId: string) => `🎯 <@${userId}> **What's the swarm's goal?**
 const ROLL = "📣 **Roll call**";
 const HERE = "🙋 **Here**";
 const LINE = /^(✅|❌) @([\w.-]+)(?: · (.+))?$/;
+/** Under a bot's answer when it can't see the repository: who to invite. */
+const LOGIN = /^-# github:([A-Za-z\d-]{1,39})$/m;
+const NO_ACCESS = "no access to the repo";
+
+/** What a swarm does on GitHub, with this machine's login. */
+export interface GitHub {
+  /** A directory's repository, "owner/name", when it has one. */
+  repo(project: string): Promise<string | undefined>;
+  /** Puts a directory made for a thread on GitHub; undefined for any other directory. */
+  publish(project: string): Promise<{ repo: string } | string | undefined>;
+  login(): Promise<string | undefined>;
+  invite(repo: string, login: string): Promise<boolean>;
+}
 
 /** An agent's answer to a roll call; `why` it's out, or what limits it. */
 interface Answer {
@@ -37,7 +50,7 @@ const shown = ({ name, in: isIn, why }: Answer) => `${isIn ? "✅" : "❌"} @${n
 
 export class Swarms {
   /** Roll calls under way: who has answered, what else the person said meanwhile, and how to end the wait. */
-  private readonly calling = new Map<string, { answers: Map<string, Answer[]>; more: string[]; heard(): void }>();
+  private readonly calling = new Map<string, { answers: Map<string, Answer[]>; logins: Map<string, string>; more: string[]; heard(): void }>();
 
   constructor(
     private readonly store: Store,
@@ -46,8 +59,7 @@ export class Swarms {
     private readonly access: Pick<Access, "canUse" | "level">,
     /** This bot's user ID. */
     private readonly me: () => string,
-    /** A directory's GitHub repository, "owner/name", when it has one. */
-    private readonly repoOf: (project: string) => Promise<string | undefined>,
+    private readonly github: GitHub,
     /** How long to wait for other bots, and, shorter, how long one may spend copying the repository first. */
     private readonly waits = { answersMs: 15_000, copyMs: 10_000 },
   ) {}
@@ -115,6 +127,8 @@ export class Swarms {
       return name && theirs.has(name) ? [{ name, in: mark === "✅", ...(why ? { why: why.slice(0, 100) } : {}) }] : [];
     });
     if (answers.length) call?.answers.set(message.author.id, answers);
+    const login = LOGIN.exec(message.content)?.[1];
+    if (login) call?.logins.set(message.author.id, login);
     call?.heard();
     return true;
   }
@@ -160,18 +174,27 @@ export class Swarms {
     const name = this.nameOf(thread.guild, lead);
     const others = this.others(thread.guild);
     const answers = new Map<string, Answer[]>();
+    const logins = new Map<string, string>();
     let over!: () => void;
     const done = new Promise<void>((resolve) => (over = resolve));
     const heard = () => {
       if (!this.setup(thread.id) || [...others.keys()].every((bot) => answers.has(bot))) over();
     };
     // Set before anything is waited for, so neither a second message nor a quick answer is missed.
-    this.calling.set(thread.id, { answers, more, heard });
+    this.calling.set(thread.id, { answers, logins, more, heard });
     let timer: NodeJS.Timeout | undefined;
     let asking: Message;
+    let made: string | undefined;
     try {
       const project = this.router.threadDirectory(thread.id)!;
-      const repo = project === NO_DIRECTORY ? undefined : await this.repoOf(project).catch(() => undefined);
+      let repo = project === NO_DIRECTORY ? undefined : await this.github.repo(project).catch(() => undefined);
+      // A directory made for this thread is only on this machine; other bots get it from GitHub.
+      if (!repo && project !== NO_DIRECTORY && others.size) {
+        const published = await this.github.publish(project).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+        if (typeof published === "object") repo = made = published.repo;
+        const said = typeof published === "object" ? `Made a private GitHub repo, \`${published.repo}\`, so other machines can get it.` : published;
+        if (said) await thread.send({ content: `-# ${said}`, allowedMentions: NO_PINGS }).catch(() => {});
+      }
       const where = project === NO_DIRECTORY ? "dir:none" : repo ? `repo:${repo}` : `dir:${project}`;
       asking = await thread.send({
         content: `${ROLL} · who can work on this with @${name}?\n-# ${where}`,
@@ -187,7 +210,14 @@ export class Swarms {
     }
     const off = !this.setup(thread.id);
     const own = this.store.agents().filter((agent) => agent.id !== lead.id).map((agent) => this.ownAnswer(agent, thread.guild, message.author.id, message.member));
-    const all = [...own, ...[...others].flatMap(([bot, names]) => answers.get(bot) ?? names.map((other) => ({ name: other, in: false, why: "no answer" })))];
+    // Only into a repo this swarm made: someone's existing code isn't shared with others by itself.
+    const invited = new Set<string>();
+    if (made && !off) for (const [bot, login] of logins) if (await this.github.invite(made, login).catch(() => false)) invited.add(bot);
+    const theirs = (bot: string, names: string[]) =>
+      (answers.get(bot) ?? names.map((other) => ({ name: other, in: false, why: "no answer" }))).map((answer) =>
+        invited.has(bot) && answer.why === NO_ACCESS ? { name: answer.name, in: true, why: "invited to the repo" } : answer,
+      );
+    const all = [...own, ...[...others].flatMap(([bot, names]) => theirs(bot, names))];
     // The question becomes its result, so the thread keeps one message.
     const result = off ? "The swarm was called off." : [`✅ @${name} · leads`, ...all.map(shown)].join("\n").slice(0, 1900);
     await asking.edit({ content: `📣 **Who's in**\n${result}`, allowedMentions: NO_PINGS }).catch(() => {});
@@ -201,6 +231,7 @@ export class Swarms {
     const userId = goal.author.id;
     const member: GuildMember | null = await thread.guild.members.fetch(userId).catch(() => null);
     let answers = this.store.agents().map((agent) => this.ownAnswer(agent, thread.guild, userId, member));
+    let login: string | undefined;
     const first = this.store.agents().find((_, index) => answers[index]!.in);
     if (first) {
       const spec = takeDirectory(message.content).directory ?? "";
@@ -208,13 +239,16 @@ export class Swarms {
       const copying = new Promise<"copying">((resolve) => (timer = setTimeout(() => resolve("copying"), this.waits.copyMs)));
       const joined = await Promise.race([this.router.joinDirectory(thread, first, message.content, userId, async () => {}), copying]);
       clearTimeout(timer);
-      const why = joined === "copying" ? `still copying \`${spec}\`` : this.router.threadDirectory(thread.id) ? undefined : `can't get \`${spec}\` on its machine`;
+      const repo = /\brepo:(\S+)/.test(message.content);
+      const why = joined === "copying" ? `still copying \`${spec}\`` : this.router.threadDirectory(thread.id) ? undefined : repo ? NO_ACCESS : `can't get \`${spec}\` on its machine`;
       if (why) answers = answers.map((answer) => (answer.in ? { ...answer, in: false, why } : answer));
+      // Shared only when it can't see the repo, so the lead can invite it.
+      login = why === NO_ACCESS ? await this.github.login().catch(() => undefined) : undefined;
       // Work handed over here from now on is this person's.
       this.store.createThread({ threadId: thread.id, ownerId: userId });
       this.store.setSetting(`goal:${thread.id}`, goal.id);
     }
-    if (answers.length) await thread.send({ content: [HERE, ...answers.map(shown)].join("\n"), allowedMentions: NO_PINGS }).catch(() => {});
+    if (answers.length) await thread.send({ content: [HERE, ...answers.map(shown), ...(login ? [`-# github:${login}`] : [])].join("\n"), allowedMentions: NO_PINGS }).catch(() => {});
   }
 
   /**

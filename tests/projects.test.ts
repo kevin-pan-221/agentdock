@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Projects } from "../src/projects.js";
+import { acceptInvite, inviteToRepo, Projects } from "../src/projects.js";
 
 test("projects are the visible folders inside the root, newest first, and nothing else", () => {
   const root = mkdtempSync(join(tmpdir(), "projects-"));
@@ -77,4 +78,54 @@ test("cloning copies a GitHub repo into the root under its name, with gh, else g
   });
   assert.match(String(failed), /Couldn't clone `amy\/private`: GraphQL: Could not resolve to a Repository\. Check that this machine's GitHub login can see it/);
   assert.equal(new Projects(root).get("private"), undefined, "a failed clone leaves nothing behind");
+});
+
+test("a new directory starts with a commit, and only a directory made here goes on GitHub, privately", async () => {
+  const root = mkdtempSync(join(tmpdir(), "projects-"));
+  const projects = new Projects(root);
+  const made = projects.create("game") as { path: string };
+  assert.equal(spawnSync("git", ["rev-list", "--count", "HEAD"], { cwd: made.path, encoding: "utf8" }).stdout.trim(), "1", "agents can branch off it");
+  const ran: string[][] = [];
+  const published = await projects.publish("game", async (command, args) => {
+    ran.push([command, ...args]);
+    spawnSync("git", ["remote", "add", "origin", "https://github.com/amy/game.git"], { cwd: made.path });
+  });
+  assert.deepEqual(published, { repo: "amy/game" });
+  assert.deepEqual(ran, [["gh", "repo", "create", "game", "--private", "--source", made.path, "--remote", "origin", "--push"]]);
+
+  mkdirSync(join(root, "mine"));
+  spawnSync("git", ["init", "-q"], { cwd: join(root, "mine") });
+  assert.equal(await projects.publish("mine", async () => assert.fail("someone's own code stays put")), undefined);
+  projects.create("taken-name");
+  assert.match(String(await projects.publish("taken-name", async () => Promise.reject(Object.assign(new Error("x"), { stderr: "Name already exists on this account" })))), /Couldn't put `taken-name` on GitHub: Name already exists/);
+});
+
+test("a clone that fails takes a waiting invite to that repo and tries again; invites check what they're given", async () => {
+  const root = mkdtempSync(join(tmpdir(), "projects-"));
+  const tries: string[] = [];
+  const accepted: string[] = [];
+  const clone = (repo: string, invited: boolean) =>
+    new Projects(root).clone(repo, async (_command, args) => {
+      tries.push(args[2]!);
+      if (!accepted.includes(repo)) throw Object.assign(new Error("x"), { stderr: "not found" });
+      mkdirSync(args[3]!);
+    }, async (wanted) => invited && (accepted.push(wanted), true));
+  assert.deepEqual(await clone("amy/fresh", true), { name: "fresh", path: join(root, "fresh") });
+  assert.deepEqual(tries, ["amy/fresh", "amy/fresh"]);
+  assert.match(String(await clone("amy/other", false)), /Couldn't clone `amy\/other`: not found/);
+
+  const calls: string[][] = [];
+  const gh = async (args: string[]) => {
+    calls.push(args);
+    return args[1] === "user/repository_invitations" ? JSON.stringify([{ id: 7, repository: { full_name: "someone/else" } }, { id: 8, repository: { full_name: "Amy/Fresh" } }]) : "";
+  };
+  assert.equal(await acceptInvite("amy/fresh", gh), true);
+  assert.deepEqual(calls.at(-1), ["api", "-X", "PATCH", "user/repository_invitations/8"], "only that repo's invite");
+  assert.equal(await acceptInvite("amy/none", gh), false);
+  assert.equal(await inviteToRepo("amy/fresh", "nic-gh", gh), true);
+  assert.deepEqual(calls.at(-1), ["api", "-X", "PUT", "repos/amy/fresh/collaborators/nic-gh", "-f", "permission=push"]);
+  const before = calls.length;
+  assert.equal(await inviteToRepo("amy/fresh", "../../orgs/x", gh), false);
+  assert.equal(await inviteToRepo("not a repo", "nic", gh), false);
+  assert.equal(calls.length, before, "nothing odd reaches GitHub");
 });

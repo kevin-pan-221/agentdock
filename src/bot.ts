@@ -42,7 +42,7 @@ import { collectReport } from "./discord/reports.js";
 import { parseAgentChoice, parseIntent } from "./intents.js";
 import { takeDirectory } from "./directories.js";
 import { acquireLock } from "./lock.js";
-import { Projects } from "./projects.js";
+import { githubLogin, inviteToRepo, Projects } from "./projects.js";
 import { Router, type Requester } from "./router.js";
 import { registerSecret } from "./secrets.js";
 import { Store, type Agent } from "./store.js";
@@ -132,7 +132,12 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const log = ownerLog(join(home, "logs"));
   const router = new Router(store, host, prompts, access, me, aliases, log);
   const teams = new Teams(store, router, aliases, access, () => client.user!.id, (channelId) => answeringAgent(store, channelId));
-  const swarms = new Swarms(store, router, aliases, access, () => client.user!.id, (project) => host.githubRepo(project));
+  const swarms = new Swarms(store, router, aliases, access, () => client.user!.id, {
+    repo: (project) => host.githubRepo(project),
+    publish: (project) => host.publishProject(project),
+    login: () => githubLogin(),
+    invite: (repo, login) => inviteToRepo(repo, login),
+  });
   const speech = findSpeech(home);
   const voice = new Voice(speech, log);
   router.onSpeak = (guildId, line, speaker, accent) => voice.say(guildId, line, speaker, accent);
