@@ -294,7 +294,15 @@ test("a bot without the repository copies it first, and is out when it can't in 
   assert.match((await without(async () => Promise.reject(new Error("no access")))).who, /❌ @nic-codex · no access to the repo/);
   const local = await without(async () => {}, "api");
   assert.deepEqual(local.clones, [], "no GitHub repository to copy");
-  assert.match(local.who, /❌ @nic-codex · can't get/);
+  assert.match(local.who, /❌ @nic-codex · `api` is only on the lead's machine, not on GitHub/);
+  // Nic's own `api` is another folder that shares the name: working there, his work would never reach Amy's.
+  const twin = server();
+  (await (twin.nic.router as unknown as { host: AgentHost }).host.projects()).push("api");
+  await twin.open();
+  await twin.say(AMY, "api");
+  await twin.say(AMY, "Go");
+  assert.match(twin.from("901").find((content) => content.includes("Who's in"))!, /❌ @nic-codex · `api` is only on the lead's machine, not on GitHub/);
+  assert.equal(twin.nic.router.threadDirectory("t1"), undefined);
   assert.doesNotMatch(local.here, /github:/, "a login is only for a repo it can't see");
   const nowhere = await without(async () => {}, "none");
   assert.match(nowhere.who, /✅ @nic-codex/, "work that needs no directory needs no copy");

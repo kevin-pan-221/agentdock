@@ -235,12 +235,22 @@ export class Swarms {
     const first = this.store.agents().find((_, index) => answers[index]!.in);
     if (first) {
       const spec = takeDirectory(message.content).directory ?? "";
+      // A directory that isn't on GitHub is only on the lead's machine; one here by the same name is another.
+      const local = /^-# dir:(?!none$)/m.test(message.content);
       let timer: NodeJS.Timeout | undefined;
       const copying = new Promise<"copying">((resolve) => (timer = setTimeout(() => resolve("copying"), this.waits.copyMs)));
-      const joined = await Promise.race([this.router.joinDirectory(thread, first, message.content, userId, async () => {}), copying]);
+      const joined = local ? undefined : await Promise.race([this.router.joinDirectory(thread, first, message.content, userId, async () => {}), copying]);
       clearTimeout(timer);
       const repo = /\brepo:(\S+)/.test(message.content);
-      const why = joined === "copying" ? `still copying \`${spec}\`` : this.router.threadDirectory(thread.id) ? undefined : repo ? NO_ACCESS : `can't get \`${spec}\` on its machine`;
+      const why = local
+        ? `\`${spec}\` is only on the lead's machine, not on GitHub`
+        : joined === "copying"
+          ? `still copying \`${spec}\``
+          : this.router.threadDirectory(thread.id)
+            ? undefined
+            : repo
+              ? NO_ACCESS
+              : `can't get \`${spec}\` on its machine`;
       if (why) answers = answers.map((answer) => (answer.in ? { ...answer, in: false, why } : answer));
       // Shared only when it can't see the repo, so the lead can invite it.
       login = why === NO_ACCESS ? await this.github.login().catch(() => undefined) : undefined;
