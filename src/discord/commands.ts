@@ -51,6 +51,7 @@ export const COMMANDS = [
     .setName("swarm")
     .setDescription("One agent plans a goal and leads every agent here that you can use, other people's too")
     .addMentionableOption((option) => option.setName("agent").setDescription("Which of this bot's agents leads, like @nova-codex").setRequired(true)),
+  new SlashCommandBuilder().setName("finalize").setDescription("Have this thread's lead wrap the work up into a usable version, fast"),
   new SlashCommandBuilder().setName("status").setDescription("What this bot's agents are doing, here or anywhere"),
   new SlashCommandBuilder().setName("stop").setDescription("Stop this bot's agents in this thread"),
   new SlashCommandBuilder().setName("help").setDescription("How to talk to this bot's agents, and how to get your own"),
@@ -120,7 +121,7 @@ export function help(me: string, agents: string[] = []): string {
     "- Answer my questions and approvals by replying in the thread: `yes`, `no`, `always`, an option's number, or your own words",
     "- Mention several bots in one message and we all work in the same thread; I can mention another bot too, to hand it something",
     "",
-    "**Commands**: `/swarm` (pick one of my agents to lead, then give it a goal in the thread: it plans, and puts every agent you can use here to work, other people's too), `/agents settings` (who can use me, models), `/agents disable` and `/agents enable` with an agent's @name (my owner turns one agent off or back on), `/agents rename` (my owner changes what we're called), `/status`, `/stop`, `/alerts` (GitHub pull requests, issues and commits, for my owner)",
+    "**Commands**: `/swarm` (pick one of my agents to lead, then give it a goal in the thread: it plans, and puts every agent you can use here to work, other people's too), `/agents settings` (who can use me, models), `/agents disable` and `/agents enable` with an agent's @name (my owner turns one agent off or back on), `/agents rename` (my owner changes what we're called), `/finalize` (in a thread: the lead stops adding and wraps the work up into a usable version), `/status`, `/stop`, `/alerts` (GitHub pull requests, issues and commits, for my owner)",
     "",
     "**Want your own agent bot?** It runs on your machine with the Claude Code, Codex or Antigravity you're signed in to there:",
     "1. At <https://discord.com/developers/applications>, click **New Application** (its name is what people will @mention), then on **Bot**, **Reset Token** and copy it. Keep it secret: never paste it in Discord.",
@@ -212,6 +213,7 @@ export async function handleCommand(interaction: ChatInputCommandInteraction, co
       if (!stopped.length) return await say("Nothing you can stop is running here.");
       return await interaction.reply({ content: `Stopping ${stopped.join(", ")}… (<@${userId}>)`, allowedMentions: { parse: [] } });
     }
+    if (interaction.commandName === "finalize") return await finalize(interaction, context);
     if (interaction.commandName === "status") {
       const here = context.router.status(interaction.channelId);
       if (here.length) return await say(here.join("\n"));
@@ -238,6 +240,21 @@ export async function startSwarm(interaction: ChatInputCommandInteraction, conte
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const thread = await context.swarms.open(channel, agent, interaction.user.id, interaction.guild!);
   await interaction.editReply({ content: `Your swarm is in ${thread}: answer the questions there and it starts.` });
+}
+
+/** `/finalize`, in a thread: this bot's agent leading it gets the finalize brief, and everyone sees who asked. */
+export async function finalize(interaction: ChatInputCommandInteraction, context: Pick<CommandContext, "router" | "access" | "store">) {
+  const say = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  const thread = interaction.channel?.isThread() ? interaction.channel : undefined;
+  if (!thread) return void (await say("Run `/finalize` in the thread whose work should wrap up."));
+  const lead = context.router.leadIn(thread.id);
+  if (lead === "elsewhere") return void (await say("Another bot's agent leads this thread: use that bot's `/finalize`."));
+  if (!lead) return void (await say("None of my agents work in this thread."));
+  if (!context.access.canUse(interaction.user.id, interaction.member, lead.id)) return void (await say(`**${lead.name}** isn't open to you; <@${lead.ownerId}> can change that in /agents settings.`));
+  if (context.store.agentOff(lead.id)) return void (await say(`**${lead.name}** is turned off.`));
+  await interaction.reply({ content: `🏁 <@${interaction.user.id}> asked **${lead.name}** to finalize: no new parts, everything on the shared branch, run and checked, then a summary of how to use it.`, allowedMentions: { parse: [] } });
+  const message = await interaction.fetchReply();
+  await context.router.finalize(thread, lead, { id: interaction.user.id, member: interaction.member }, message);
 }
 
 /** The Stop button on a working card: stops that agent's turn, for anyone who may stop it here, as saying "stop" to it does. */

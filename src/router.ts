@@ -66,6 +66,14 @@ const UNKNOWN_MODEL = "default model";
 const RESTART_WITHIN_MS = 20_000;
 /** How long a lead's helpers' "done" reports wait for the rest of its helpers before it hears them anyway. */
 export const HOLD_REPORTS_MS = 2 * 60_000;
+/** What `/finalize` tells a thread's lead. */
+export const FINALIZE =
+  "(AgentDock: finalize. Get to a usable version of this as soon as you can. Stop adding: no new features or parts. " +
+  "1. List what's left, cut everything a first usable version doesn't need, and say in a line what you cut. " +
+  "2. Tell each agent still working, in one line each, to finish and push what's nearly done or drop it, then report. " +
+  "3. Get everything onto the thread's shared branch so it builds and runs as one. " +
+  "4. Run it as a person would; for anything people see or play, look at a screenshot or short clip yourself. " +
+  "5. Finish with one message for the person: how to run it, what works, and what's known broken. If you keep the shared note, update it to match.)";
 /** A report that needs the lead now rather than with the others. */
 const UNSETTLED = /\b(blocked|looks wrong|ran out|couldn'?t|can'?t|failed|question)\b/i;
 /** A thread's worktree unused this long is removed, if nothing in it is uncommitted. */
@@ -722,7 +730,9 @@ export class Router {
     const held = this.held.get(key);
     // Woken by each "done" while others still work, a lead spends a turn just noting it; it hears
     // them together instead: when the last helper reports, after a while, or with anything urgent.
-    if (!this.active.has(key) && ping.from && !ping.system && !UNSETTLED.test(ping.text.slice(0, 400)) && this.helpersOut(thread.id, agent.id)) {
+    // Finalizing, a lead handles each report as it comes, so blockers get answered at once.
+    const finalizing = this.store.setting(`finalizing:${thread.id}`) === "1";
+    if (!finalizing && !this.active.has(key) && ping.from && !ping.system && !UNSETTLED.test(ping.text.slice(0, 400)) && this.helpersOut(thread.id, agent.id)) {
       const timer =
         held?.timer ??
         setTimeout(() => {
@@ -1636,6 +1646,33 @@ export class Router {
     this.store.setSetting(`supervisor:${thread.id}`, agent.id);
     this.log("supervisor", { thread: thread.id, agent: agent.id, team });
     await this.changeNote(thread, (note) => ({ team, body: note?.body || EMPTY_NOTE }));
+  }
+
+  /**
+   * This bot's agent that leads a thread: its supervisor, else the one this bot's agents answer
+   * with there. "elsewhere" when another bot's agent keeps the thread's note.
+   */
+  leadIn(threadId: string): Agent | "elsewhere" | undefined {
+    const supervisor = this.supervisor(threadId);
+    if (supervisor) return supervisor;
+    if (this.store.setting(`note:${threadId}`)) return "elsewhere";
+    const here = this.store.sessions(threadId);
+    if (!here.length) return undefined;
+    // The first agent a person named here, which answers when nobody is named.
+    return this.store.agent(this.store.setting(`agent:${threadId}`) ?? "") ?? this.store.agent(here[0]!.agentId);
+  }
+
+  /** `/finalize`: the lead wraps the thread's work up into a usable version, and hears each report as it comes from now on. */
+  async finalize(thread: AnyThreadChannel, agent: Agent, requester: Requester, message: Message): Promise<void> {
+    const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
+    const refusal = this.refusal(agent, requester);
+    if (refusal) return void (await reply(refusal));
+    this.personPosted(thread.id);
+    this.store.setSetting(`finalizing:${thread.id}`, "1");
+    this.log("finalize", { thread: thread.id, agent: agent.id, by: requester.id });
+    // Not passing the bot's own post as the request's message, which would read as another agent's.
+    const ping: WaitingForProject = { text: FINALIZE, userId: requester.id, messageId: message.id };
+    await this.begin(thread, agent, ping, reply, async () => reply(`-# **${agent.name}** finishes what it's on, then finalizes.`));
   }
 
   /** Who the thread's shared note lists, the supervisor first. */

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { Collection, type Message } from "discord.js";
 import { Prompts } from "../src/discord/prompts.js";
-import { agentLabel, autoApproves, labelledFor, describeStep, HOLD_REPORTS_MS, MAX_HANDOFFS, otherAgentBots, Router, untilStopped } from "../src/router.js";
+import { agentLabel, autoApproves, labelledFor, describeStep, FINALIZE, HOLD_REPORTS_MS, MAX_HANDOFFS, otherAgentBots, Router, untilStopped } from "../src/router.js";
 import type { Agent } from "../src/store.js";
 import { amysCodex, harness, type Card } from "./harness.js";
 
@@ -1327,6 +1327,72 @@ test("an idle lead hears helpers' done reports together, but at once when one is
   await asked.ping("amy", "how's it going?");
   await asked.settle();
   assert.match(asked.turns[3]!.prompt, /API done\.[\s\S]*how's it going\?/, "a person's word brings what was held with it");
+});
+
+test("/finalize gives the lead the finalize brief with what was held, and from then on it hears each report at once", async () => {
+  const team = () => {
+    const h = harness(["api"], { worktrees: true });
+    h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
+    h.store.saveAgent({ id: "antigravity", ownerId: "amy", provider: "antigravity", name: "Antigravity", model: null });
+    h.store.saveSession({ threadId: h.thread.id, agentId: "codex", project: "api", sessionId: null, status: "done", seenMessageId: null });
+    h.says.push("@Claude Code take the API, @Antigravity take the UI.", "UI going", "API done.");
+    // As the bot does when a person names Codex first.
+    h.store.setSetting(`agent:${h.thread.id}`, "codex");
+    return h;
+  };
+  const started = async (h: ReturnType<typeof team>) => {
+    await h.ping("amy", "build the feature");
+    await h.settle();
+    h.finishers[0]!({ status: "completed", sessionId: "s1" });
+    await h.settle();
+    return h.turns.findIndex((turn) => turn.provider === "claude");
+  };
+  const finalize = async (h: ReturnType<typeof team>) => {
+    const lead = h.router.leadIn(h.thread.id);
+    assert.ok(lead && lead !== "elsewhere");
+    const message = { id: "700", author: { id: "999", bot: true }, channel: h.thread, reply: async () => {}, react: async () => {} } as unknown as Message;
+    await h.router.finalize(h.thread as never, lead, { id: "amy", member: { roles: ["role"] } as never }, message);
+    await h.settle();
+    return lead;
+  };
+
+  const held = team();
+  held.finishers[await started(held)]!({ status: "completed", sessionId: "s2" });
+  await held.settle();
+  assert.equal(held.turns.length, 3, "held while Antigravity works");
+  assert.equal((await finalize(held)).id, "codex", "the agent the thread answers with leads it");
+  assert.equal(held.turns[3]?.provider, "codex");
+  assert.ok(held.turns[3]!.prompt.includes(FINALIZE));
+  assert.match(held.turns[3]!.prompt, /API done\./, "with the report that was held");
+
+  const early = team();
+  const claude = await started(early);
+  await finalize(early);
+  early.finishers[3]!({ status: "completed", sessionId: "s1" });
+  await early.settle();
+  early.finishers[claude]!({ status: "completed", sessionId: "s2" });
+  await early.settle();
+  assert.equal(early.turns[4]?.provider, "codex", "a report reaches a finalizing lead at once, though Antigravity still works");
+  assert.match(early.turns[4]!.prompt, /API done\./);
+
+  const shut = team();
+  await started(shut);
+  const message = { id: "701", author: { id: "999", bot: true }, channel: shut.thread, reply: async () => {}, react: async () => {} } as unknown as Message;
+  await shut.router.finalize(shut.thread as never, shut.store.agent("codex")!, { id: "eve", member: { roles: [] } as never }, message);
+  await shut.settle();
+  assert.equal(shut.turns.length, 3, "someone the lead isn't open to can't finalize");
+  assert.equal(shut.store.setting(`finalizing:${shut.thread.id}`), undefined);
+});
+
+test("/finalize goes to the lead's own bot: another bot's note means it leads elsewhere, and a thread without my agents has none", () => {
+  const h = harness(["api"]);
+  assert.equal(h.router.leadIn(h.thread.id), undefined);
+  h.store.saveSession({ threadId: h.thread.id, agentId: "codex", project: "api", sessionId: null, status: "done", seenMessageId: null });
+  assert.equal((h.router.leadIn(h.thread.id) as { id: string }).id, "codex");
+  h.store.setSetting(`note:${h.thread.id}`, "800");
+  assert.equal(h.router.leadIn(h.thread.id), "elsewhere");
+  h.store.setSetting(`supervisor:${h.thread.id}`, "codex");
+  assert.equal((h.router.leadIn(h.thread.id) as { id: string }).id, "codex", "this bot's supervisor leads, whatever note came before");
 });
 
 test("agents started by one message work at once: the first in the thread's folder, the others in worktrees", async () => {
