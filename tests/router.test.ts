@@ -1402,6 +1402,15 @@ test("a brief from another person's agent gets a report even when the reply does
   h.finishers[1]!({ status: "completed", sessionId: "s" });
   await h.settle();
   assert.equal(h.voiced.filter((message) => message.includes("<@4242>")).length, reports, "a reply that mentions it needs no extra report");
+  // Made up, shaped like an Anthropic key.
+  const key = "sk-ant-api03-madeUpKeyForThisTest0000";
+  await brief("302");
+  await h.settle();
+  h.finishers[2]!({ status: "failed", sessionId: "s", error: `401 invalid x-api-key ${key}` });
+  await h.settle();
+  const failed = h.voiced.filter((message) => message.includes("<@4242> ran out"));
+  assert.equal(failed.length, 1, h.voiced.join("\n---\n"));
+  assert.ok(!failed[0]!.includes(key), "a failed run's error is posted with its secrets hidden");
 });
 
 test("a reply that mentions someone says whom the work is for, so another bot can tell", async () => {

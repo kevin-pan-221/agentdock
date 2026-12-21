@@ -1584,7 +1584,7 @@ export class Router {
     for (const other of handTo) await this.handOver(thread, agent, other, reply.text, ping, posted, handTo.length > 1);
     // A helper reports even when it doesn't mention whoever handed it the work; a stopped one doesn't.
     if (!turn.restarting) {
-      const report = result.status === "failed" ? `ran out: ${clip(result.error ?? "unknown error", 300)}` : reply.text;
+      const report = result.status === "failed" ? `ran out: ${maskSecrets(clip(result.error ?? "unknown error", 300))}` : reply.text;
       for (const lead of this.siblings(agent))
         if (this.delegated.has(`${thread.id}:${lead.id}>${agent.id}`)) {
           if (result.status === "interrupted") this.delegated.delete(`${thread.id}:${lead.id}>${agent.id}`);
