@@ -41,6 +41,39 @@ test("a ping runs the agent in its only project, with the thread so far as conte
   assert.match(done?.data.footer?.text ?? "", /^\d+s · 1 step · mention me to continue$/);
 });
 
+test("a person's message right after their request adds to it; later, or someone else's, is new", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "start the game");
+  await h.settle();
+  const now = Date.now();
+  assert.equal(h.router.addingOn("thread1", amysCodex, "amy", now), true);
+  assert.equal(h.router.addingOn("thread1", amysCodex, "sam", now), false, "someone else's");
+  assert.equal(h.router.addingOn("thread1", amysCodex, "amy", now + 61_000), false, "a minute on, a new request");
+  assert.equal(h.router.addingOn("elsewhere", amysCodex, "amy", now), false);
+  h.finishers[0]!({ status: "completed", sessionId: "s" });
+  await h.settle();
+  assert.equal(h.router.addingOn("thread1", amysCodex, "amy", now), false, "nothing to add to once it's done");
+});
+
+test("an agent that ran out of usage says so in its status until it works again", async () => {
+  const h = harness(["api"]);
+  await h.ping("amy", "build it");
+  await h.settle();
+  h.finishers[0]!({ status: "failed", sessionId: "s", error: "You've hit your usage limit. Resets in 2h." });
+  await h.settle();
+  assert.match(h.router.agentStatus(amysCodex), /\*\*out of usage\*\* for 1h 59m|\*\*out of usage\*\* for 2h/);
+  await h.ping("amy", "try again");
+  await h.settle();
+  h.finishers[1]!({ status: "completed", sessionId: "s" });
+  await h.settle();
+  assert.doesNotMatch(h.router.agentStatus(amysCodex), /out of usage/);
+  await h.ping("amy", "once more");
+  await h.settle();
+  h.finishers[2]!({ status: "failed", sessionId: "s", error: "spawn codex ENOENT" });
+  await h.settle();
+  assert.doesNotMatch(h.router.agentStatus(amysCodex), /out of usage/, "other failures aren't running out");
+});
+
 test("only the owner and the roles and people they picked get an answer", async () => {
   const h = harness(["api"]);
   await h.ping("bob", "run the migrations", []);

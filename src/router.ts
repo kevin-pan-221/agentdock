@@ -42,6 +42,7 @@ import { EMPTY_NOTE, noteContent, NoteTap, readNote, type SharedNote } from "./t
 import { spokenApproval, spokenFailure, spokenLines, spokenQuestions, VOICE_NOTE, withoutVoiceTags } from "./voice/lines.js";
 import { checkInText, helperState, type HelperState } from "./checkins.js";
 import { briefGist, Briefs, type Brief } from "./briefs.js";
+import { outOfUsage, usageBack } from "./outOfUsage.js";
 
 const NO_MENTIONS = { parse: [] } as { parse: [] };
 const UNTITLED = "New task";
@@ -178,6 +179,9 @@ interface Asking {
  * Sends each `@agent` ping in a thread to that agent's machine and streams the reply back under
  * the agent's name. Every agent keeps its own session per thread, so several can work in one.
  */
+/** How soon after asking a person's next message still counts as adding to it. */
+const FOLLOW_UP_MS = 60_000;
+
 export class Router {
   private readonly active = new Map<string, ActiveTurn>();
   /** Agents waiting to hear where to work, by thread and agent. */
@@ -582,11 +586,26 @@ export class Router {
       .filter((session) => !busy.includes(session))
       .slice(0, 5)
       .map((session) => `- <#${session.threadId}>${session.project ? ` · ${directoryLabel(session.project)}` : ""} · ${session.status === "working" || session.status === "waiting" ? "stopped" : session.status}`);
+    const out = outOfUsage(this.store, agent.id);
     return [
-      `**${agent.name}**${this.store.agentOff(agent.id) ? " · **turned off**" : ""} · model: ${agent.model ? `\`${agent.model}\`` : "its default"}${this.store.agentEffort(agent.id) ? ` · ${this.store.agentEffort(agent.id)} effort` : ""} · ${LEVEL_NAMES[level].label.toLowerCase()}`,
+      `**${agent.name}**${this.store.agentOff(agent.id) ? " · **turned off**" : ""}${out ? ` · **out of usage** for ${formatDuration(out)}` : ""} · model: ${agent.model ? `\`${agent.model}\`` : "its default"}${this.store.agentEffort(agent.id) ? ` · ${this.store.agentEffort(agent.id)} effort` : ""} · ${LEVEL_NAMES[level].label.toLowerCase()}`,
       busy.length ? `**Working now**\n${now.join("\n")}` : "Not working on anything right now.",
       ...(recent.length ? [`**Recent threads**\n${recent.join("\n")}`] : []),
     ].join("\n");
+  }
+
+  /** Whether any agent here is working, or waiting to hear from another bot's. */
+  get working(): boolean {
+    return this.active.size > 0 || this.awaiting.size > 0;
+  }
+
+  /**
+   * Whether a person's message adds to what they asked this agent here moments ago, so it goes to
+   * that agent rather than to a free one, which would do the same thing a second time.
+   */
+  addingOn(threadId: string, agent: Agent, userId: string, now = Date.now()): boolean {
+    const turn = this.active.get(`${threadId}:${agent.id}`);
+    return Boolean(turn && turn.userId === userId && now - turn.started < FOLLOW_UP_MS);
   }
 
   /** Threads where this agent is working right now. */
@@ -942,6 +961,7 @@ export class Router {
       if (key.startsWith(`${threadId}:`)) {
         clearTimeout(awaiting.timer);
         this.awaiting.delete(key);
+        this.onBusyChange?.();
       }
   }
 
@@ -983,6 +1003,7 @@ export class Router {
       this.stopBriefs(thread.id, lead.id, helperId);
       clearTimeout(this.awaiting.get(`${thread.id}:${helperId}`)?.timer);
       this.awaiting.delete(`${thread.id}:${helperId}`);
+      this.onBusyChange?.();
     }
     for (const { helperId, helper } of briefed) {
       const brief = { helperId, helper, leadId: lead.id, messageIds: posted, sentAt: since, gist: briefGist(text, helper) };
@@ -993,6 +1014,7 @@ export class Router {
       const awaiting: Awaiting = { lead, helper, helperId, userId: ping.userId, since, checks: 0, timer: undefined as never };
       awaiting.timer = setTimeout(() => void this.checkIn(thread, key), Math.max(0, since + this.checkIns.firstMs - Date.now()));
       this.awaiting.set(key, awaiting);
+      this.onBusyChange?.();
     }
   }
 
@@ -1019,6 +1041,7 @@ export class Router {
       return;
     }
     this.awaiting.delete(key);
+    this.onBusyChange?.();
     if (state.state === "reported" || state.state === "working") return;
     if (state.state === "silent" && this.toldSilent.has(key)) return;
     if (state.state === "silent") this.toldSilent.add(key);
@@ -1484,6 +1507,10 @@ export class Router {
     this.active.delete(key);
     this.onBusyChange?.();
     const status = result.status === "completed" ? "done" : result.status === "interrupted" ? "stopped" : "failed";
+    // Remembered, so a swarm's roll call and status say it's out rather than its next part failing.
+    const back = result.status === "failed" ? usageBack(result.error ?? "") : undefined;
+    if (back) this.store.setSetting(`usageBack:${agent.id}`, String(back));
+    else if (result.status === "completed") this.store.deleteSetting(`usageBack:${agent.id}`);
     // `seen` stays at the request, so what others said during the turn is in the next one's
     // background; what this agent already has is left out of it by ID instead.
     this.store.setSetting(`known:${key}`, turn.known.join(","));

@@ -2,7 +2,8 @@ import type { AnyThreadChannel, Guild, GuildMember, Message, TextChannel } from 
 import type { Access, Member } from "../access.js";
 import { NO_DIRECTORY, takeDirectory } from "../directories.js";
 import { parseIntent } from "../intents.js";
-import type { Router } from "../router.js";
+import { outOfUsage } from "../outOfUsage.js";
+import { formatDuration, type Router } from "../router.js";
 import type { Agent, Store } from "../store.js";
 import { aliasBot, isAliasName, type Aliases } from "./aliases.js";
 import { readableRequest, threadTitle } from "./mentions.js";
@@ -281,6 +282,8 @@ export class Swarms {
     const name = this.nameOf(guild, agent);
     if (!this.access.canUse(userId, member, agent.id)) return { name, in: false, why: "not open to you" };
     if (this.store.agentOff(agent.id)) return { name, in: false, why: "turned off" };
+    const out = outOfUsage(this.store, agent.id);
+    if (out) return { name, in: false, why: `out of usage for ${formatDuration(out)}` };
     return { name, in: true, ...(this.access.level === "read" ? { why: "read only" } : {}) };
   }
 

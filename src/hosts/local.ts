@@ -10,6 +10,24 @@ import type { Projects } from "../projects.js";
 import type { AgentHost, HostTurn } from "./types.js";
 
 /** Runs agents on this machine, inside the projects folder. */
+/**
+ * Where a new copy of a thread starts when another machine already pushed the thread's branch:
+ * that branch, fetched, unless this copy has commits it lacks. Without it, a machine whose
+ * checkout is old starts its agents on old code.
+ */
+async function sharedStart(repo: string, threadId: string): Promise<string | undefined> {
+  const shared = `agentdock/${threadId.split("-")[0]}`;
+  const ref = `refs/remotes/origin/${shared}`;
+  const git = (...args: string[]) => promisify(execFile)("git", ["-C", repo, ...args], { timeout: 15_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  try {
+    await git("fetch", "-q", "origin", `+refs/heads/${shared}:${ref}`);
+    await git("merge-base", "--is-ancestor", "HEAD", ref);
+    return ref;
+  } catch {
+    return undefined;
+  }
+}
+
 export class LocalHost implements AgentHost {
   readonly online = true;
 
@@ -35,7 +53,7 @@ export class LocalHost implements AgentHost {
       mkdirSync(dirname(path), { recursive: true });
       const git = (...args: string[]) => promisify(execFile)("git", ["-C", folder.path, "worktree", "add", "-q", ...args], { timeout: 60_000 });
       // The branch is left over when a worktree was deleted by hand; it carries on from there.
-      const failed = await git("-b", branch, path, "HEAD")
+      const failed = await git("-b", branch, path, (await sharedStart(folder.path, threadId)) ?? "HEAD")
         .catch(() => git(path, branch))
         .then(
           () => undefined,

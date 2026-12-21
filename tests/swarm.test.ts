@@ -270,10 +270,12 @@ test("agents that aren't open to the person, are off, or can only read say so", 
 
   const reading = server();
   reading.nic.store.setSetting("level", "read");
+  reading.nic.store.setSetting("usageBack:claude", String(Date.now() + 90 * 60_000));
   await reading.open();
   await reading.say(AMY, "web");
   await reading.say(AMY, "Go");
   assert.match(reading.amy.turns[0]!.prompt, /@nic-codex \(read only\)/);
+  assert.match(reading.amy.turns[0]!.prompt, /nic-claude \(out of usage for 1h (29|30)m\)/);
 });
 
 test("a bot without the repository copies it first, and is out when it can't in time", async () => {

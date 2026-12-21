@@ -16,6 +16,7 @@ import {
   type TextChannel,
 } from "discord.js";
 import { Access } from "./access.js";
+import { KeepAwake } from "./awake.js";
 import { agentdock } from "./command.js";
 import { AgyCliRunner, findAgy } from "./agents/agy.js";
 import { antigravitySignedIn, AntigravityRunner, findAntigravity } from "./agents/antigravity.js";
@@ -146,7 +147,9 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   // and where. Changes settle for a few seconds first, since Discord limits how often a bot may change it.
   let shownStatus: string | undefined;
   let statusTimer: NodeJS.Timeout | undefined;
+  const awake = new KeepAwake();
   router.onBusyChange = () => {
+    awake.set(router.working);
     statusTimer ??= setTimeout(() => {
       statusTimer = undefined;
       const { status, watching } = router.presence();
@@ -385,9 +388,10 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     const fallback = answeringAgent(store, message.channelId);
     if (!chosen.length && !fallback) return void (await message.reply("All of my agents are turned off right now. My owner can turn one on with `/agents enable`."));
     let targets = chosen.length ? chosen : [fallback!];
-    // A person mentioning the bot without naming an agent gets one that's free here, not a turn queued behind the busy one.
+    // A person mentioning the bot without naming an agent gets one that's free here, not a turn queued
+    // behind the busy one, unless they're adding to what they just asked it.
     let rerouted = false;
-    if (!chosen.length && !message.author.bot && message.channel.isThread() && !parseIntent(text) && router.busyIn(fallback!).includes(message.channelId)) {
+    if (!chosen.length && !message.author.bot && message.channel.isThread() && !parseIntent(text) && router.busyIn(fallback!).includes(message.channelId) && !router.addingOn(message.channelId, fallback!, message.author.id)) {
       const idle = agents.find((agent) => !store.agentOff(agent.id) && access.canUse(requester.id, requester.member, agent.id) && !router.busyIn(agent).includes(message.channelId));
       if (idle) {
         targets = [idle];

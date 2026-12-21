@@ -84,3 +84,33 @@ test("an agent this machine doesn't have, or a directory it can't make, says so"
   assert.equal(await host.createProject("api"), "api");
   assert.deepEqual(await host.projects(), ["api"]);
 });
+
+test("a thread's new copy starts from the branch another machine pushed, unless this one is ahead", async () => {
+  const home = mkdtempSync(join(tmpdir(), "agentdock-"));
+  const origin = join(home, "origin");
+  const repo = join(home, "repos", "api");
+  const git = (where: string, ...args: string[]) => execFileSync("git", ["-C", where, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" }).trim();
+  mkdirSync(origin);
+  git(origin, "init", "-q", "-b", "main");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "old");
+  mkdirSync(join(home, "repos"));
+  execFileSync("git", ["clone", "-q", origin, repo]);
+  // Elsewhere, the thread's branch moved on past this machine's checkout.
+  git(origin, "checkout", "-q", "-b", "agentdock/555");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "pushed by another machine");
+  const host = new LocalHost({}, new Projects(join(home, "repos")), () => "full", join(home, "scratch"), join(home, "worktrees"));
+  const head = (project: string) => git(join(home, "worktrees", ...project.split("@").reverse()), "log", "-1", "--format=%s");
+  assert.deepEqual(await host.worktree("api", "555"), { project: "api@555", branch: "agentdock/555" });
+  assert.equal(head("api@555"), "pushed by another machine");
+
+  git(origin, "commit", "-q", "--allow-empty", "-m", "pushed later");
+  await host.worktree("api", "555-codex", "api@555");
+  assert.equal(head("api@555-codex"), "pushed later", "one agent's copy takes what landed since too");
+
+  git(join(home, "worktrees", "555", "api"), "commit", "-q", "--allow-empty", "-m", "not pushed yet");
+  await host.worktree("api", "555-claude", "api@555");
+  assert.equal(head("api@555-claude"), "not pushed yet", "work here that isn't pushed isn't left behind");
+
+  assert.deepEqual(await host.worktree("api", "777"), { project: "api@777", branch: "agentdock/777" }, "a thread nobody pushed starts here");
+  assert.equal(head("api@777"), "old");
+});
