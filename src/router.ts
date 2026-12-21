@@ -64,6 +64,10 @@ const MAX_SWARM_HANDOFFS = 100;
 const UNKNOWN_MODEL = "default model";
 /** A follow-up this soon after a turn starts, before any step, restarts the turn with both messages. */
 const RESTART_WITHIN_MS = 20_000;
+/** How long a lead's helpers' "done" reports wait for the rest of its helpers before it hears them anyway. */
+export const HOLD_REPORTS_MS = 2 * 60_000;
+/** A report that needs the lead now rather than with the others. */
+const UNSETTLED = /\b(blocked|looks wrong|ran out|couldn'?t|can'?t|failed|question)\b/i;
 /** A thread's worktree unused this long is removed, if nothing in it is uncommitted. */
 const WORKTREE_IDLE_MS = 3 * 24 * 60 * 60_000;
 /** Past this, whoever asked gets pinged when the agent finishes, so they can walk away. */
@@ -164,7 +168,7 @@ export function mergeQueue(queue: WaitingForProject[]): WaitingForProject {
 
 /** How a helper reports back to whoever handed it work, once; that agent speaks to the person. */
 function reportBack(to: string, subject: string): string {
-  return `If ${subject} asks you to do something, mention ${to} once when you've finished your part or can't, then stop: it reports to the person. Start with done, blocked (on what), looks wrong (why) or ran out, then give the branch and commit you pushed, the check you ran and its result, and what's left. An honest "couldn't" helps; calling unfinished work done is the one real failure. If it's a report back, don't answer it with a mention.`;
+  return `If ${subject} asks you to do something, mention ${to} once when you've finished your part or can't, then stop: it reports to the person. Start with done, blocked (on what), looks wrong (why) or ran out, then give the branch and commit you pushed, the check you ran and its result, and what's left. If it changes what people see or play, run it and look at a screenshot or short clip yourself, and give its path: passing checks don't show that it looks or plays right. An honest "couldn't" helps; calling unfinished work done is the one real failure. If it's a report back, don't answer it with a mention.`;
 }
 
 /** An agent asked "which directory?" in a thread: who asked it to work, and the request waiting on the answer. */
@@ -201,6 +205,8 @@ export class Router {
   private noting: Promise<void> = Promise.resolve();
   /** Briefs to other people's agents, so each report is matched to the one it answers. */
   private readonly briefs = new Briefs();
+  /** Helpers' reports kept from an idle lead until the rest of its helpers report, by thread and lead. */
+  private readonly held = new Map<string, { pings: WaitingForProject[]; timer: ReturnType<typeof setTimeout> }>();
   /** When to look at a helper after a brief, and how long to keep looking while it works. */
   checkIns = { firstMs: 3 * 60_000, againMs: 10 * 60_000, maxChecks: 6 };
   /** Per directory: the line of agents waiting to change it, and who is changing it now. */
@@ -516,6 +522,10 @@ export class Router {
 
   /** Stops a lead's open briefs, so a late report on one is kept out of its way. */
   private stopBriefs(threadId: string, leadId: string, helperId?: string) {
+    if (!helperId) {
+      clearTimeout(this.held.get(`${threadId}:${leadId}`)?.timer);
+      this.held.delete(`${threadId}:${leadId}`);
+    }
     for (const brief of this.briefs.stop(threadId, leadId, helperId)) this.logBrief(threadId, brief, "stopped");
   }
 
@@ -539,6 +549,12 @@ export class Router {
     }
     if (match.note) this.log("brief", { thread: threadId, helperId, state: "told apart" });
     return { note: match.note };
+  }
+
+  /** The model an agent works with, by name; undefined when it isn't known. */
+  modelName(agent: Agent): string | undefined {
+    const name = agent.model ? (this.modelCache.get(agent.id)?.models.find((model) => model.value === agent.model)?.label ?? agent.model) : this.defaultModelName(agent);
+    return name === UNKNOWN_MODEL ? undefined : name;
   }
 
   /** The name of the model an agent uses when its owner hasn't picked one, as far as it's known. */
@@ -696,6 +712,42 @@ export class Router {
 
   /** Runs a ping once the agent knows its directory, asking for one first when it doesn't. */
   private async begin(
+    thread: AnyThreadChannel,
+    agent: Agent,
+    ping: WaitingForProject,
+    reply: (content: string) => Promise<unknown>,
+    queued: (turn: ActiveTurn) => Promise<unknown>,
+  ) {
+    const key = `${thread.id}:${agent.id}`;
+    const held = this.held.get(key);
+    // Woken by each "done" while others still work, a lead spends a turn just noting it; it hears
+    // them together instead: when the last helper reports, after a while, or with anything urgent.
+    if (!this.active.has(key) && ping.from && !ping.system && !UNSETTLED.test(ping.text.slice(0, 400)) && this.helpersOut(thread.id, agent.id)) {
+      const timer =
+        held?.timer ??
+        setTimeout(() => {
+          const pings = this.held.get(key)?.pings ?? [];
+          this.held.delete(key);
+          if (pings.length) void this.deliver(thread, agent, mergeQueue(pings), reply, queued).catch((error: unknown) => console.error("Passing on held reports failed", error));
+        }, HOLD_REPORTS_MS);
+      this.held.set(key, { pings: [...(held?.pings ?? []), ping], timer });
+      this.log("held", { thread: thread.id, agent: agent.id, from: ping.from, reports: (held?.pings.length ?? 0) + 1 });
+      return;
+    }
+    if (held) {
+      clearTimeout(held.timer);
+      this.held.delete(key);
+      ping = mergeQueue([...held.pings, ping]);
+    }
+    await this.deliver(thread, agent, ping, reply, queued);
+  }
+
+  /** How many of a lead's helpers, here and on other bots, still owe it a report. */
+  private helpersOut(threadId: string, leadId: string): number {
+    return this.briefs.open(threadId, leadId).length + [...this.delegated].filter((key) => key.startsWith(`${threadId}:${leadId}>`)).length;
+  }
+
+  private async deliver(
     thread: AnyThreadChannel,
     agent: Agent,
     ping: WaitingForProject,
@@ -915,7 +967,9 @@ export class Router {
    */
   private async mentionables(thread: AnyThreadChannel, agent: Agent, pingerId: string, mentioned: string[] = []) {
     const me = thread.client?.user?.id;
-    const people = new Set([pingerId, agent.ownerId, this.store.thread(thread.id)?.ownerId, ...mentioned].filter((id): id is string => Boolean(id) && id !== me));
+    // A swarm's lead may ask the owners of other people's agents in it for what only they can do.
+    const owners = JSON.parse(this.store.setting(`owners:${thread.id}`) ?? "[]") as string[];
+    const people = new Set([pingerId, agent.ownerId, this.store.thread(thread.id)?.ownerId, ...mentioned, ...owners].filter((id): id is string => Boolean(id) && id !== me));
     const named = await Promise.all(
       [...people].map(async (id) => {
         const member = await thread.guild.members.fetch(id).catch(() => null);
@@ -1626,7 +1680,7 @@ export class Router {
     if (this.supervisor(thread.id)?.id === agent.id)
       return changed
         ? [
-            "You're this thread's supervisor. You keep its shared note, which every agent here is given: the goal, decisions (stack, interfaces), who owns what, what's done (with its commit) and what's blocked. Agents report in their replies; check what they say before you record it. To change the note, put all of it in your reply, before any brief, between a line [note] and a line [/note]: that replaces the old one and isn't shown in your reply. Keep it under 1,200 characters, and name files in the repository for details. Stay free to supervise: hand the work out and do only small parts yourself. The note now:",
+            "You're this thread's supervisor. You keep its shared note, which every agent here is given: the goal, decisions (stack, interfaces), who owns what, what's done (with its commit) and what's blocked. Agents report in their replies; check what they say before you record it. To change the note, put all of it in your reply, before any brief, between a line [note] and a line [/note]: that replaces the old one and isn't shown in your reply. Keep it under 1,200 characters, and name files in the repository for details. Stay free to supervise: hand the work out and do only small parts yourself. Count a part done only with its commit and a passing check, and, for what people see or play, a screenshot or clip you've opened and looked at. The note now:",
             ...shown,
           ]
         : ping.from || ping.parts

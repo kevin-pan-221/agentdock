@@ -77,7 +77,9 @@ test("a new supervisor gets one pinned note with its team, which later changes e
   assert.equal(t.pinned.length, 1);
 
   t.says.push("On it.\n\n[note]\nGoal: a cooking game\n[/note]\n\nStarting now.");
-  assert.match(await t.ask("codex", "make a game"), /You're this thread's supervisor\. .*Under it: @amy-claude, @rob-claude\./s);
+  const asked = await t.ask("codex", "make a game");
+  assert.match(asked, /You're this thread's supervisor\. .*Under it: @amy-claude, @rob-claude\./s);
+  assert.match(asked, /for what people see or play, a screenshot or clip you've opened and looked at/);
   await t.finish();
   await t.supervise("codex", [...TEAM, "nic-claude"]);
   assert.equal(t.notes().length, 1);

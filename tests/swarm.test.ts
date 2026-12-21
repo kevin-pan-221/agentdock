@@ -198,6 +198,7 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
 
 test("a swarm goes from directory to goal to roll call, then its lead plans with everyone who's in", async () => {
   const s = server();
+  s.nic.store.saveAgent({ ...s.nic.store.agent("codex")!, model: "gpt-test" });
   await s.open();
   assert.match(s.opened[0]!, /\*\*@amy-codex\*\*, started by <@300>/);
   assert.deepEqual(s.added, [AMY], "whoever asked is in the thread");
@@ -212,7 +213,7 @@ test("a swarm goes from directory to goal to roll call, then its lead plans with
   assert.equal(s.amy.turns.length, 0, "only whoever started it gives the goal");
   await s.say(AMY, "Build a todo app\nwith sync");
   const who = s.from("901").find((content) => content.includes("Who's in"))!;
-  assert.deepEqual(who.split("\n").slice(1).sort(), ["✅ @amy-claude", "✅ @amy-codex · leads", "✅ @nic-claude", "✅ @nic-codex", "❌ @rob-codex · no answer"]);
+  assert.deepEqual(who.split("\n").slice(1).sort(), ["✅ @amy-claude", "✅ @amy-codex · leads", "✅ @nic-claude", "✅ @nic-codex · gpt-test", "❌ @rob-codex · no answer"], "with its model, where the bot knows it");
   assert.ok(!s.from("901").some((content) => content.includes("Roll call")), "the question became the answer");
   assert.equal(s.names.at(-1), "Build a todo app");
 
@@ -228,6 +229,16 @@ test("a swarm goes from directory to goal to roll call, then its lead plans with
   assert.match(prompt, /@nic-codex/);
   assert.match(prompt, /Not available: rob-codex \(no answer\)/);
   assert.match(prompt, /You're this thread's supervisor/);
+  assert.match(prompt, /@nic-codex \(gpt-test\)/);
+  assert.match(prompt, /belong to Nic\. Only an owner can/);
+  assert.match(prompt, /for anything people see or play, a screenshot or clip you've opened and looked at/);
+  assert.equal(s.amy.store.setting("owners:t1"), JSON.stringify([NIC]), "the lead's bot lets it mention Nic");
+  s.amy.turns[0]!.handlers.onText("[note]Goal: a todo app.[/note]\n@Nic, a stronger model for nic-claude would help with sync.");
+  s.amy.finish[0]!();
+  await s.settle();
+  const asking = s.posted.find((message) => message.content.includes("a stronger model"))!;
+  assert.match(asking.content, /<@400>, a stronger model/);
+  assert.ok((asking.pings as string[]).includes(NIC), "Nic is really pinged");
 
   // Nic's bot knows whose work this is and where it goes, so the lead's brief starts at once.
   const thread = s.threadFor("902");
@@ -265,6 +276,7 @@ test("agents that aren't open to the person, are off, or can only read say so", 
   assert.match(who, /❌ @nic-codex · not open to you/);
   assert.match(who, /❌ @amy-claude · turned off/);
   assert.equal(await s.nic.swarms.goal(s.threadFor("902")), undefined, "a bot that isn't in takes nobody's word");
+  assert.equal(s.amy.store.setting("owners:t1"), "[]", "whose agents are all out isn't asked for anything");
   assert.ok(!s.posted.some((message) => message.pinned), "one agent needs no shared note");
   assert.match(s.amy.turns[0]!.prompt, /it's yours alone/);
 
@@ -320,7 +332,7 @@ test("a new directory goes on GitHub for the other bots, and those that can't se
   assert.deepEqual(s.amy.github.published, ["fresh"]);
   assert.ok(s.from("901").some((content) => content.includes("private GitHub repo, `amy/fresh`")));
   assert.deepEqual(s.nic.clones, ["amy/fresh"], "Nic's bot tried the repo before saying it can't");
-  assert.match(s.from("902").find((content) => content.startsWith("🙋"))!, /-# github:nic-gh$/);
+  assert.match(s.from("902").find((content) => content.startsWith("🙋"))!, /^-# github:nic-gh$/m);
   assert.deepEqual(s.amy.github.invites, ["amy/fresh nic-gh"]);
   const who = s.from("901").find((content) => content.includes("Who's in"))!;
   assert.match(who, /✅ @nic-codex · invited to the repo/);
@@ -490,4 +502,6 @@ test("the lead is told who is in, who isn't and why", () => {
   assert.match(note, /@nic-codex, @rob-claude \(read only\)/);
   assert.match(note, /bubby-codex \(no answer\)/);
   assert.doesNotMatch(note, /@bubby/, "an @ would start it");
+  assert.doesNotMatch(note, /belong to/, "no owners to ask, no line about them");
+  assert.match(leadNote([{ name: "nic-codex", in: true }], [], ["Nic"]), /belong to Nic\. Only an owner can switch their agent to a stronger model/);
 });

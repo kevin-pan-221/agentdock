@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { Collection, type Message } from "discord.js";
 import { Prompts } from "../src/discord/prompts.js";
-import { agentLabel, autoApproves, labelledFor, describeStep, MAX_HANDOFFS, otherAgentBots, Router, untilStopped } from "../src/router.js";
+import { agentLabel, autoApproves, labelledFor, describeStep, HOLD_REPORTS_MS, MAX_HANDOFFS, otherAgentBots, Router, untilStopped } from "../src/router.js";
 import type { Agent } from "../src/store.js";
 import { amysCodex, harness, type Card } from "./harness.js";
 
@@ -366,6 +366,7 @@ test("agents on the same bot hand work to each other by @name, labelled, and rep
   assert.equal(h.turns.length, 5, "four hand-offs in a row, until a reply mentions no one");
   assert.match(h.turns[3]!.prompt, /Amy's request, which you're working on:\nrefactor auth\n/, "the person's request stays the goal down the chain");
   assert.match(h.turns[1]!.prompt, /If this asks you to do something, mention @amy's Codex once when you've finished your part or can't/, "a helper reports back to whoever handed it the work");
+  assert.match(h.turns[1]!.prompt, /If it changes what people see or play, run it and look at a screenshot or short clip yourself/);
   assert.match(h.turns[1]!.prompt, /Start with done, blocked \(on what\), looks wrong \(why\) or ran out, then give the branch and commit you pushed, the check you ran/, "a report says how it went, with evidence");
   assert.match(h.turns[0]!.prompt, /count a report as done only when it names a commit on that branch and a check that passed/, "whoever hands out work trusts evidence, not claims");
   assert.match(h.turns[0]!.prompt, /if the work doesn't split into independent parts, do it yourself and hand others a review or check instead/, "work that doesn't divide stays with one agent, and others review it");
@@ -1205,11 +1206,71 @@ test("agents handed work in one reply each get a worktree and work at once; one 
 
   h.finishers[claudeTurn]!({ status: "completed", sessionId: "s2" });
   await h.settle();
+  assert.equal(h.turns.length, 3, "the lead hears once Antigravity reports too");
+  h.finishers[3 - claudeTurn]!({ status: "completed", sessionId: "s3" });
+  await h.settle();
   assert.equal(h.turns[3]?.project, "api", "the lead stays in the thread's folder");
+  assert.match(h.turns[3]!.prompt, /UI done\.[\s\S]*API done on its branch|API done on its branch[\s\S]*UI done\./, "both reports in one turn");
   h.finishers[3]!({ status: "completed", sessionId: "s1" });
   await h.settle();
   assert.equal(h.turns[4]?.provider, "claude");
   assert.equal(h.turns[4]?.project, `api@${h.thread.id}-claude`, "a helper keeps its worktree, where its session is");
+});
+
+test("an idle lead hears helpers' done reports together, but at once when one is stuck or a person speaks", async () => {
+  const team = (says: string[]) => {
+    const h = harness(["api"], { worktrees: true });
+    h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
+    h.store.saveAgent({ id: "antigravity", ownerId: "amy", provider: "antigravity", name: "Antigravity", model: null });
+    h.store.saveSession({ threadId: h.thread.id, agentId: "codex", project: "api", sessionId: null, status: "done", seenMessageId: null });
+    h.says.push("@Claude Code take the API, @Antigravity take the UI.", ...says);
+    return h;
+  };
+  const started = async (h: ReturnType<typeof team>) => {
+    await h.ping("amy", "build the feature");
+    await h.settle();
+    h.finishers[0]!({ status: "completed", sessionId: "s1" });
+    await h.settle();
+    return h.turns.findIndex((turn) => turn.provider === "claude");
+  };
+
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const waiting = team(["UI still going", "API done."]);
+    const claude = await started(waiting);
+    waiting.finishers[claude]!({ status: "completed", sessionId: "s2" });
+    await waiting.settle();
+    assert.equal(waiting.turns.length, 3);
+    assert.ok(waiting.logged.some((entry) => entry.event === "held"));
+    mock.timers.tick(HOLD_REPORTS_MS);
+    await waiting.settle();
+    assert.equal(waiting.turns[3]?.provider, "codex", "a helper that takes long doesn't keep the rest from the lead for good");
+    assert.match(waiting.turns[3]!.prompt, /API done\./);
+
+    const stopped = team(["UI going", "API done."]);
+    stopped.finishers[await started(stopped)]!({ status: "completed", sessionId: "s2" });
+    await stopped.settle();
+    await stopped.ping("amy", "stop");
+    await stopped.settle();
+    mock.timers.tick(HOLD_REPORTS_MS);
+    await stopped.settle();
+    assert.ok(!stopped.turns.slice(3).some((turn) => turn.provider === "codex"), "a stopped lead isn't woken by what was held");
+  } finally {
+    mock.timers.reset();
+  }
+
+  const stuck = team(["UI going", "Blocked on the schema: which table holds orders?"]);
+  stuck.finishers[await started(stuck)]!({ status: "completed", sessionId: "s2" });
+  await stuck.settle();
+  assert.equal(stuck.turns[3]?.provider, "codex", "a stuck helper reaches the lead at once");
+
+  const asked = team(["UI going", "API done."]);
+  asked.finishers[await started(asked)]!({ status: "completed", sessionId: "s2" });
+  await asked.settle();
+  assert.equal(asked.turns.length, 3);
+  await asked.ping("amy", "how's it going?");
+  await asked.settle();
+  assert.match(asked.turns[3]!.prompt, /API done\.[\s\S]*how's it going\?/, "a person's word brings what was held with it");
 });
 
 test("agents started by one message work at once: the first in the thread's folder, the others in worktrees", async () => {

@@ -17,6 +17,8 @@ const GOAL = (userId: string) => `🎯 <@${userId}> **What's the swarm's goal?**
 const ROLL = "📣 **Roll call**";
 const HERE = "🙋 **Here**";
 const LINE = /^(✅|❌) @([\w.-]+)(?: · (.+))?$/;
+/** Under a bot's answer: who owns its agents, whom the lead may ask for what only they can do. */
+const OWNER = /^-# owner:<@(\d+)>$/m;
 /** Under a bot's answer when it can't see the repository: who to invite. */
 const LOGIN = /^-# github:([A-Za-z\d-]{1,39})$/m;
 const NO_ACCESS = "no access to the repo";
@@ -51,11 +53,11 @@ const shown = ({ name, in: isIn, why }: Answer) => `${isIn ? "✅" : "❌"} @${n
 
 export class Swarms {
   /** Roll calls under way: who has answered, what else the person said meanwhile, and how to end the wait. */
-  private readonly calling = new Map<string, { answers: Map<string, Answer[]>; logins: Map<string, string>; more: string[]; heard(): void }>();
+  private readonly calling = new Map<string, { answers: Map<string, Answer[]>; logins: Map<string, string>; owners: Map<string, string>; more: string[]; heard(): void }>();
 
   constructor(
     private readonly store: Store,
-    private readonly router: Pick<Router, "answerDirectory" | "askDirectory" | "dropQuestion" | "handle" | "joinDirectory" | "supervise" | "threadDirectory">,
+    private readonly router: Pick<Router, "answerDirectory" | "askDirectory" | "dropQuestion" | "handle" | "joinDirectory" | "modelName" | "supervise" | "threadDirectory">,
     private readonly aliases: Pick<Aliases, "role">,
     private readonly access: Pick<Access, "canUse" | "level">,
     /** This bot's user ID. */
@@ -130,6 +132,8 @@ export class Swarms {
     if (answers.length) call?.answers.set(message.author.id, answers);
     const login = LOGIN.exec(message.content)?.[1];
     if (login) call?.logins.set(message.author.id, login);
+    const owner = OWNER.exec(message.content)?.[1];
+    if (owner) call?.owners.set(message.author.id, owner);
     call?.heard();
     return true;
   }
@@ -167,7 +171,10 @@ export class Swarms {
     this.store.setSetting(`team:${thread.id}`, JSON.stringify(team));
     if (helpers.length) await this.router.supervise(thread, lead, team);
     const requester = { id: message.author.id, member: message.member };
-    await this.router.handle(message, lead, `${[goal, ...more].join("\n")}\n\n${leadNote(helpers, answers.filter((answer) => !answer.in))}`, requester, async () => thread);
+    const owners = await Promise.all(
+      (JSON.parse(this.store.setting(`owners:${thread.id}`) ?? "[]") as string[]).map(async (id) => (await thread.guild.members.fetch(id).catch(() => null))?.displayName ?? `<@${id}>`),
+    );
+    await this.router.handle(message, lead, `${[goal, ...more].join("\n")}\n\n${leadNote(helpers, answers.filter((answer) => !answer.in), owners)}`, requester, async () => thread);
   }
 
   /** Asks every bot here which of its agents are in; undefined when the swarm was called off meanwhile. */
@@ -176,13 +183,14 @@ export class Swarms {
     const others = this.others(thread.guild);
     const answers = new Map<string, Answer[]>();
     const logins = new Map<string, string>();
+    const owners = new Map<string, string>();
     let over!: () => void;
     const done = new Promise<void>((resolve) => (over = resolve));
     const heard = () => {
       if (!this.setup(thread.id) || [...others.keys()].every((bot) => answers.has(bot))) over();
     };
     // Set before anything is waited for, so neither a second message nor a quick answer is missed.
-    this.calling.set(thread.id, { answers, logins, more, heard });
+    this.calling.set(thread.id, { answers, logins, owners, more, heard });
     let timer: NodeJS.Timeout | undefined;
     let asking: Message;
     let made: string | undefined;
@@ -219,6 +227,8 @@ export class Swarms {
         invited.has(bot) && answer.why === NO_ACCESS ? { name: answer.name, in: true, why: "invited to the repo" } : answer,
       );
     const all = [...own, ...[...others].flatMap(([bot, names]) => theirs(bot, names))];
+    const asked = [...owners].filter(([bot]) => answers.get(bot)?.some((answer) => answer.in) || invited.has(bot)).map(([, owner]) => owner);
+    this.store.setSetting(`owners:${thread.id}`, JSON.stringify([...new Set(asked)]));
     // The question becomes its result, so the thread keeps one message.
     const result = off ? "The swarm was called off." : [`✅ @${name} · leads`, ...all.map(shown)].join("\n").slice(0, 1900);
     await asking.edit({ content: `📣 **Who's in**\n${result}`, allowedMentions: NO_PINGS }).catch(() => {});
@@ -259,7 +269,11 @@ export class Swarms {
       this.store.createThread({ threadId: thread.id, ownerId: userId });
       this.store.setSetting(`goal:${thread.id}`, goal.id);
     }
-    if (answers.length) await thread.send({ content: [HERE, ...answers.map(shown), ...(login ? [`-# github:${login}`] : [])].join("\n"), allowedMentions: NO_PINGS }).catch(() => {});
+    const owner = this.store.agents()[0]?.ownerId;
+    if (answers.length)
+      await thread
+        .send({ content: [HERE, ...answers.map(shown), ...(login ? [`-# github:${login}`] : []), ...(owner ? [`-# owner:<@${owner}>`] : [])].join("\n"), allowedMentions: NO_PINGS })
+        .catch(() => {});
   }
 
   /**
@@ -284,7 +298,9 @@ export class Swarms {
     if (this.store.agentOff(agent.id)) return { name, in: false, why: "turned off" };
     const out = outOfUsage(this.store, agent.id);
     if (out) return { name, in: false, why: `out of usage for ${formatDuration(out)}` };
-    return { name, in: true, ...(this.access.level === "read" ? { why: "read only" } : {}) };
+    // Its model, so the lead gives the hard parts to the strongest.
+    const why = [this.access.level === "read" ? "read only" : undefined, this.router.modelName(agent)].filter(Boolean).join(" · ");
+    return { name, in: true, ...(why ? { why } : {}) };
   }
 
   /** The @names of other bots' agents in a server, by bot. */
@@ -312,7 +328,7 @@ export class Swarms {
 }
 
 /** What the lead is told beside the goal. */
-export function leadNote(helpers: Answer[], out: Answer[]): string {
+export function leadNote(helpers: Answer[], out: Answer[], owners: string[] = []): string {
   const missing = out.length ? ` Not available: ${out.map(({ name, why }) => `${name} (${why})`).join(", ")}.` : "";
   if (!helpers.length) return `(AgentDock: this was started as a swarm, but no other agent is available, so it's yours alone.${missing})`;
   const names = helpers.map(({ name, why }) => `@${name}${why ? ` (${why})` : ""}`).join(", ");
@@ -320,7 +336,12 @@ export function leadNote(helpers: Answer[], out: Answer[]): string {
     `(AgentDock: this is a swarm and you lead it. In and waiting for you: ${names}.${missing}`,
     "First write the plan into the shared note, between [note] and [/note]: the goal, the shared decisions, and which agent owns which part.",
     "Then, in the same reply, start the agents: mention each by name with its part (what to do, why, what's known, what to send back), so that parts don't overlap or wait on each other.",
-    "Use them all if the goal splits that far; if it doesn't, use fewer and say why in a line, writing the names of those you leave out without the @.",
-    "Keep your own share small so you stay free to lead. You own the result: everyone's work lands on the thread's shared branch, so count a part done once its report names a commit there and a passing check, hand a part that failed to someone else, and finish with one summary for the person.)",
+    "Use them all if the goal splits that far; if it doesn't, use fewer and say why in a line, writing the names of those you leave out without the @. Where their models are shown, give the hardest parts to the strongest.",
+    ...(owners.length
+      ? [
+          `Other people's agents here belong to ${owners.join(", ")}. Only an owner can switch their agent to a stronger model, top up its usage, or install what it lacks: when that would make a real difference, mention them once, in a line, and carry on meanwhile. If a person here said not to ask them, don't.`,
+        ]
+      : []),
+    "Keep your own share small so you stay free to lead. You own the result: everyone's work lands on the thread's shared branch. Count a part done once its report names a commit there and a passing check, and, for anything people see or play, a screenshot or clip you've opened and looked at. Hand a part that failed to someone else, and finish with one summary for the person.)",
   ].join(" ");
 }
