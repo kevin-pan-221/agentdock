@@ -923,6 +923,62 @@ test("a helper that never answers a brief: a note in the thread, and the lead he
   assert.ok(h.logged.some(({ event, fields }) => event === "check-in" && fields.state === "silent"));
 });
 
+test("a lead hears other people's agents' done reports together, and a silent one doesn't hold the rest", async () => {
+  const pair = (firstMs: number) => {
+    const h = withHelper(firstMs);
+    const bot = (id: string, username: string) => [id, { id, user: { bot: true, username }, roles: { cache: new Collection() } }] as const;
+    (h.thread.guild.members as unknown as { cache: Collection<string, unknown> }).cache = new Collection([bot("777", "lee-agents"), bot("778", "rob-agents")]);
+    h.says.push("@lee-agents build the store. @rob-agents build the UI. Both report back.");
+    return h;
+  };
+  const report = async (h: ReturnType<typeof pair>, id: string, username: string, text: string) => {
+    await h.router.reportArrived("thread1", id, async () => SENT_IDS);
+    await h.router.handle(
+      {
+        id: `r${id}`,
+        author: { id, bot: true, username, displayName: username },
+        member: { displayName: username },
+        channel: h.thread,
+        reply: async () => {},
+        react: async () => {},
+        mentions: { users: new Map() },
+        reactions: { cache: new Map() },
+      } as unknown as Message,
+      h.store.agent("codex")!,
+      text,
+      { id: "amy", member: { roles: ["role"] } as never, startedWith: "build the shop" },
+      async () => h.thread as never,
+    );
+    await h.settle();
+  };
+
+  const both = pair(60_000);
+  await both.ping("amy", "build the shop");
+  await both.settle();
+  both.finishers[0]!({ status: "completed", sessionId: "s" });
+  await both.wait();
+  await report(both, "777", "lee-agents", "done: store on b/S1");
+  assert.equal(both.turns.length, 1, "held while rob-agents still works");
+  assert.ok(both.logged.some((entry) => entry.event === "held"));
+  await report(both, "778", "rob-agents", "done: UI on b/U1");
+  assert.equal(both.turns.length, 2, "the last report brings the held one");
+  assert.match(both.turns[1]!.prompt, /store on b\/S1[\s\S]*UI on b\/U1/);
+
+  const quiet = pair(0);
+  await quiet.ping("amy", "build the shop");
+  await quiet.settle();
+  quiet.finishers[0]!({ status: "completed", sessionId: "s" });
+  // rob-agents shows it's working; lee-agents never says a word.
+  quiet.history.set("900", { id: "900", content: "", author: { id: "778", bot: true }, embeds: [{ title: "Working" }], createdTimestamp: Date.now() + 1_000 });
+  await quiet.wait();
+  assert.match(quiet.turns[1]!.prompt, /@lee-agents hasn't answered your brief/);
+  quiet.finishers[1]!({ status: "completed", sessionId: "s" });
+  await quiet.wait();
+  await report(quiet, "778", "rob-agents", "done: UI on b/U1");
+  assert.equal(quiet.turns.length, 3, "a helper gone silent doesn't hold the others' reports");
+  assert.match(quiet.turns[2]!.prompt, /UI on b\/U1/);
+});
+
 /** Every id the harness may have given the lead's reply messages. */
 const SENT_IDS = Array.from({ length: 40 }, (_, i) => String(600 + i));
 

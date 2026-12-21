@@ -742,9 +742,9 @@ export class Router {
     await this.deliver(thread, agent, ping, reply, queued);
   }
 
-  /** How many of a lead's helpers, here and on other bots, still owe it a report. */
+  /** How many of a lead's helpers, here and on other bots, still owe it a report; one gone silent doesn't. */
   private helpersOut(threadId: string, leadId: string): number {
-    return this.briefs.open(threadId, leadId).length + [...this.delegated].filter((key) => key.startsWith(`${threadId}:${leadId}>`)).length;
+    return this.briefs.open(threadId, leadId).filter((brief) => !this.toldSilent.has(`${threadId}:${brief.helperId}`)).length + [...this.delegated].filter((key) => key.startsWith(`${threadId}:${leadId}>`)).length;
   }
 
   private async deliver(
