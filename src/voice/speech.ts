@@ -207,6 +207,8 @@ function run(command: string, args: string[], input: string): Promise<Buffer> {
     child.stderr.on("data", (chunk: Buffer) => (errors += chunk.toString()));
     child.on("error", reject);
     child.on("exit", (code) => (code === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`${command} failed: ${errors.trim() || `exit code ${code}`}`))));
+    // A program that ignores its input (osascript, `say -v ?`) may close the pipe first; the exit code decides.
+    child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
 }

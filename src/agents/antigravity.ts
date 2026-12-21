@@ -164,6 +164,8 @@ class AcpConnection {
       this.fail(new Error("Antigravity stopped unexpectedly."));
     });
     child.on("error", (error) => this.fail(new Error(`Could not start Antigravity: ${error.message}`)));
+    // Writing to a runtime that just died fails before "exit" fires; "exit" reports it.
+    child.stdin.on("error", () => {});
     createInterface({ input: child.stdout }).on("line", (line) => this.receive(line));
   }
 

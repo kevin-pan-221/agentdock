@@ -49,6 +49,8 @@ export class CodexAppServer {
     this.child = child;
     this.generation++;
     child.stderr.resume();
+    // Writing to a Codex that just died fails before "exit" fires; "exit" reports it.
+    child.stdin.on("error", () => {});
     child.on("exit", () => {
       if (this.child !== child) return;
       this.child = undefined;
