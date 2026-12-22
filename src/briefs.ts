@@ -1,21 +1,30 @@
+import type { Store } from "./store.js";
+
 /**
  * Briefs this bot's agents handed other people's agents, per thread, so a report can be matched
  * to the brief it answers. A helper's card replies to the brief it's working on (see WorkingCard),
  * which is how its report says which one; without that (an older bot), a helper with one open
- * brief is taken to answer it. Kept in memory only: after a restart, reports go on unmatched.
+ * brief is taken to answer it. Kept in the store, so a restart doesn't forget who was asked for what:
+ * a bot that did would take a report for new work, and answer it.
  */
 
 export interface Brief {
+  /** The helper's bot. One bot's agents share it, each with a brief of its own. */
   helperId: string;
   /** The helper as the lead mentioned it, e.g. "@lee-agents". */
   helper: string;
   leadId: string;
+  /** Who the work is for. */
+  userId: string;
+  /** When the lead's turn that sent it started, which tells one turn's briefs from the next one's. */
+  turn: number;
   /** The lead's messages that carried the brief; the helper's card replies to one of them. */
   messageIds: string[];
   sentAt: number;
   /** A line of the brief, for telling it apart from others. */
   gist: string;
-  state: "open" | "reported" | "stopped";
+  /** `overdue`: the lead was told it went quiet, so nothing waits for it any more; a late report still counts. */
+  state: "open" | "reported" | "stopped" | "overdue";
 }
 
 /** What a report means for the lead: pass it on with a note, or not at all (its brief was stopped). */
@@ -25,41 +34,74 @@ export type ReportMatch = { stopped: Brief } | { note?: string };
 const KEEP = 20;
 
 export class Briefs {
-  private readonly byThread = new Map<string, Brief[]>();
+  constructor(private readonly store: Pick<Store, "setting" | "setSetting" | "settingsStartingWith">) {}
 
-  sent(threadId: string, brief: Omit<Brief, "state">) {
-    const list = [...(this.byThread.get(threadId) ?? []), { ...brief, state: "open" as const }];
-    this.byThread.set(threadId, list.slice(-KEEP));
+  private list(threadId: string): Brief[] {
+    return JSON.parse(this.store.setting(`briefs:${threadId}`) ?? "[]") as Brief[];
   }
 
-  /** Stops a lead's open briefs (to one helper, or all), so a late report on one doesn't restart work. */
-  stop(threadId: string, leadId?: string, helperId?: string): Brief[] {
-    const stopped = (this.byThread.get(threadId) ?? []).filter(
-      (brief) => brief.state === "open" && (!leadId || brief.leadId === leadId) && (!helperId || brief.helperId === helperId),
-    );
-    for (const brief of stopped) brief.state = "stopped";
-    return stopped;
+  private save(threadId: string, list: Brief[]) {
+    this.store.setSetting(`briefs:${threadId}`, JSON.stringify(list.slice(-KEEP)));
+  }
+
+  /**
+   * Records a brief; true when it's new. A turn records one as soon as it's posted and again as
+   * the reply grows, which adds the later messages and keeps whatever became of it meanwhile.
+   */
+  sent(threadId: string, brief: Omit<Brief, "state">): boolean {
+    const list = this.list(threadId);
+    const same = list.find((other) => other.turn === brief.turn && other.leadId === brief.leadId && other.helper === brief.helper);
+    if (same) Object.assign(same, { messageIds: brief.messageIds, gist: brief.gist });
+    else list.push({ ...brief, state: "open" });
+    this.save(threadId, list);
+    return !same;
+  }
+
+  /** Ends a lead's open briefs (to one helper's bot, or all) in `state`; `before` spares those of the turn that started then. */
+  end(threadId: string, state: Exclude<Brief["state"], "open">, leadId: string, helperId?: string, before = Infinity): Brief[] {
+    const list = this.list(threadId);
+    const ended = list.filter((brief) => brief.state === "open" && brief.leadId === leadId && (!helperId || brief.helperId === helperId) && brief.turn < before);
+    for (const brief of ended) brief.state = state;
+    if (ended.length) this.save(threadId, list);
+    return ended;
+  }
+
+  /** Every open brief sent since then, with its thread: what a bot that restarted still waits on. */
+  since(time: number): { threadId: string; brief: Brief }[] {
+    return this.store.settingsStartingWith("briefs:").flatMap(({ key }) => {
+      const threadId = key.slice("briefs:".length);
+      return this.open(threadId).filter((brief) => brief.sentAt >= time).map((brief) => ({ threadId, brief }));
+    });
   }
 
   /** Whether this bot ever briefed that helper here, so its messages are worth matching. */
   briefed(threadId: string, helperId: string): boolean {
-    return (this.byThread.get(threadId) ?? []).some((brief) => brief.helperId === helperId);
+    return this.list(threadId).some((brief) => brief.helperId === helperId);
   }
 
   open(threadId: string, leadId?: string): Brief[] {
-    return (this.byThread.get(threadId) ?? []).filter((brief) => brief.state === "open" && (!leadId || brief.leadId === leadId));
+    return this.list(threadId).filter((brief) => brief.state === "open" && (!leadId || brief.leadId === leadId));
   }
 
   /**
    * A helper reported. `replyTargets` are the messages its bot's recent cards reply to, newest
    * first. Returns the brief it stopped answering, or a note for the lead when it isn't obvious
-   * which brief this answers.
+   * which brief this answers. `provider` ("codex") is which of the bot's agents wrote it, when known,
+   * since one message can brief several.
    */
-  report(threadId: string, helperId: string, replyTargets: string[], now = Date.now()): ReportMatch {
-    const its = (this.byThread.get(threadId) ?? []).filter((brief) => brief.helperId === helperId);
+  report(threadId: string, helperId: string, replyTargets: string[], provider?: string, now = Date.now()): ReportMatch {
+    const list = this.list(threadId);
+    const match = this.match(list.filter((brief) => brief.helperId === helperId), replyTargets, provider, now);
+    this.save(threadId, list);
+    return match;
+  }
+
+  private match(its: Brief[], replyTargets: string[], provider: string | undefined, now: number): ReportMatch {
     if (!its.length) return {};
     const target = replyTargets.find((id) => its.some((brief) => brief.messageIds.includes(id)));
-    const answered = target ? its.findLast((brief) => brief.messageIds.includes(target)) : undefined;
+    const matching = target ? its.filter((brief) => brief.messageIds.includes(target)) : [];
+    const answered =
+      matching.findLast((brief) => provider && brief.helper.toLowerCase().endsWith(`-${provider}`)) ?? matching.findLast((brief) => brief.state === "open") ?? matching.at(-1);
     if (answered?.state === "stopped") return { stopped: answered };
     const open = its.filter((brief) => brief.state === "open" && brief !== answered);
     if (!answered) {
@@ -71,7 +113,7 @@ export class Briefs {
     // With only ever one brief to this helper, there's nothing to tell apart.
     if (its.length === 1) return {};
     const still = open.length
-      ? ` Your ${open.length === 1 ? "other brief" : `${open.length} other briefs`} to it (${open.map((brief) => describe(brief, now)).join("; ")}) ${open.length === 1 ? "is" : "are"} still open; this report doesn't answer ${open.length === 1 ? "it" : "them"}.`
+      ? ` Your ${open.length === 1 ? "other brief" : `${open.length} other briefs`} to it (${open.map((brief) => `${brief.helper === answered.helper ? "" : `${brief.helper}, `}${describe(brief, now)}`).join("; ")}) ${open.length === 1 ? "is" : "are"} still open; this report doesn't answer ${open.length === 1 ? "it" : "them"}.`
       : "";
     return { note: `This is ${answered.helper}'s report on your brief from ${describe(answered, now)}.${still}` };
   }

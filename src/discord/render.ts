@@ -87,6 +87,11 @@ export class ChatReply {
     return this.said;
   }
 
+  /** What it said that's posted, or being posted now. */
+  get shown(): string {
+    return this.said.slice(0, Math.max(0, this.said.length - this.pending.length));
+  }
+
   append(text: string) {
     if (text.trim()) this.steps = undefined;
     this.pending += text;

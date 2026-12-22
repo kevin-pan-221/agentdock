@@ -464,7 +464,7 @@ test("past the safety cap of hand-offs in a row, the chain waits for a person", 
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   await h.settle();
   assert.equal(h.turns.length, 1);
-  assert.ok(h.sent.some((message) => message.content === `-# Not passing this to **Claude Code**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`));
+  assert.ok(h.voiced.includes(`-# <@amy> Not passing this to **Claude Code**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`));
 
   h.router.personPosted("thread1");
   assert.equal(h.router.handOff("thread1"), 1, "a person posting starts the count over");
@@ -892,7 +892,7 @@ test("a queue from one sender reads as one message; a person's message among oth
 /** A thread where another person's bot, @lee-agents (id 777), is a member. */
 function withHelper(firstMs = 0) {
   const h = harness(["api"]);
-  h.router.checkIns = { firstMs, againMs: 0, maxChecks: 2 };
+  h.router.checkIns = { firstMs, againMs: 0, stuckMs: 60_000 };
   (h.thread.guild.members as unknown as { cache: Collection<string, unknown> }).cache = new Collection([
     ["777", { id: "777", user: { bot: true, username: "lee-agents" }, roles: { cache: new Collection() } }],
   ]);
@@ -1079,7 +1079,7 @@ test("a helper that reported isn't checked on", async () => {
 
 test("a helper still at work is left to it, however long, and looked at again until it's done", async () => {
   const h = withHelper();
-  h.router.checkIns = { firstMs: 0, againMs: 1, maxChecks: 100_000 };
+  h.router.checkIns = { firstMs: 0, againMs: 1, stuckMs: 60_000 };
   h.says.push("@lee-agents please build the store");
   await h.ping("amy", "build the platform with lee");
   await h.settle();

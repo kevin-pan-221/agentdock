@@ -204,6 +204,12 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       const thread = await client.channels.fetch(session.threadId).catch(() => null);
       if (thread?.isThread()) await thread.send("-# I restarted while working here. Mention me to continue.").catch(() => {});
     }
+    void router
+      .resumeBriefs(async (threadId) => {
+        const thread = await client.channels.fetch(threadId).catch(() => null);
+        return thread?.isThread() ? thread : undefined;
+      })
+      .catch((error: unknown) => console.warn(error instanceof Error ? error.message : error));
     watcher.start();
     router.onBusyChange?.();
     // Listing models can mean starting an agent's CLI, so have them ready for /agents.
@@ -294,8 +300,9 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         if (count > most) {
           if (count === most + 1)
             // Not a ping: the other bot would take a reply that pings it as more work.
+            // The person does hear: the chain ends here without its result.
             await message
-              .reply({ content: `-# The agents have handed off ${most} times in a row here. Someone needs to mention me to go on.`, allowedMentions: { parse: [], repliedUser: false } })
+              .reply({ content: `-# <@${person.id}> The agents have handed off ${most} times in a row here. Someone needs to mention me to go on.`, allowedMentions: { parse: [], users: [person.id], repliedUser: false } })
               .catch(() => {});
           return;
         }
@@ -345,6 +352,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
             .filter((other) => other.author.id === message.author.id && other.embeds.length && other.reference?.messageId)
             .sort((a, b) => b.createdTimestamp - a.createdTimestamp)
             .map((card) => card.reference!.messageId!),
+          // "-# Codex · gpt-6 · for Amy": which of its bot's agents this is.
+          /^-# (claude|codex|antigravity)\b/i.exec(message.content)?.[1]?.toLowerCase(),
         );
         if (match.drop) return void (await message.reply({ content: match.drop, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {}));
         if (match.note) text = `${text}\n\n(AgentDock: ${match.note})`;
