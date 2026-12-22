@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -38,21 +38,11 @@ const NAMES =
     ? { executable: "agy_acp_server.exe", harness: "localharness_external.exe" }
     : { executable: "agy_acp_server.par", harness: "localharness_external" };
 
-/**
- * Finds Google's Antigravity runtime: an explicit path, AgentDock's own install, or the copy
- * Agent Director installs. The runtime needs its harness binary next to it.
- */
+/** Finds Google's Antigravity runtime: an explicit path, or AgentDock's own install. It needs its harness binary next to it. */
 export function findAntigravity(override?: string): AntigravityRuntime | undefined {
   const folders: string[] = [];
   if (override) folders.push(override.endsWith(NAMES.executable) ? join(override, "..") : override);
   folders.push(join(ANTIGRAVITY_HOME, "runtime"));
-  const agentDirector = join(homedir(), ".agent-director", "tools", "antigravity-acp", `${process.platform}-${process.arch}`);
-  try {
-    const { releaseId } = JSON.parse(readFileSync(join(agentDirector, "active.json"), "utf8")) as { releaseId?: string };
-    if (releaseId && /^[\w-]+$/.test(releaseId)) folders.push(join(agentDirector, "versions", releaseId));
-  } catch {
-    // No Agent Director install.
-  }
   for (const folder of folders) {
     const runtime = { executable: join(folder, NAMES.executable), harness: join(folder, NAMES.harness) };
     if (existsSync(runtime.executable) && existsSync(runtime.harness)) return runtime;
