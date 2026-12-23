@@ -10,6 +10,7 @@ import {
   type TurnOptions,
   type TurnResult,
   type Usage,
+  withDefault,
 } from "./types.js";
 
 type Json = Record<string, unknown>;
@@ -164,11 +165,16 @@ export class CodexRunner implements AgentRunner {
 
   async models(): Promise<ModelOption[]> {
     await this.server.start();
-    const { data } = await this.server.request<{ data: { model: string; displayName: string; hidden: boolean; isDefault: boolean }[] }>(
-      "model/list",
-      {},
-    );
-    return data.filter((model) => !model.hidden).map((model) => ({ value: model.model, label: model.displayName, isDefault: model.isDefault }));
+    const [{ data }, configured] = await Promise.all([
+      this.server.request<{ data: { model: string; displayName: string; hidden: boolean; isDefault: boolean }[] }>("model/list", {}),
+      // The list's own default is Codex's, which the owner's config.toml can change.
+      this.server.request<{ config?: { model?: string | null } }>("config/read", {}).then(
+        ({ config }) => config?.model,
+        () => undefined,
+      ),
+    ]);
+    const models = data.filter((model) => !model.hidden).map((model) => ({ value: model.model, label: model.displayName }));
+    return withDefault(models, configured ?? data.find((model) => model.isDefault)?.model);
   }
 
   async usage(): Promise<Usage | undefined> {

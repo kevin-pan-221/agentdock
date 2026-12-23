@@ -102,6 +102,8 @@ export class AgentsPanel {
       // Falls through to redraw the first screen.
     } else if (action === "models" && interaction.isButton()) {
       await interaction.update({ ...this.modelsView(), allowedMentions: NONE });
+      // An old list refreshes now, so an agent opened next shows what its CLI offers today.
+      for (const agent of store.agents()) void router.models(agent).catch(() => {});
       return true;
     } else if (action === "usage" && interaction.isButton()) {
       // Reading usage starts each agent's CLI, which takes a few seconds.
@@ -128,7 +130,7 @@ export class AgentsPanel {
       if (action === "model" && interaction.isStringSelectMenu()) {
         const model = interaction.values[0] === "default" ? null : (interaction.values[0] ?? null);
         store.saveAgent({ ...agent, model });
-        note = model ? `Uses \`${model}\` from its next turn.` : "Uses its default model from its next turn.";
+        note = `Uses ${router.modelLabel({ ...agent, model })} from its next turn.`;
       } else if (action === "effort" && interaction.isButton()) {
         const effort = nextEffort(store.agentEffort(agent.id));
         store.setAgentEffort(agent.id, effort);
@@ -227,7 +229,7 @@ export class AgentsPanel {
   }
 
   private modelsView(): View {
-    const { store, access } = this.context;
+    const { store, access, router } = this.context;
     const agents = store.agents();
     const chosen = defaultAgent(store.setting("defaultAgent"), agents);
     return {
@@ -235,7 +237,7 @@ export class AgentsPanel {
         "**Each agent:** its model, who can use it, and which answers by default",
         ...agents.map((agent) => {
           const own = access.override(agent.id);
-          return `**${agent.name}**${store.agentOff(agent.id) ? " (off)" : agent.id === chosen?.id ? " (default)" : ""} · ${agent.model ? `\`${agent.model}\`` : "its default model"} · ${own ? AUDIENCES[own].label.toLowerCase() : "who: same as the bot"}`;
+          return `**${agent.name}**${store.agentOff(agent.id) ? " (off)" : agent.id === chosen?.id ? " (default)" : ""} · ${router.modelLabel(agent)} · ${own ? AUDIENCES[own].label.toLowerCase() : "who: same as the bot"}`;
         }),
       ].join("\n"),
       components: [
@@ -309,13 +311,14 @@ export function nextEffort(current: (typeof EFFORTS)[number] | undefined): (type
 }
 
 /**
- * The model menu: "Default" first, then the CLI's models. Discord refuses a menu with two options
- * of one value, and Claude Code lists a model called "default" itself, so repeats are dropped.
+ * The model menu: the default first, by name when it's known, then the CLI's models. Discord
+ * refuses a menu with two options of one value, so repeats are dropped.
  */
 export function modelOptions(models: ModelOption[]): { label: string; value: string; description: string }[] {
   const seen = new Set(["default"]);
+  const usual = models.find((model) => model.isDefault)?.label;
   return [
-    { label: "Default", value: "default", description: "Whatever its CLI picks" },
+    { label: (usual ? `${usual} (its default)` : "Default").slice(0, 100), value: "default", description: "Follows the agent's own settings on this machine" },
     ...models
       .filter((model) => model.value && !seen.has(model.value) && seen.add(model.value))
       .slice(0, 23)

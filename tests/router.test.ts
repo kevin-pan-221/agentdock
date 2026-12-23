@@ -185,7 +185,7 @@ test("an agent's status shows its settings and what it's working on", async () =
   await h.ping("amy", "go");
   await h.settle();
   const status = h.router.agentStatus(h.store.agent(amysCodex.id)!);
-  assert.match(status, /^\*\*amy's Codex\*\* · model: `gpt-6` · full/);
+  assert.match(status, /^\*\*amy's Codex\*\* · model: gpt-6 · full/);
   assert.match(status, /\*\*Working now\*\*\n- <#thread1> · working in `api`/);
   assert.match(status, /\*\*Recent threads\*\*\n- <#999> · `web` · done/);
 });
@@ -1225,13 +1225,16 @@ test("the model menu answers from the last list, and refreshes an old one behind
   mock.timers.enable({ apis: ["Date"], now: 0 });
   try {
     assert.deepEqual(await router.models(amysCodex), [{ value: "opus", label: "Opus" }]);
-    next = [{ value: "sonnet", label: "Sonnet" }];
+    next = [{ value: "sonnet", label: "Sonnet", isDefault: true } as (typeof next)[number]];
     assert.deepEqual(await router.models(amysCodex), [{ value: "opus", label: "Opus" }], "fresh: no new listing");
     assert.equal(listings, 1);
+    assert.equal(router.modelLabel(amysCodex), "its default model", "not known");
+    assert.equal(router.modelLabel({ ...amysCodex, model: "opus" }), "Opus");
     mock.timers.tick(11 * 60_000);
     assert.deepEqual(await router.models(amysCodex), [{ value: "opus", label: "Opus" }], "old: answered at once");
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(await router.models(amysCodex), [{ value: "sonnet", label: "Sonnet" }], "then refreshed");
+    assert.deepEqual(await router.models(amysCodex), next, "then refreshed");
+    assert.equal(router.modelLabel(amysCodex), "Sonnet (its default)");
   } finally {
     mock.timers.reset();
   }

@@ -170,61 +170,76 @@ test("a lead that fails on a helper's report pings the person, once however ofte
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const until = async (h: Side, met: () => boolean) => {
-  for (let i = 0; i < 100 && !met(); i++) {
+  for (let i = 0; i < 600 && !met(); i++) {
     await pause(5);
     await h.settle();
   }
 };
 
-test("another bot's helper that's working but has long been quiet: the person is pinged, the lead goes on, and it's said once", async () => {
+const MINUTE = 60_000;
+/** Runs a test on a clock of its own: `pass` moves it on, so a busy machine changes nothing. */
+const simulated = (body: (pass: (h: Side, ms: number) => Promise<void>) => Promise<void>) => async () => {
+  mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  try {
+    await body(async (h, ms) => {
+      for (let passed = 0; passed < ms; passed += MINUTE) {
+        mock.timers.tick(MINUTE);
+        await h.settle();
+      }
+    });
+  } finally {
+    mock.timers.reset();
+  }
+};
+
+test("another bot's helper that's working but has long been quiet: the person is pinged, the lead goes on, and it's said once", simulated(async (pass) => {
   const lead = bot("helper");
-  lead.router.checkIns = { firstMs: 5, againMs: 5, stuckMs: 80 };
+  lead.router.checkIns = { firstMs: 3 * MINUTE, againMs: 10 * MINUTE, stuckMs: 20 * MINUTE };
   await briefed(lead);
   await lead.end();
   const post = (id: string, content: string, embeds: unknown[] = []) => lead.history.set(id, { id, content, author: { id: "777", bot: true }, embeds, createdTimestamp: Date.now() });
   post("900", "", [{ title: "Working", description: "**Codex** · gpt-6" }]);
   // Steps show it's getting on with it.
-  for (let i = 0; i < 6; i++) {
-    await pause(25);
+  for (let i = 0; i < 12; i++) {
+    await pass(lead, 5 * MINUTE);
     post(String(901 + i), "-# Running `npm test`");
   }
-  await lead.settle();
   assert.equal(lead.turns.length, 1, "at work, so left to it");
-  await until(lead, () => lead.turns.length === 2);
-  assert.match(lead.turns[1]!.prompt, /AgentDock check-in:\n@lee-agents has had your brief for \d+s and has been quiet for a long while/);
+  await pass(lead, 30 * MINUTE);
+  assert.equal(lead.turns.length, 2);
+  assert.match(lead.turns[1]!.prompt, /AgentDock check-in:\n@lee-agents has had your brief for 1h 23m and has been quiet for a long while/);
   const notes = () => lead.voiced.filter((said) => said.includes("quiet for a while"));
   assert.match(notes()[0]!, /^-# <@amy> @lee-agents has been quiet for a while/);
   await lead.end();
-  await pause(120);
+  await pass(lead, 60 * MINUTE);
   assert.equal(notes().length, 1);
   assert.equal(lead.router.working, false, "nothing waits for it any more");
   await hear(lead, "helper", "<@999> done: sorry, slow build");
   assert.equal(lead.turns.length, 3, "a late report still reaches the lead");
-});
+}));
 
-test("a helper on this bot that has long been quiet is told of too, but not one that keeps going", async () => {
+test("a helper on this bot that has long been quiet is told of too, but not one that keeps going", simulated(async (pass) => {
   // Handed work alone, a helper has the lead's folder; beside another, one of its own.
   for (const [goesOn, alone] of [[true, true], [false, true], [false, false]] as const) {
     const h = bot("helper");
     h.host.worktree = async (project, id) => ({ project: `${project}@${id}`, branch: id });
-    h.router.checkIns = { firstMs: 5, againMs: 10, stuckMs: 100 };
+    h.router.checkIns = { firstMs: 3 * MINUTE, againMs: 10 * MINUTE, stuckMs: 20 * MINUTE };
     h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
     if (!alone) h.store.saveAgent({ id: "antigravity", ownerId: "amy", provider: "antigravity", name: "Antigravity", model: null });
     await briefed(h, `@Claude build the store${alone ? "" : " and @Antigravity the menu"}`);
     await h.end();
     const helpers = alone ? 1 : 2;
     assert.equal(h.turns.length, 1 + helpers);
-    for (let i = 0; i < 20; i++) {
-      await pause(10);
+    for (let i = 0; i < 12; i++) {
+      await pass(h, 5 * MINUTE);
       if (goesOn) h.turns[1]!.handlers.onText("still at it ");
     }
-    await h.settle();
     const told = h.voiced.filter((said) => /<@amy> @[\w ]+ has been quiet for a while/.test(said));
     assert.equal(told.length, goesOn ? 0 : helpers);
     assert.equal(h.turns.length, 1 + helpers + (alone ? 0 : 1), "the lead is woken when it can go on");
     if (!goesOn) assert.match(told[0]!, alone ? /can't go on until it ends, so press Stop/ : /carries on without it/);
   }
-});
+}));
 
 test("after a restart, the lead hears of a report that came while nobody listened", async () => {
   const before = bot("helper");

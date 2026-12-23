@@ -9,7 +9,7 @@ import { findAgy } from "./agents/agy.js";
 import { antigravitySignedIn, findAntigravity, signInToAntigravity } from "./agents/antigravity.js";
 import { installAntigravity } from "./agents/antigravity-install.js";
 import { ClaudeRunner } from "./agents/claude.js";
-import { findClaude, installClaudeSdk, loadClaudeSdk } from "./agents/claudeSdk.js";
+import { claudeSignIn, findClaude, installClaudeSdk, loadClaudeSdk } from "./agents/claudeSdk.js";
 import { resolveCommand } from "./agents/locate.js";
 import { LEVEL_NAMES, LEVELS, PROVIDER_NAMES, PROVIDERS, type Level, type Provider } from "./agents/types.js";
 import type { Audience } from "./access.js";
@@ -212,9 +212,9 @@ async function setup(values: {
     const executable = findClaude(claudePath);
     if (!executable) return fail(`Claude Code isn't installed here${claudePath ? ` (looked for ${claudePath})` : ""}. ${INSTALL_CLAUDE.replace("start AgentDock", "run setup")}`);
     await installClaudeSdk(HOME, (message) => console.log(`\n${message}`)).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
-    const runner = new ClaudeRunner(undefined, { load: () => loadClaudeSdk(HOME), executable });
+    const runner = new ClaudeRunner(undefined, { load: () => loadClaudeSdk(HOME), executable: () => executable });
     if (!(await runner.signedIn().catch(() => true)))
-      console.log("\nClaude Code isn't signed in on this machine yet. Run `claude` in a terminal and type /login; your bot can use it right after.");
+      console.log(`\nClaude Code isn't signed in on this machine yet. To sign in, ${claudeSignIn(executable)}; your bot can use it right after.`);
   }
   if (agents.includes("antigravity") && agy) console.log(`\nAntigravity will run through the agy CLI (${agy}) and its own sign-in.`);
   else if (agents.includes("antigravity") && !antigravitySignedIn()) await login(antigravityPath);

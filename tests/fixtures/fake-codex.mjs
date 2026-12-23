@@ -17,6 +17,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       { model: "gpt-6", displayName: "GPT-6", hidden: false, isDefault: true },
       { model: "gpt-6-internal", displayName: "Internal", hidden: true, isDefault: false },
     ] } });
+  else if (message.method === "config/read") {
+    const model = process.env.FAKE_CODEX_MODEL;
+    send(model === "error" ? { id: message.id, error: { code: -1, message: "unknown method" } } : { id: message.id, result: { config: { model: model ?? null } } });
+  }
   else if (message.method === "account/rateLimits/read")
     send({ id: message.id, result: { rateLimits: {
       planType: "plus",

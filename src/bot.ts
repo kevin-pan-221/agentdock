@@ -21,7 +21,7 @@ import { agentdock } from "./command.js";
 import { AgyCliRunner, findAgy } from "./agents/agy.js";
 import { antigravitySignedIn, AntigravityRunner, findAntigravity } from "./agents/antigravity.js";
 import { ClaudeRunner } from "./agents/claude.js";
-import { findClaude, installClaudeSdk, loadClaudeSdk, type ClaudeSdk } from "./agents/claudeSdk.js";
+import { findClaude, installClaudeSdk, isAppClaude, loadClaudeSdk, type ClaudeSdk } from "./agents/claudeSdk.js";
 import { resolveCommand } from "./agents/locate.js";
 import { CodexAppServer, CodexRunner } from "./agents/codex.js";
 import { PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./agents/types.js";
@@ -99,13 +99,14 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   const runners: Partial<Record<Provider, AgentRunner>> = {};
   if (settings.agents.includes("claude")) {
     const executable = findClaude(settings.claudePath);
+    if (executable && isAppClaude(executable)) console.log("Claude Code runs from the Claude app's own copy, since there's no other one here.");
     if (!executable) console.warn(`Claude Code isn't installed here${settings.claudePath ? ` (looked for ${settings.claudePath})` : ""}. ${INSTALL_CLAUDE}`);
     // Installed before connecting, so the first request doesn't wait on npm.
     await installClaudeSdk(home, (message) => console.log(message)).catch((error: unknown) => console.warn(error instanceof Error ? error.message : error));
     let sdk: Promise<ClaudeSdk> | undefined;
     runners.claude = new ClaudeRunner(undefined, {
       load: () => (sdk ??= loadClaudeSdk(home)),
-      executable: executable ?? settings.claudePath ?? "claude",
+      executable: () => findClaude(settings.claudePath) ?? settings.claudePath ?? "claude",
     });
   }
   if (settings.agents.includes("codex"))

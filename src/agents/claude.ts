@@ -1,16 +1,25 @@
 import type { CanUseTool, Options, PermissionMode, PermissionResult, PermissionUpdate, Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { ClaudeSdk } from "./claudeSdk.js";
+import { claudeSignIn, type ClaudeSdk } from "./claudeSdk.js";
 import { isBrowserTool } from "./images.js";
-import { clip, type AgentRunner, type ModelOption, type Question, type TurnOptions, type TurnResult, type Usage } from "./types.js";
+import { clip, type AgentRunner, type ModelOption, type Question, type TurnOptions, type TurnResult, type Usage, withDefault } from "./types.js";
 
 const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
 type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
 
-/** The SDK, loaded when first needed, and the user's own `claude` for it to drive. */
+/** The SDK, loaded when first needed, and the user's own `claude` for it to drive, looked up each time since it can move. */
 export interface ClaudeInstall {
   load: () => Promise<Pick<ClaudeSdk, "query">>;
-  executable: string;
+  executable: () => string;
+}
+
+/** The model Claude Code works with as its owner set it up. The SDK has this call but no type for it, so it may be missing. */
+async function modelInUse(query: Query): Promise<string | undefined> {
+  try {
+    return (await (query as Query & { getSettings(): Promise<{ applied?: { model?: string } }> }).getSettings()).applied?.model;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -32,7 +41,7 @@ export class ClaudeRunner implements AgentRunner {
     if (typeof source === "function") return source(params);
     return (async function* () {
       const sdk = await source.load();
-      yield* sdk.query({ ...params, options: { ...params.options, pathToClaudeCodeExecutable: source.executable } });
+      yield* sdk.query({ ...params, options: { ...params.options, pathToClaudeCodeExecutable: source.executable() } });
     })();
   }
 
@@ -43,7 +52,7 @@ export class ClaudeRunner implements AgentRunner {
     const idle = (async function* (): AsyncGenerator<never> {
       await new Promise(() => {});
     })();
-    const query = sdk.query({ prompt: idle as AsyncIterable<never>, options: { permissionMode: "default", pathToClaudeCodeExecutable: this.source.executable } });
+    const query = sdk.query({ prompt: idle as AsyncIterable<never>, options: { permissionMode: "default", pathToClaudeCodeExecutable: this.source.executable() } });
     try {
       return await ask(query);
     } finally {
@@ -60,8 +69,12 @@ export class ClaudeRunner implements AgentRunner {
   }
 
   async models(): Promise<ModelOption[]> {
-    const models = await this.withIdleClaude((query) => query.supportedModels());
-    return models.map((model) => ({ value: model.value, label: model.displayName, isDefault: model.value === "default" }));
+    const [listed, using] = await this.withIdleClaude((query) => Promise.all([query.supportedModels(), modelInUse(query)]));
+    // Its "default" entry is a model listed again, and not always the one its settings pick.
+    const id = using ?? listed.find((model) => model.value === "default")?.resolvedModel;
+    const models = listed.filter((model) => model.value !== "default");
+    const match = models.find((model) => model.resolvedModel === id) ?? models.find((model) => model.value === id);
+    return withDefault(models.map((model) => ({ value: model.value, label: model.displayName })), match?.value ?? id);
   }
 
   async usage(): Promise<Usage | undefined> {
@@ -147,7 +160,7 @@ export class ClaudeRunner implements AgentRunner {
           if (signal.aborted) return { status: "interrupted", sessionId: session };
           if (message.subtype === "success" && !message.is_error) return { status: "completed", sessionId: session };
           const error = message.subtype === "success" ? message.result : message.errors.join("\n");
-          return { status: "failed", sessionId: session, error: explainError(error || message.subtype) };
+          return { status: "failed", sessionId: session, error: explainError(error || message.subtype, typeof this.source === "function" ? undefined : this.source.executable()) };
         }
       }
       return signal.aborted
@@ -237,8 +250,8 @@ function activity(tool: string, input: Record<string, unknown>): string {
 }
 
 /** Claude Code's own wording for a missing or expired login is for its owner, not the people in Discord. */
-export function explainError(error: string): string {
+export function explainError(error: string, executable = "claude"): string {
   if (/not logged in|please run \/login|invalid api key|oauth token (has )?expired|authentication_failed|failed to authenticate|claude auth login|credit balance is too low/i.test(error))
-    return "Claude Code isn't signed in on this machine. Its owner needs to run `claude` in a terminal there, type /login, and then mention me again.";
+    return `Claude Code isn't signed in on this machine. Its owner needs to ${claudeSignIn(executable)} there, and then mention me again.`;
   return error;
 }

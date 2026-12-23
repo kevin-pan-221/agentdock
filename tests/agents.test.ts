@@ -115,6 +115,35 @@ test("ClaudeRunner keeps 'approve for this task' in memory and applies it on the
   assert.deepEqual(seen[1]?.allowedTools, ["Bash(npm test:*)"]);
 });
 
+test("the default model is the one the agent's own settings pick", async () => {
+  const listed = [
+    { value: "default", displayName: "Default (recommended)", resolvedModel: "claude-opus-5-6" },
+    { value: "opus", displayName: "Opus 5.6", resolvedModel: "claude-opus-5-6" },
+    { value: "sonnet", displayName: "Sonnet 5.6", resolvedModel: "claude-sonnet-5-6" },
+  ];
+  const usual = async (getSettings?: () => Promise<unknown>) => {
+    const query = () => ({ supportedModels: async () => listed, getSettings, close: () => {} });
+    const models = await new ClaudeRunner(undefined, { load: async () => ({ query }) as never, executable: () => "claude" }).models();
+    assert.ok(!models.some((model) => model.value === "default"), "it's one of the others under another name");
+    return models.filter((model) => model.isDefault).map((model) => model.label);
+  };
+  assert.deepEqual(await usual(async () => ({ applied: { model: "claude-sonnet-5-6" } })), ["Sonnet 5.6"]);
+  assert.deepEqual(await usual(async () => ({ applied: { model: "claude-next" } })), ["claude-next"], "one it doesn't list");
+  assert.deepEqual(await usual(), ["Opus 5.6"], "a Claude Code that can't say");
+
+  const script = fileURLToPath(new URL("./fixtures/fake-codex.mjs", import.meta.url));
+  for (const [configured, expected] of [["gpt-5", "gpt-5"], ["error", "GPT-6"]]) {
+    process.env.FAKE_CODEX_MODEL = configured;
+    const codex = new CodexRunner(new CodexAppServer(process.execPath, [script]), undefined);
+    try {
+      assert.deepEqual((await codex.models()).filter((model) => model.isDefault).map((model) => model.label), [expected]);
+    } finally {
+      delete process.env.FAKE_CODEX_MODEL;
+      await codex.close();
+    }
+  }
+});
+
 test("CodexRunner lists visible models, reads usage, and passes a turn's model", async () => {
   const script = fileURLToPath(new URL("./fixtures/fake-codex.mjs", import.meta.url));
   const runner = new CodexRunner(new CodexAppServer(process.execPath, [script]), undefined);
@@ -173,7 +202,7 @@ test("Claude Code's not-signed-in errors become an instruction for the machine's
     "OAuth token has expired",
     "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again",
   ])
-    assert.match(explainError(error), /run `claude` in a terminal there, type \/login/, error);
+    assert.match(explainError(error), /run `claude` in a terminal and type \/login there/, error);
   assert.equal(explainError("Something else broke"), "Something else broke");
 });
 

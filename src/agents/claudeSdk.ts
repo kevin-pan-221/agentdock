@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveCommand } from "./locate.js";
+import { resolveCommand, runnable } from "./locate.js";
 
 /**
  * The Claude Agent SDK, installed on demand rather than with AgentDock. The SDK lists a full
@@ -23,10 +24,36 @@ function entry(home: string): string {
   return join(runtimeDir(home), "node_modules", ...PACKAGE.split("/"), "sdk.mjs");
 }
 
-/** The `claude` command: the path given, else wherever Claude Code is installed. */
-export function findClaude(override?: string): string | undefined {
-  return resolveCommand(override, "claude");
+/** The `claude` to run: the path given, else wherever Claude Code is installed, else the Claude app's own copy. */
+export function findClaude(override?: string, home = homedir(), path?: string): string | undefined {
+  return resolveCommand(override, "claude", home, path) ?? (override ? undefined : findAppClaude(home));
 }
+
+/**
+ * The Claude Code inside the Claude desktop app, on a Mac. The app keeps a folder per version,
+ * marks a copy once it has checked it, and removes old ones, so look again rather than keep the path.
+ */
+function findAppClaude(home: string): string | undefined {
+  const root = join(home, "Library", "Application Support", "Claude", "claude-code");
+  const folders = (dir: string) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? [entry.name] : []));
+  try {
+    for (const version of folders(root).sort((a, b) => b.localeCompare(a, undefined, { numeric: true })))
+      for (const copy of folders(join(root, version))) {
+        const command = join(root, version, copy, "claude.app", "Contents", "MacOS", "claude");
+        if (existsSync(join(root, version, copy, ".verified")) && runnable(command)) return command;
+      }
+  } catch {
+    // No desktop app here, or it's changing its copies right now.
+  }
+  return undefined;
+}
+
+/** What to type to sign in: someone with only the app has no `claude` command. */
+export function claudeSignIn(executable: string, home = homedir()): string {
+  return isAppClaude(executable) ? `run \`"${executable.replace(home, "$HOME")}" auth login\` in a terminal` : "run `claude` in a terminal and type /login";
+}
+
+export const isAppClaude = (executable: string) => executable.includes("/claude.app/");
 
 export function claudeSdkInstalled(home: string): boolean {
   return existsSync(entry(home));

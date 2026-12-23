@@ -599,6 +599,12 @@ export class Router {
     return name === UNKNOWN_MODEL ? undefined : name;
   }
 
+  /** The model an agent works with, for its settings: "Opus 5.6 (its default)" while its owner hasn't picked one here. */
+  modelLabel(agent: Agent): string {
+    const name = this.modelName(agent);
+    return agent.model ? name! : name ? `${name} (its default)` : "its default model";
+  }
+
   /** The name of the model an agent uses when its owner hasn't picked one, as far as it's known. */
   private defaultModelName(agent: Agent): string {
     return this.modelCache.get(agent.id)?.models.find((model) => model.isDefault)?.label ?? UNKNOWN_MODEL;
@@ -646,7 +652,7 @@ export class Router {
       .map((session) => `- <#${session.threadId}>${session.project ? ` · ${directoryLabel(session.project)}` : ""} · ${session.status === "working" || session.status === "waiting" ? "stopped" : session.status}`);
     const out = outOfUsage(this.store, agent.id);
     return [
-      `**${agent.name}**${this.store.agentOff(agent.id) ? " · **turned off**" : ""}${out ? ` · **out of usage** for ${formatDuration(out)}` : ""} · model: ${agent.model ? `\`${agent.model}\`` : "its default"}${this.store.agentEffort(agent.id) ? ` · ${this.store.agentEffort(agent.id)} effort` : ""} · ${LEVEL_NAMES[level].label.toLowerCase()}`,
+      `**${agent.name}**${this.store.agentOff(agent.id) ? " · **turned off**" : ""}${out ? ` · **out of usage** for ${formatDuration(out)}` : ""} · model: ${this.modelLabel(agent)}${this.store.agentEffort(agent.id) ? ` · ${this.store.agentEffort(agent.id)} effort` : ""} · ${LEVEL_NAMES[level].label.toLowerCase()}`,
       busy.length ? `**Working now**\n${now.join("\n")}` : "Not working on anything right now.",
       ...(recent.length ? [`**Recent threads**\n${recent.join("\n")}`] : []),
     ].join("\n");

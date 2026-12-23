@@ -81,7 +81,15 @@ export interface ModelOption {
   /** What the agent's CLI takes as its model. */
   value: string;
   label: string;
+  /** What the agent uses when its owner hasn't picked a model here. */
   isDefault?: boolean;
+}
+
+/** Marks the model an agent's own settings pick as its default, listing it when its CLI doesn't. */
+export function withDefault(models: ModelOption[], value: string | undefined): ModelOption[] {
+  if (!value) return models;
+  const listed = models.some((model) => model.value === value) ? models : [...models, { value, label: value }];
+  return listed.map((model) => ({ ...model, isDefault: model.value === value }));
 }
 
 /** How much of a subscription's limits are used, as the agent's own CLI reports it. */
