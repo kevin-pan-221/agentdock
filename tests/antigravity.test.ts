@@ -37,7 +37,7 @@ test("AntigravityRunner streams a turn and answers permission requests with the 
     const result = await runner.runTurn({ sessionId: "old", cwd: tmpdir(), prompt: "go", handlers, signal: new AbortController().signal });
     assert.deepEqual(result, { status: "completed", sessionId: "s1" });
     assert.equal(log.text, "Looking.\n\npicked=always");
-    assert.deepEqual(log.activity, ["Run ls"]);
+    assert.deepEqual(log.activity, ["Run ls", "Read `/work/game/src/a.ts`"], "a file step names the file, which its title leaves out");
     assert.deepEqual(log.approvals, [{ title: "Run a command", kind: "command", detail: "ls -la" }]);
 
     const denied = recorder("deny");

@@ -23,6 +23,8 @@ export function harness(
   const finishers: ((result: TurnResult) => void)[] = [];
   /** Threads whose worktrees were removed. */
   const removed: string[] = [];
+  /** Files saved for agents, as "folder/name". */
+  const savedIn: string[] = [];
   const host: AgentHost = {
     online: options.online ?? true,
     allows: options.allows ?? "full",
@@ -39,7 +41,7 @@ export function harness(
       return name;
     },
     usage: async () => ({ windows: [{ label: "5-hour", usedPercent: 42 }] }),
-    saveAttachments: async (_project, files) => ({ saved: files.map((file) => `.agentdock/uploads/${file.name}`), problems: [] }),
+    saveAttachments: async (project, files) => (savedIn.push(...files.map((file) => `${project}/${file.name}`)), { saved: files.map((file) => `.agentdock/uploads/${file.name}`), problems: [] }),
     ...(options.worktrees
       ? {
           worktree: async (project: string, threadId: string) => ({ project: `${project}@${threadId}`, branch: `agentdock/${threadId}` }),
@@ -167,5 +169,5 @@ export function harness(
   };
   /** Where the next request's ID starts, to place it after messages a test puts in the history. */
   const nextRequestId = (id: number) => void (nextId = id);
-  return { nextRequestId, host, removed, logged, history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
+  return { nextRequestId, savedIn, host, removed, logged, history, uploaded, say, store, router, turns, finishers, replies, voiced, sent, thread, ping, settle, general, says, pinged, access, started, reactions, cardEdits, card: () => (sent as { embeds?: Card[] }[]).find((message) => message.embeds)?.embeds?.[0] };
 }

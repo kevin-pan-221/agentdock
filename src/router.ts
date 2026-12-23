@@ -19,6 +19,8 @@ export interface Requester {
   carried?: string[];
   /** Asked in the same message as another of this bot's agents, which has the thread's folder. */
   alongside?: boolean;
+  /** What they said right after it, already part of the request's text: any files come along. */
+  also?: Message[];
 }
 import { clip, LEVEL_NAMES, type Level } from "./agents/types.js";
 import { isAliasName, type Aliases } from "./discord/aliases.js";
@@ -52,6 +54,8 @@ const CONTEXT_MESSAGES = 50;
 const PAGE = 100;
 const CONTEXT_PAGES = 5;
 const CONTEXT_CHARS = 12_000;
+/** The newest messages with files, per thread, that agents starting later are given too. */
+const FILE_MESSAGES = 10;
 /**
  * A safety cap, not a working limit: agents hand off as long as they need to and are told to stop
  * on their own. Past this many hand-offs in a row in one thread (this bot's agents passing work to
@@ -748,7 +752,7 @@ export class Router {
         }
       : {};
     const named = takeDirectory(text);
-    const ping: WaitingForProject = { text: named.text, userId: requester.id, messageId: message.id, messages: [message], ...handedOver, ...(named.directory ? { directory: named.directory } : {}), ...(requester.carried?.length ? { carried: requester.carried } : {}), ...(requester.alongside ? { alongside: true } : {}) };
+    const ping: WaitingForProject = { text: named.text, userId: requester.id, messageId: message.id, messages: [message, ...(requester.also ?? [])], ...handedOver, ...(named.directory ? { directory: named.directory } : {}), ...(requester.carried?.length ? { carried: requester.carried } : {}), ...(requester.alongside ? { alongside: true } : {}) };
     await this.begin(thread, agent, ping, reply, async (turn) => {
       await message.react("⏳").catch(() => {});
       // The first follow-up during a long turn hears why nothing happens yet; later ones just get ⏳.
@@ -1474,7 +1478,8 @@ export class Router {
     const host = this.host;
     const seen = ping.messageId;
     const save = (status: SessionStatus, sessionId = session.sessionId) => {
-      this.store.saveSession({ ...session, sessionId, status, seenMessageId: seen });
+      // One that starts over is given it all again: this try may have ended before the agent read it.
+      this.store.saveSession({ ...session, sessionId, status, seenMessageId: turn.restarting ? session.seenMessageId : seen });
       this.setTag(thread, status);
     };
     // Only the thread's context has to be ready before the agent starts; renaming the post,
@@ -1497,11 +1502,16 @@ export class Router {
       turnId: turnId(agent, turn),
     });
     // The card posts while the context loads; it's up before the agent can say anything.
-    const [asked, known, { files, changed }, , forName] = await Promise.all([
-      this.withContext(thread, agent, session, ping),
+    const context = this.withContext(thread, agent, session, ping);
+    // Its background carries these from now on, so neither they nor their files come again.
+    turn.known.push(...(ping.messages ?? []).map((message) => message.id));
+    const [asked, known, { files, earlier, changed }, , forName] = await Promise.all([
+      context,
       this.mentionables(thread, agent, ping.userId, [...new Set((ping.messages ?? []).flatMap((message) => [...(message.mentions?.users.keys() ?? [])]))]),
       (attached.length ? host.saveAttachments(workIn, attached) : Promise.resolve({ saved: [], problems: [] })).then(async (files) => ({
         files,
+        // After the background, which finds files sent while this bot was offline.
+        earlier: await context.then(() => this.earlierFiles(thread, agent, session, ping, workIn)),
         changed: this.access.level === "read" ? undefined : await host.trackChanges?.(workIn),
       })),
       card.start(),
@@ -1534,7 +1544,11 @@ export class Router {
     };
     people.list.push(...known);
     if (files.problems.length) void thread.send({ content: `-# Not passed on: ${files.problems.join("; ")}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
-    const withFiles = files.saved.length ? `${asked}\n\nAttached, in your working directory: ${files.saved.map((path) => `\`${path}\``).join(", ")}` : asked;
+    const withFiles = [
+      asked,
+      ...(files.saved.length ? [`Attached, in your working directory: ${files.saved.map((path) => `\`${path}\``).join(", ")}`] : []),
+      ...(earlier.length ? [`Files people sent earlier in this thread, in your working directory too: ${earlier.join(", ")}. Read the ones your work depends on.`] : []),
+    ].join("\n\n");
     // A new session learns once where its replies go, so it writes for Discord from the start.
     const call = this.inCall?.(thread.guildId);
     const voiceKey = call && `${thread.id}:${agent.id}:${call}`;
@@ -1595,6 +1609,7 @@ export class Router {
       effort: effort ?? "default",
       resumed: Boolean(session.sessionId),
       promptChars: prompt.length,
+      files: files.saved.length + earlier.length,
     });
     let firstWords: number | undefined;
     let steps = 0;
@@ -1726,7 +1741,7 @@ export class Router {
     else if (result.status === "completed") this.store.deleteSetting(`usageBack:${agent.id}`);
     // `seen` stays at the request, so what others said during the turn is in the next one's
     // background; what this agent already has is left out of it by ID instead.
-    this.store.setSetting(`known:${key}`, turn.known.join(","));
+    if (!turn.restarting) this.store.setSetting(`known:${key}`, turn.known.join(","));
     save(status, result.sessionId ?? session.sessionId);
     this.log("turn end", {
       thread: thread.id,
@@ -1888,6 +1903,41 @@ export class Router {
       : [];
   }
 
+  /** Notes a person's message with files, for agents that start later: by then it can be far up the thread. */
+  filesSent(threadId: string, message: Message) {
+    const noted = this.fileMessages(threadId);
+    if (message.author.bot || !message.attachments?.size || noted.some(({ id }) => id === message.id)) return;
+    const list = [...noted, { id: message.id, channelId: message.channelId ?? threadId }].sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+    this.store.setSetting(`files:${threadId}`, JSON.stringify(list.slice(-FILE_MESSAGES)));
+  }
+
+  private fileMessages(threadId: string): { id: string; channelId: string }[] {
+    return JSON.parse(this.store.setting(`files:${threadId}`) ?? "[]") as { id: string; channelId: string }[];
+  }
+
+  /**
+   * Saves files sent in the thread since this agent last looked where it works, which may be a
+   * folder of its own, and returns them as its prompt lists them. Only from people who may use it.
+   */
+  private async earlierFiles(thread: AnyThreadChannel, agent: Agent, session: Session, ping: WaitingForProject, workIn: string): Promise<string[]> {
+    const seen = session.seenMessageId ? BigInt(session.seenMessageId) : 0n;
+    const given = new Set([...(ping.messages ?? []).map((message) => message.id), ...(this.store.setting(`known:${thread.id}:${agent.id}`)?.split(",") ?? [])]);
+    const lines: string[] = [];
+    for (const { id, channelId } of this.fileMessages(thread.id)) {
+      if (BigInt(id) <= seen || BigInt(id) > BigInt(ping.messageId) || given.has(id)) continue;
+      const channel = channelId === thread.id ? thread : await thread.client.channels.fetch(channelId).catch(() => null);
+      // Fetched again rather than from the cache: Discord's links to files run out after a day.
+      const message = channel && "messages" in channel ? await channel.messages.fetch({ message: id, force: true }).catch(() => undefined) : undefined;
+      if (!message) continue;
+      const member = message.member ?? (await thread.guild.members.fetch(message.author.id).catch(() => null));
+      if (!this.access.canUse(message.author.id, member, agent.id)) continue;
+      const { saved, problems } = await this.host.saveAttachments(workIn, [...message.attachments.values()].map(({ name, url, size }) => ({ name, url, size })));
+      lines.push(...saved.map((path) => `\`${path}\` (from ${member?.displayName ?? message.author.username})`));
+      if (problems.length) void thread.send({ content: `-# Not passed on to **${agent.name}**: ${problems.join("; ")}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
+    }
+    return lines;
+  }
+
   /**
    * Adds what was said in the thread since this agent last looked, so an agent pinged after
    * another can see that agent's replies and the people's messages in between.
@@ -1901,7 +1951,10 @@ export class Router {
     for (let page = 0; page < CONTEXT_PAGES; page++) {
       const fetched = await thread.messages.fetch({ limit: PAGE, before }).catch((): Collection<string, Message> | null => null);
       const messages = [...(fetched?.values() ?? [])].filter((message) => BigInt(message.id) < BigInt(before));
-      for (const message of messages) if (message.author.bot) this.noteArrived(thread, message);
+      for (const message of messages) {
+        if (message.author.bot) this.noteArrived(thread, message);
+        else this.filesSent(thread.id, message);
+      }
       background.push(
         ...messages.filter((message) => BigInt(message.id) > seen && !carried.has(message.id) && message.content.trim() && !(message.author.bot && isNote(message.content))),
       );
@@ -2070,7 +2123,7 @@ export function describeStep(summary: string): string {
   const step = summary.trim();
   if (/^(using|calling) /i.test(step)) return "using a tool";
   if (/search(ing)? the web|web ?search|fetch|https?:\/\//i.test(step)) return "looking something up online";
-  if (/^(edit|write|multiedit|notebookedit|editing|change|apply)/i.test(step)) return "editing files";
+  if (/^(edit|write|multiedit|notebookedit|editing|change|apply|delete |move )/i.test(step)) return "editing files";
   if (/^(read|view|open|cat|head|tail|less)\b|view_file|read_file/i.test(step)) return "reading files";
   if (/^(grep|glob|search|find|rg|ls)\b|list_dir|codebase_search/i.test(step)) return "looking through the code";
   if (/\b(test|jest|vitest|pytest|cargo test|npm test)\b/i.test(step)) return "running tests";

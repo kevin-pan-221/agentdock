@@ -55,6 +55,12 @@ export function readableRequest(content: string, addressed: Set<string>, name: (
   return text.replace(TOKEN, (token) => name(normal(token)) ?? token).trim();
 }
 
+/** What a message that's only files asks for, since a request needs words to go with them; empty without files. */
+export function filesOnly(message: Pick<Message, "attachments">): string {
+  const names = [...(message.attachments?.values() ?? [])].map((file) => file.name);
+  return names.length ? `See ${names.join(", ")}, attached: that's my whole message.` : "";
+}
+
 /** The note a bot posts in #tasks to open a thread for a request made somewhere else. */
 export function taskNote(userId: string, url: string, text: string): string {
   return `<@${userId}> asked in ${url}:\n${text}`.slice(0, 2000);

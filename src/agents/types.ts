@@ -1,3 +1,5 @@
+import { basename } from "node:path";
+
 export const PROVIDERS = ["claude", "codex", "antigravity"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 
@@ -126,6 +128,11 @@ export interface AgentRunner {
   /** Subscription usage, when the CLI exposes it. */
   usage?(): Promise<Usage | undefined>;
   close?(): Promise<void>;
+}
+
+/** A path or command as a step shows it: from the working directory's name on, so shortening it doesn't leave only the path there. */
+export function fromFolder(text: string, cwd: string): string {
+  return text.replaceAll(cwd, basename(cwd));
 }
 
 /** Keeps a summary readable in a single Discord line. */

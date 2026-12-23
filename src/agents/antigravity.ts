@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { clip, type AgentRunner, type ApprovalDecision, type ModelOption, type TurnOptions, type TurnResult } from "./types.js";
+import { clip, fromFolder, type AgentRunner, type ApprovalDecision, type ModelOption, type TurnOptions, type TurnResult } from "./types.js";
 import { agentdock } from "../command.js";
 
 type Json = Record<string, unknown>;
@@ -420,8 +420,7 @@ export class AntigravityRunner implements AgentRunner {
           handlers.onText(content.text);
         } else if (update.sessionUpdate === "tool_call") {
           if (wroteText) needsBreak = true;
-          const title = typeof update.title === "string" && update.title ? update.title : String(update.kind ?? "Using a tool");
-          handlers.onActivity(clip(title, 100));
+          handlers.onActivity(activity(update, cwd));
         }
       },
       request: async (method, params) => {
@@ -474,6 +473,18 @@ function toolKind(kind: unknown): "command" | "edit" | "other" {
   if (kind === "execute") return "command";
   if (kind === "edit" || kind === "delete" || kind === "move") return "edit";
   return "other";
+}
+
+/** What a file tool does, by its ACP kind. */
+const FILE_VERBS: Record<string, string> = { read: "Read", edit: "Edit", delete: "Delete", move: "Move", search: "Search" };
+
+/** A step in one line. The runtime's titles leave out the file ("Running view_file"), which it sends beside them. */
+function activity(toolCall: Json, cwd: string): string {
+  const title = typeof toolCall.title === "string" && toolCall.title ? toolCall.title : String(toolCall.kind ?? "Using a tool");
+  const verb = FILE_VERBS[String(toolCall.kind)];
+  const paths = Array.isArray(toolCall.locations) ? (toolCall.locations as { path?: string }[]).flatMap(({ path }) => path || []) : [];
+  if (verb && paths.length) return `${verb} ${[...new Set(paths)].map((path) => `\`${clip(fromFolder(path, cwd), 80)}\``).join(", ")}`;
+  return clip(fromFolder(title, cwd), 100);
 }
 
 /** The command or file a tool call is about, for the approval message. */

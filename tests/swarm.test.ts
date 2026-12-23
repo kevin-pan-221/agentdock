@@ -76,7 +76,7 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
       },
       send: async (message: { content?: string; reply?: { messageReference: string }; allowedMentions?: { users?: string[] }; embeds?: unknown[] }) => post(author, message.content ?? "", message),
     }) as unknown as AnyThreadChannel;
-  function post(author: string, content: string, more: { reply?: { messageReference: string }; allowedMentions?: { users?: string[] }; embeds?: unknown[] } = {}): Sent {
+  function post(author: string, content: string, more: { reply?: { messageReference: string }; allowedMentions?: { users?: string[] }; embeds?: unknown[]; files?: string[] } = {}): Sent {
     const bot = author.startsWith("9");
     const sent: Sent = {
       id: String(next++),
@@ -86,7 +86,7 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
       author: { id: author, bot, username: author, displayName: author },
       member: { displayName: author === AMY ? "Amy" : author, roles: ["friends"] },
       embeds: more.embeds ?? [],
-      attachments: new Map(),
+      attachments: new Map((more.files ?? []).map((name) => [name, { name, url: `https://cdn.discordapp.com/attachments/1/2/${name}`, size: 10 }])),
       pings: more.allowedMentions?.users ?? [],
       mentions: { users: new Collection(), roles: new Collection([...content.matchAll(/<@&(\d+)>/g)].map((match) => [match[1]!, roles.get(match[1]!)])), repliedUser: null },
       reference: more.reply ? { messageId: more.reply.messageReference } : null,
@@ -132,7 +132,7 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
         projects.push(repo.split("/")[1]!);
         return repo.split("/")[1]!;
       },
-      saveAttachments: async () => ({ saved: [], problems: [] }),
+      saveAttachments: async (_project: string, files: { name: string }[]) => ({ saved: files.map((file) => `.agentdock/uploads/${file.name}`), problems: [] }),
       runTurn: (_provider: string, turn: HostTurn) => {
         turns.push(turn);
         return new Promise((resolve) => finish.push(() => resolve({ status: "completed", sessionId: "s" })));
@@ -181,8 +181,8 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
     }
   };
   /** Says something in the thread, and waits for everything it sets off. */
-  const say = async (who: string, content: string) => {
-    const sent = post(who, content);
+  const say = async (who: string, content: string, files?: string[]) => {
+    const sent = post(who, content, { files });
     await settle();
     return sent;
   };
@@ -504,4 +504,20 @@ test("the lead is told who is in, who isn't and why", () => {
   assert.doesNotMatch(note, /@bubby/, "an @ would start it");
   assert.doesNotMatch(note, /belong to/, "no owners to ask, no line about them");
   assert.match(leadNote([{ name: "nic-codex", in: true }], [], ["Nic"]), /belong to Nic\. Only an owner can switch their agent to a stronger model/);
+});
+
+test("a goal that's only a file starts the swarm, and files sent during the roll call come along", async () => {
+  const s = server();
+  await s.open();
+  await s.say(AMY, "web");
+  s.post(AMY, "", { files: ["message.txt"] });
+  // The roll call is under way: Rob's bot never answers, so it waits a moment.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  s.post(AMY, "", { files: ["levels.csv"] });
+  await s.settle();
+  assert.equal(s.amy.turns.length, 1);
+  assert.equal(s.names.at(-1), "message.txt");
+  const { prompt } = s.amy.turns[0]!;
+  assert.match(prompt, /See message\.txt, attached: that's my whole message\.\nSee levels\.csv, attached/);
+  assert.match(prompt, /Attached, in your working directory: `\.agentdock\/uploads\/message\.txt`, `\.agentdock\/uploads\/levels\.csv`/);
 });

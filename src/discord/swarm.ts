@@ -6,7 +6,7 @@ import { outOfUsage } from "../outOfUsage.js";
 import { formatDuration, type Router } from "../router.js";
 import type { Agent, Store } from "../store.js";
 import { aliasBot, isAliasName, type Aliases } from "./aliases.js";
-import { readableRequest, threadTitle } from "./mentions.js";
+import { filesOnly, readableRequest, threadTitle } from "./mentions.js";
 
 /**
  * `/swarm`: a thread where one agent leads every agent its person may use, on this bot and other
@@ -51,9 +51,15 @@ interface Setup {
 const NO_PINGS = { parse: [] as [] };
 const shown = ({ name, in: isIn, why }: Answer) => `${isIn ? "✅" : "❌"} @${name}${why ? ` · ${why}` : ""}`;
 
+/** Something the person said while the bots answered the roll call, as the lead reads it. */
+interface Said {
+  message: Message;
+  text: string;
+}
+
 export class Swarms {
   /** Roll calls under way: who has answered, what else the person said meanwhile, and how to end the wait. */
-  private readonly calling = new Map<string, { answers: Map<string, Answer[]>; logins: Map<string, string>; owners: Map<string, string>; more: string[]; heard(): void }>();
+  private readonly calling = new Map<string, { answers: Map<string, Answer[]>; logins: Map<string, string>; owners: Map<string, string>; more: Said[]; heard(): void }>();
 
   constructor(
     private readonly store: Store,
@@ -105,9 +111,9 @@ export class Swarms {
       if (!(await this.router.answerDirectory(message, text))) await this.router.askDirectory(thread, agent, setup.by);
       await this.askGoal(thread);
     } else if (!setup.asked) await this.askGoal(thread);
-    else if (!text) return false;
+    else if (!text && !filesOnly(message)) return false;
     else if (call) {
-      call.more.push(text);
+      call.more.push({ message, text: text || filesOnly(message) });
       await message.react("✅").catch(() => {});
     } else await this.start(message, thread, agent, text);
     return true;
@@ -156,9 +162,9 @@ export class Swarms {
 
   /** The goal is in: finds out who can work on it, then starts the lead with the team. */
   private async start(message: Message, thread: AnyThreadChannel, lead: Agent, goal: string): Promise<void> {
-    void thread.setName(threadTitle(goal, "Swarm")).catch(() => {});
+    void thread.setName(threadTitle(goal || [...message.attachments.values()].map((file) => file.name).join(", "), "Swarm")).catch(() => {});
     this.store.setSetting(`goal:${thread.id}`, message.id);
-    const more: string[] = [];
+    const more: Said[] = [];
     const answers = await this.rollCall(message, thread, lead, more);
     // Called off while the bots answered.
     if (!answers) return;
@@ -170,15 +176,15 @@ export class Swarms {
     this.store.setSetting(`agent:${thread.id}`, lead.id);
     this.store.setSetting(`team:${thread.id}`, JSON.stringify(team));
     if (helpers.length) await this.router.supervise(thread, lead, team);
-    const requester = { id: message.author.id, member: message.member };
+    const requester = { id: message.author.id, member: message.member, also: more.map((said) => said.message) };
     const owners = await Promise.all(
       (JSON.parse(this.store.setting(`owners:${thread.id}`) ?? "[]") as string[]).map(async (id) => (await thread.guild.members.fetch(id).catch(() => null))?.displayName ?? `<@${id}>`),
     );
-    await this.router.handle(message, lead, `${[goal, ...more].join("\n")}\n\n${leadNote(helpers, answers.filter((answer) => !answer.in), owners)}`, requester, async () => thread);
+    await this.router.handle(message, lead, `${[goal || filesOnly(message), ...more.map((said) => said.text)].join("\n")}\n\n${leadNote(helpers, answers.filter((answer) => !answer.in), owners)}`, requester, async () => thread);
   }
 
   /** Asks every bot here which of its agents are in; undefined when the swarm was called off meanwhile. */
-  private async rollCall(message: Message, thread: AnyThreadChannel, lead: Agent, more: string[]): Promise<Answer[] | undefined> {
+  private async rollCall(message: Message, thread: AnyThreadChannel, lead: Agent, more: Said[]): Promise<Answer[] | undefined> {
     const name = this.nameOf(thread.guild, lead);
     const others = this.others(thread.guild);
     const answers = new Map<string, Answer[]>();

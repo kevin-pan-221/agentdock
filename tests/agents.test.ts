@@ -32,6 +32,7 @@ test("ClaudeRunner streams text, asks for approval, and returns the session", as
       yield fake({ type: "system", subtype: "init", session_id: "s1" });
       yield fake({ type: "stream_event", parent_tool_use_id: null, session_id: "s1", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Hi" } } });
       yield fake({ type: "assistant", parent_tool_use_id: null, session_id: "s1", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "npm test" } }] } });
+      yield fake({ type: "assistant", parent_tool_use_id: null, session_id: "s1", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "/tmp/a.ts" } }] } });
       const permission = await options!.canUseTool!("Bash", { command: "npm test" }, { signal: new AbortController().signal, suggestions: [] } as never);
       assert.equal(permission?.behavior, "deny");
       const answered = await options!.canUseTool!(
@@ -49,7 +50,7 @@ test("ClaudeRunner streams text, asks for approval, and returns the session", as
   assert.equal(seen?.resume, "s0");
   assert.equal(seen?.effort, "low");
   assert.equal(log.text, "Hi");
-  assert.deepEqual(log.activity, ["Running `npm test`"]);
+  assert.deepEqual(log.activity, ["Running `npm test`", "Read `tmp/a.ts`"]);
   assert.equal(log.approvals[0]?.detail, "npm test");
 });
 

@@ -72,6 +72,9 @@ export class ChatReply {
   private posted = false;
   /** Steps waiting to go out together, while Discord is still taking earlier messages. */
   private steps: string[] | undefined;
+  /** When steps last went out, and how to end the wait for the next ones early. */
+  private steppedAt = -Infinity;
+  private hurry: (() => void) | undefined;
 
   constructor(
     private readonly sink: MessageSink,
@@ -81,6 +84,8 @@ export class ChatReply {
     private readonly shape: (text: string) => string = (text) => text,
     /** Runs before each post, e.g. to look up names the text mentions. */
     private readonly prepare: (text: string) => Promise<void> = async () => {},
+    /** Steps closer together than this share a message, so an agent reading 50 files doesn't post 50. */
+    private readonly stepGapMs = 5000,
   ) {}
 
   get text(): string {
@@ -93,7 +98,7 @@ export class ChatReply {
   }
 
   append(text: string) {
-    if (text.trim()) this.steps = undefined;
+    if (text.trim()) this.closeSteps();
     this.pending += text;
     this.said += text;
     // The first finished paragraph shows right away, so people see the agent answer; after that,
@@ -112,7 +117,7 @@ export class ChatReply {
 
   /**
    * A tool step, already shaped for Discord ("Running `npm test`"), posted as a message of its
-   * own. Steps that come faster than Discord takes messages share one, a line each.
+   * own. The first shows at once; ones that follow within a few seconds share a message, a line each.
    */
   step(line: string) {
     const grey = `-# ${line.replace(/\n/g, " ")}`;
@@ -124,20 +129,34 @@ export class ChatReply {
     this.posted = true;
     this.writing = this.writing
       .then(async () => {
+        const wait = this.steppedAt + this.stepGapMs - Date.now();
+        if (this.steps === steps && wait > 0)
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, wait);
+            this.hurry = () => (clearTimeout(timer), resolve());
+          });
+        this.hurry = undefined;
         if (this.steps === steps) this.steps = undefined;
+        this.steppedAt = Date.now();
         for (const chunk of splitMessage(steps.join("\n"))) await this.sink.send(chunk);
       })
       .catch(() => {});
   }
 
+  /** Something else comes next: steps so far go out now, above it. */
+  private closeSteps() {
+    this.steps = undefined;
+    this.hurry?.();
+  }
+
   /** Posts everything so far, so a prompt that follows appears after it. */
   flush(): Promise<void> {
-    this.steps = undefined;
+    this.closeSteps();
     return this.post(true);
   }
 
   async finish(footer?: string): Promise<void> {
-    this.steps = undefined;
+    this.closeSteps();
     if (footer) this.pending = `${this.pending.trimEnd()}\n-# ${footer}`;
     await this.post(true);
   }

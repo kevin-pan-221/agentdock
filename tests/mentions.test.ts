@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Collection } from "discord.js";
-import { leadingMentions, readableRequest } from "../src/discord/mentions.js";
+import { filesOnly, leadingMentions, readableRequest } from "../src/discord/mentions.js";
+import { takeDirectory } from "../src/directories.js";
+import { parseAgentChoice, parseIntent } from "../src/intents.js";
 
 const names: Record<string, string> = {
   "<@&601>": "@nova-codex",
@@ -78,4 +80,14 @@ test("a thread's title is its request's first line, without the mentions it open
   assert.equal(threadTitle("<@&1>", "New task"), "New task");
   assert.equal(threadTitle("x".repeat(90), "New task"), "x".repeat(90));
   assert.ok(threadTitle("x".repeat(200), "New task").length <= 100, "Discord's limit");
+});
+
+test("a message that's only files becomes a request, whatever they're called", () => {
+  const files = (...names: string[]) => ({ attachments: new Map(names.map((name) => [name, { name }])) }) as never;
+  assert.equal(filesOnly(files()), "");
+  assert.equal(filesOnly(files("a.txt", "b.png")), "See a.txt, b.png, attached: that's my whole message.");
+  for (const name of ["status.txt", "stop.md", "settings.json", "undo.png", "codex.md", "in web.txt"]) {
+    const text = filesOnly(files(name));
+    assert.deepEqual([parseIntent(text), parseAgentChoice(text), takeDirectory(text).directory], [undefined, undefined, undefined], name);
+  }
 });

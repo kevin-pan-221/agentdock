@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { resolveCommand } from "./locate.js";
-import { clip, type AgentRunner, type ApprovalRequest, type ModelOption, type TurnHandlers, type TurnOptions, type TurnResult } from "./types.js";
+import { clip, fromFolder, type AgentRunner, type ApprovalRequest, type ModelOption, type TurnHandlers, type TurnOptions, type TurnResult } from "./types.js";
 
 type Json = Record<string, unknown>;
 
@@ -150,7 +150,7 @@ export class AgyCliRunner implements AgentRunner {
           if (update.state === "ACTIVE") {
             if (textStep !== undefined) needsBreak = true;
             calls.push({ tool, kind: toolKind(tool), detail: toolDetail(tool, params) });
-            handlers.onActivity(activity(tool, params));
+            handlers.onActivity(activity(tool, params, cwd));
           } else if (update.state === "ERROR" && /permission/i.test(String((info.error as Json | undefined)?.message ?? ""))) {
             refused.push({ kind: toolKind(tool), detail: toolDetail(tool, params) });
           }
@@ -209,10 +209,10 @@ function toolDetail(tool: string, params: Json): string {
   return Object.keys(params).length ? `${tool} ${JSON.stringify(params)}` : tool;
 }
 
-function activity(tool: string, params: Json): string {
-  if (typeof params.CommandLine === "string") return `Running \`${clip(params.CommandLine, 80)}\``;
+function activity(tool: string, params: Json, cwd: string): string {
+  if (typeof params.CommandLine === "string") return `Running \`${clip(fromFolder(params.CommandLine, cwd), 80)}\``;
   const target = ["Path", "AbsolutePath", "TargetFile", "path", "url"].map((key) => params[key]).find((value) => typeof value === "string" && value);
-  return target ? `${tool} \`${clip(String(target), 80)}\`` : tool;
+  return target ? `${tool} \`${clip(fromFolder(String(target), cwd), 80)}\`` : tool;
 }
 
 /** Runs a quick `agy` subcommand and returns what it printed. */

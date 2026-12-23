@@ -33,6 +33,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     promptId = message.id;
     update("s1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: model ? `[${model}] Looking.` : "Looking." } });
     update("s1", { sessionUpdate: "tool_call", toolCallId: "t1", title: "Run ls", kind: "execute" });
+    update("s1", { sessionUpdate: "tool_call", toolCallId: "t2", title: "Running view_file", kind: "read", locations: [{ path: "/work/game/src/a.ts" }] });
     send({
       id: 900,
       method: "session/request_permission",

@@ -115,6 +115,68 @@ test("files people attach reach the agent as paths, and files the agent names ar
   assert.doesNotMatch(h.voiced.join("\n"), /\[attach:/);
 });
 
+/** A person's message with a file, in the thread's history. */
+function sendFile(h: ReturnType<typeof harness>, id: string, name: string, userId = "bob") {
+  const message = {
+    id,
+    content: "",
+    cleanContent: "",
+    channelId: "thread1",
+    author: { id: userId, username: userId, displayName: "Bob" },
+    member: { displayName: "Bob", roles: userId === "stranger" ? [] : ["role"] },
+    createdTimestamp: Number(id),
+    attachments: new Map([[name, { name, url: `https://cdn.discordapp.com/attachments/1/${id}/${name}`, size: 10 }]]),
+  };
+  h.history.set(id, message);
+  h.router.filesSent("thread1", message as never);
+}
+
+test("a file sent earlier in the thread reaches each agent that starts later, once, where it works", async () => {
+  const h = harness(["api"], { worktrees: true });
+  const claude = { ...amysCodex, id: "claude", provider: "claude" as const, name: "Claude Code" };
+  h.store.saveAgent(claude);
+  sendFile(h, "150", "message.txt");
+  sendFile(h, "151", "stranger.txt", "stranger");
+  await h.ping("amy", "start", ["role"]);
+  await h.settle();
+  assert.match(h.turns[0]!.prompt, /Files people sent earlier in this thread, in your working directory too: `\.agentdock\/uploads\/message\.txt` \(from Bob\)\./);
+  assert.doesNotMatch(h.turns[0]!.prompt, /stranger\.txt/, "only from people who may use the agent");
+
+  // Sent while it works, so it comes with its next turn.
+  sendFile(h, "210", "later.csv");
+  h.finishers[0]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+  h.nextRequestId(220);
+  await h.ping("amy", "go on", ["role"]);
+  await h.settle();
+  assert.match(h.turns[1]!.prompt, /later\.csv` \(from Bob\)/);
+  assert.doesNotMatch(h.turns[1]!.prompt, /message\.txt/, "it has that one already");
+  h.finishers[1]!({ status: "completed", sessionId: "s1" });
+  await h.settle();
+
+  // A helper works in a copy of its own, which needs the files too.
+  const message = { id: "230", attachments: new Map(), author: { id: "amy" }, member: { roles: ["role"] }, channel: h.thread, react: async () => {}, reply: async () => {} } as never;
+  await h.router.handle(message, claude, "your part", { id: "amy", member: { roles: ["role"] } as never, alongside: true }, async () => h.thread as never);
+  await h.settle();
+  assert.match(h.turns[2]!.prompt, /message\.txt` \(from Bob\), `[^`]*later\.csv` \(from Bob\)/);
+  assert.deepEqual(h.savedIn, ["api/message.txt", "api/later.csv", "api@thread1-claude/message.txt", "api@thread1-claude/later.csv"]);
+});
+
+test("a request that starts over still comes with what was said and sent before it", async () => {
+  const h = harness(["api"]);
+  sendFile(h, "150", "message.txt");
+  await h.ping("amy", "start", ["role"]);
+  await h.settle();
+  await h.ping("amy", "and add tests", ["role"]);
+  h.finishers[0]!({ status: "interrupted", sessionId: null });
+  await h.settle();
+  assert.equal(h.turns.length, 2);
+  for (const { prompt } of h.turns) {
+    assert.match(prompt, /the login page 500s/);
+    assert.match(prompt, /message\.txt` \(from Bob\)/);
+  }
+});
+
 test("an offline agent says so instead of staying silent", async () => {
   const h = harness(["api"], { online: false });
   await h.ping("amy", "hello?");

@@ -1,7 +1,7 @@
 import type { CanUseTool, Options, PermissionMode, PermissionResult, PermissionUpdate, Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { claudeSignIn, type ClaudeSdk } from "./claudeSdk.js";
 import { isBrowserTool } from "./images.js";
-import { clip, type AgentRunner, type ModelOption, type Question, type TurnOptions, type TurnResult, type Usage, withDefault } from "./types.js";
+import { clip, fromFolder, type AgentRunner, type ModelOption, type Question, type TurnOptions, type TurnResult, type Usage, withDefault } from "./types.js";
 
 const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
@@ -147,7 +147,7 @@ export class ClaudeRunner implements AgentRunner {
           for (const block of message.message.content) {
             if (block.type === "tool_use") toolNames.set(block.id, block.name);
             if (block.type === "tool_use" && block.name !== "AskUserQuestion")
-              handlers.onActivity(activity(block.name, block.input as Record<string, unknown>));
+              handlers.onActivity(activity(block.name, block.input as Record<string, unknown>, cwd));
           }
         } else if (message.type === "user" && message.parent_tool_use_id === null && handlers.onImage) {
           const content = message.message.content;
@@ -242,9 +242,9 @@ function toolDetail(tool: string, input: Record<string, unknown>): string {
   return JSON.stringify(input, null, 2);
 }
 
-function activity(tool: string, input: Record<string, unknown>): string {
-  if (tool === "Bash" && typeof input.command === "string") return `Running \`${clip(input.command, 80)}\``;
-  if (typeof input.file_path === "string") return `${tool} \`${clip(input.file_path, 80)}\``;
+function activity(tool: string, input: Record<string, unknown>, cwd: string): string {
+  if (tool === "Bash" && typeof input.command === "string") return `Running \`${clip(fromFolder(input.command, cwd), 80)}\``;
+  if (typeof input.file_path === "string") return `${tool} \`${clip(fromFolder(input.file_path, cwd), 80)}\``;
   if (typeof input.pattern === "string") return `${tool} \`${clip(input.pattern, 60)}\``;
   return tool;
 }

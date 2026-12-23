@@ -117,6 +117,26 @@ test("each step is a grey message of its own, under the text before it", async (
   assert.equal(edits(), 0);
 });
 
+test("steps close together share a message, and text that follows doesn't wait for them", async () => {
+  const { sent, sink } = recorder();
+  const reply = new ChatReply(sink, 60_000, undefined, undefined, 100);
+  const moment = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  reply.step("Read `a.ts`");
+  await moment(5);
+  reply.step("Read `b.ts`");
+  await moment(5);
+  reply.step("Read `c.ts`");
+  assert.deepEqual(sent, ["-# Read `a.ts`"], "the first shows at once");
+  await moment(200);
+  assert.deepEqual(sent, ["-# Read `a.ts`", "-# Read `b.ts`\n-# Read `c.ts`"]);
+  reply.step("Read `d.ts`");
+  const started = Date.now();
+  reply.append("Found it.");
+  await reply.finish();
+  assert.ok(Date.now() - started < 90);
+  assert.deepEqual(sent.slice(2), ["-# Read `d.ts`", "Found it."]);
+});
+
 test("steps that come while Discord is still busy go out together, a line each", async () => {
   const { sent, sink } = recorder();
   const reply = new ChatReply(sink, 60_000);

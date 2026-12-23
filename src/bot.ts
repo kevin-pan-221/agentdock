@@ -28,7 +28,7 @@ import { PROVIDER_NAMES, type AgentRunner, type Level, type Provider } from "./a
 import { Alerts, RepoWatcher } from "./alerts.js";
 import { aliasBot, Aliases, isAliasName, loadBots } from "./discord/aliases.js";
 import { channelDeleted, ensureSharedChannels, sharedChannel } from "./discord/channels.js";
-import { addressedIn, readableRequest, taskNote, teamNote, threadTitle } from "./discord/mentions.js";
+import { addressedIn, filesOnly, readableRequest, taskNote, teamNote, threadTitle } from "./discord/mentions.js";
 import { COMMANDS, handleAutocomplete, handleCommand, stopTurn, type CommandContext } from "./discord/commands.js";
 import { resolveOwner } from "./discord/identity.js";
 import { SKIP_PREFIX, STOP_PREFIX } from "./discord/card.js";
@@ -270,6 +270,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     // Every message counts here, this bot's own included: its agents bring others in too.
     if (message.channel.isThread()) await teams.count(message, message.channel).catch((error: unknown) => console.error("Counting the team failed", error));
     if (message.author.id === client.user.id) return;
+    if (message.channel.isThread()) router.filesSent(message.channelId, message);
     const to = addressing(message);
     // "@nova-codex": a role standing for one of this bot's agents, which goes straight to it.
     const namedIn = (tokens: string[]) =>
@@ -374,9 +375,12 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
    * the ones it starts by naming ("codex: …"), else the thread's, else the default.
    */
   async function request(message: Message, text: string, requester: Requester, named: Agent[], team?: string[]) {
+    text ||= filesOnly(message);
     const agents = store.agents();
     if (!agents.length) return void (await message.reply("No agents are set up on this bot yet."));
     const choice = named.length ? { providers: named.map((agent) => agent.provider), rest: text } : parseAgentChoice(text);
+    // "use codex" with a file is a request for Codex, not only a choice of who answers here.
+    if (choice) choice.rest ||= filesOnly(message);
     const picked = (choice?.providers ?? []).map((provider) => store.agent(provider));
     const missing = choice?.providers.filter((_, index) => !picked[index]) ?? [];
     if (missing.length)
@@ -416,6 +420,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     const thread = () =>
       (opening ??= threadFor(message, takeDirectory(text).text).then(async (opened) => {
         if (chosen[0]) store.setSetting(`agent:${opened.id}`, chosen[0].id);
+        router.filesSent(opened.id, message);
         await teams.count(message, opened, true).catch((error: unknown) => console.error("Counting the team failed", error));
         return opened;
       }));

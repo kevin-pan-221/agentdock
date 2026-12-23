@@ -41,7 +41,7 @@ So agents can push without a password prompt, sign in to GitHub once with `gh au
 - **Voice:** say `join` while you're in a voice channel, and the bot reads out agents' questions and approvals and says when one can't finish. Agents speak up themselves when they have something worth hearing, or when you ask them to: what they say aloud starts with 🔊 in the thread. Each agent has its own voice. Answer in the thread. `quiet` cuts off what it's saying; `leave` sends it away. Works as is on macOS; on Linux, install `espeak-ng`. For natural voices in about 50 languages, run `agentdock install piper` (needs Python 3): it runs on your machine, and each line is spoken in its own language.
 - **While an agent works:** what you say to Codex reaches it mid-turn; other agents get it when they finish. Mention the bot without naming an agent and a free one takes it. The Stop button on a card stops that agent; `stop` on its own in a thread, or `@bot stop`, works too. Each also drops what was waiting; `stop and …` makes that the next request.
 - **What changed:** a finished card shows how many files and lines the agent changed, and its branch: a link once it's on GitHub, else "not pushed" or "not committed".
-- **Also:** `status`, `settings`, `switch directory`, and files attached to a request.
+- **Also:** `status`, `settings`, `switch directory`, and files attached to a request. A file on its own counts as one, and agents that start later get the files sent earlier in the thread.
 
 ## Settings
 

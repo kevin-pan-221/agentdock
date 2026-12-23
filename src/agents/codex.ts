@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import { isBrowserTool, mcpImages } from "./images.js";
 import {
   clip,
+  fromFolder,
   type AgentRunner,
   type ApprovalDecision,
   type ModelOption,
@@ -268,11 +269,11 @@ export class CodexRunner implements AgentRunner {
           } else if (method === "item/started") {
             const item = (params.item ?? {}) as Json;
             if (item.type === "commandExecution" && typeof item.command === "string")
-              handlers.onActivity(`Running \`${clip(item.command, 80)}\``);
+              handlers.onActivity(`Running \`${clip(fromFolder(item.command, cwd), 80)}\``);
             else if (item.type === "fileChange" && Array.isArray(item.changes)) {
               const paths = (item.changes as { path: string }[]).map((change) => change.path);
               fileChanges.set(String(item.id), paths);
-              handlers.onActivity(`Editing ${paths.map((path) => `\`${clip(path, 60)}\``).join(", ")}`);
+              handlers.onActivity(`Editing ${paths.map((path) => `\`${clip(fromFolder(path, cwd), 60)}\``).join(", ")}`);
             } else if (item.type === "mcpToolCall") handlers.onActivity(`Using ${String(item.server)}.${String(item.tool)}`);
             else if (item.type === "webSearch") handlers.onActivity("Searching the web");
           } else if (method === "turn/completed") {
