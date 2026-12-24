@@ -263,7 +263,8 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
   });
 
   client.on(Events.MessageCreate, async (message) => {
-    if (!message.guild || !client.user || message.webhookId) return;
+    // Discord's own notices ("Amy pinned a message", a new thread name) come as empty messages from whoever did it.
+    if (!message.guild || !client.user || message.webhookId || message.system) return;
     // An agent @name no bot here holds yet, as far as this bot knows: its bot may be new here.
     const unplaced = message.mentions.roles.some((role) => !role.tags?.botId && isAliasName(role.name) && !aliases.agentFor(role.guild.id, role.id) && !aliasBot(role.guild, role));
     if (unplaced) await refreshBots(message.guild);

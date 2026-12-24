@@ -29,7 +29,7 @@ function setup(fails: { pin?: boolean; edit?: boolean } = {}) {
         posted.content = to.content;
       },
       pin: async () => {
-        if (fails.pin) throw new Error("Missing Permissions");
+        if (fails.pin) throw Object.assign(new Error("Missing Permissions"), { code: 50013 });
         pinned.push(id);
       },
     };
@@ -169,6 +169,18 @@ test("only the supervisor's reply can change the note", async () => {
   assert.doesNotMatch(t.voiced.join("\n"), /Claude Code · supervisor/);
 });
 
+test("a note is pinned once the bot may, and stays as people keep it after that", async () => {
+  const fails = { pin: true };
+  const t = setup(fails);
+  await t.supervise("codex", TEAM);
+  assert.equal(t.pinned.length, 0);
+  fails.pin = false;
+  await t.supervise("codex", TEAM);
+  assert.equal(t.pinned.length, 1, "the next change pins it");
+  await t.supervise("codex", TEAM);
+  assert.equal(t.pinned.length, 1, "someone unpinning it isn't overruled");
+});
+
 test("a note that was deleted comes back with the next change; one that can't be pinned or edited doesn't stop the work", async () => {
   const t = setup();
   await t.supervise("codex", TEAM);
@@ -180,6 +192,7 @@ test("a note that was deleted comes back with the next change; one that can't be
   await unpinned.supervise("codex", TEAM);
   await unpinned.supervise("codex", TEAM);
   assert.equal(unpinned.notes().length, 1);
+  assert.equal(unpinned.sent.filter(({ content }) => content?.includes("**Pin Messages** permission")).length, 1, "the thread hears why, once");
 
   const stuck = setup({ edit: true });
   await stuck.supervise("codex", TEAM);

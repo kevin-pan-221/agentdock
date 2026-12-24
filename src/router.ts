@@ -2,6 +2,7 @@ import {
   SnowflakeUtil,
   ForumChannel,
   MessageFlags,
+  RESTJSONErrorCodes,
   type AnyThreadChannel,
   type Collection,
   type Interaction,
@@ -1807,13 +1808,38 @@ export class Router {
       .then(async () => {
         const message = await this.noteMessage(thread);
         const posting = { content: noteContent(change(message && readNote(message.content))), allowedMentions: NO_MENTIONS };
-        if (message && message.author.id === thread.client?.user?.id) return void (await message.edit(posting));
+        if (message && message.author.id === thread.client?.user?.id) {
+          await message.edit(posting);
+          return void (await this.pinNote(thread, message));
+        }
         const sent = await thread.send(posting);
         this.store.setSetting(`note:${thread.id}`, sent.id);
-        // Needs the Pin Messages permission; without it the note is still in the thread, just not pinned.
-        await sent.pin().catch(() => {});
+        await this.pinNote(thread, sent);
       })
       .catch((error: unknown) => this.log("error", { thread: thread.id, where: "shared note", error: error instanceof Error ? error.message : String(error) })));
+  }
+
+  /**
+   * Pins the shared note, trying again with each change until it works, then leaving it as people
+   * keep it. Bots invited before AgentDock asked for Pin Messages lack it, so the thread hears once.
+   */
+  private async pinNote(thread: AnyThreadChannel, note: Message): Promise<void> {
+    const key = `pin:${thread.id}`;
+    const last = this.store.setting(key);
+    if (last === note.id) return;
+    try {
+      if (!note.pinned) await note.pin();
+      this.store.setSetting(key, note.id);
+    } catch (error) {
+      this.log("error", { thread: thread.id, where: "pinning the shared note", error: error instanceof Error ? error.message : String(error) });
+      if (last === "told" || (error as { code?: unknown }).code !== RESTJSONErrorCodes.MissingPermissions) return;
+      this.store.setSetting(key, "told");
+      const role = thread.guild.members.me?.roles.botRole?.name;
+      await thread.send({
+        content: `-# I can't pin the shared note, so it will scroll away: I don't have Discord's **Pin Messages** permission here. A server admin can turn it on for ${role ? `the **${role}** role` : "my role"} in Server Settings → Roles, and I'll pin it with the next change.`,
+        allowedMentions: NO_MENTIONS,
+      });
+    }
   }
 
   /** Makes an agent of this bot the thread's supervisor, or updates who's on its team. `team` starts with it. */
