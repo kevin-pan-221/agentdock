@@ -65,6 +65,41 @@ test("ClaudeRunner reports errors as a failed turn", async () => {
   assert.deepEqual(result, { status: "failed", sessionId: "s1", error: "boom" });
 });
 
+test("ClaudeRunner takes messages while it works, and a turn ends only once they're read", async () => {
+  const read: string[] = [];
+  let steer: ((text: string) => Promise<boolean>) | undefined;
+  const runner = new ClaudeRunner(undefined, ({ prompt }) =>
+    (async function* () {
+      const input = prompt[Symbol.asyncIterator]();
+      /** As Claude Code does: repeats each message once it has read it. */
+      const next = async () => {
+        const message = (await input.next()).value!;
+        read.push(message.message.content as string);
+        return fake({ ...message, isReplay: true, session_id: "s1" });
+      };
+      const says = (text: string) => fake({ type: "stream_event", parent_tool_use_id: null, session_id: "s1", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+      const done = fake({ type: "result", subtype: "success", is_error: false, result: "", session_id: "s1" });
+      yield await next();
+      assert.equal(await steer!("no music"), true);
+      yield await next();
+      yield says("Cut it.");
+      // Sent as it finishes, so this end isn't the last.
+      assert.equal(await steer!("one more"), true);
+      yield done;
+      yield await next();
+      yield says("And that.");
+      yield done;
+      assert.fail("the turn is over");
+    })(),
+  );
+  const { log, handlers } = recorder();
+  const result = await runner.runTurn({ sessionId: null, cwd: "/tmp", prompt: "go", handlers: { ...handlers, steerable: (send) => void (steer = send) }, signal: new AbortController().signal });
+  assert.equal(result.status, "completed");
+  assert.deepEqual(read, ["go", "no music", "one more"]);
+  assert.equal(log.text, "Cut it.\n\nAnd that.");
+  assert.equal(await steer!("too late"), false, "it queues for the next turn instead");
+});
+
 test("CodexRunner runs a turn over the app-server protocol", async () => {
   const script = fileURLToPath(new URL("./fixtures/fake-codex.mjs", import.meta.url));
   const runner = new CodexRunner(new CodexAppServer(process.execPath, [script]), undefined);

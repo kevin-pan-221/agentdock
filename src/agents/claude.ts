@@ -1,11 +1,39 @@
-import type { CanUseTool, Options, PermissionMode, PermissionResult, PermissionUpdate, Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { randomUUID } from "node:crypto";
+import type { CanUseTool, Options, PermissionMode, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { claudeSignIn, type ClaudeSdk } from "./claudeSdk.js";
 import { isBrowserTool } from "./images.js";
 import { clip, fromFolder, type AgentRunner, type ModelOption, type Question, type TurnOptions, type TurnResult, type Usage, withDefault } from "./types.js";
 
 const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
-type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
+type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }) => AsyncIterable<SDKMessage>;
+
+/** What Claude Code reads during a turn: the prompt, then whatever is added while it works. */
+function messageStream() {
+  const waiting: SDKUserMessage[] = [];
+  let wake = () => {};
+  let ended = false;
+  return {
+    /** Returns the message's ID, which Claude Code repeats once it has read it. */
+    send(text: string): string {
+      const uuid = randomUUID();
+      waiting.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid, priority: "next" });
+      wake();
+      return uuid;
+    },
+    end() {
+      ended = true;
+      wake();
+    },
+    messages: (async function* () {
+      while (true) {
+        while (waiting.length) yield waiting.shift()!;
+        if (ended) return;
+        await new Promise<void>((resolve) => (wake = resolve));
+      }
+    })(),
+  };
+}
 
 /** The SDK, loaded when first needed, and the user's own `claude` for it to drive, looked up each time since it can move. */
 export interface ClaudeInstall {
@@ -36,7 +64,7 @@ export class ClaudeRunner implements AgentRunner {
     private readonly source: ClaudeInstall | QueryFn,
   ) {}
 
-  private query(params: { prompt: string; options?: Options }): AsyncIterable<SDKMessage> {
+  private query(params: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }): AsyncIterable<SDKMessage> {
     const source = this.source;
     if (typeof source === "function") return source(params);
     return (async function* () {
@@ -102,6 +130,11 @@ export class ClaudeRunner implements AgentRunner {
     let session = sessionId;
     /** Tool names by call, to tell a browser's screenshot from other images in results. */
     const toolNames = new Map<string, string>();
+    const input = messageStream();
+    const first = input.send(prompt);
+    /** What was added since, until Claude Code has read it. */
+    const unread = new Set<string>();
+    let over = false;
 
     const canUseTool: CanUseTool = async (toolName, input, { signal: toolSignal, suggestions, decisionReason }) => {
       if (toolName === "AskUserQuestion") return answerQuestions(input, (questions) => handlers.ask(questions, toolSignal));
@@ -123,12 +156,13 @@ export class ClaudeRunner implements AgentRunner {
 
     try {
       const messages = this.query({
-        prompt,
+        prompt: input.messages,
         options: {
           cwd,
           abortController,
           canUseTool,
           includePartialMessages: true,
+          extraArgs: { "replay-user-messages": null },
           // Below the ceiling these tools don't exist for Claude, even where its own settings allow them.
           ...(ceiling === "full" ? {} : { disallowedTools: ceiling === "read" ? ["Bash", ...EDIT_TOOLS] : ["Bash"] }),
           ...(session ? { resume: session } : {}),
@@ -140,7 +174,16 @@ export class ClaudeRunner implements AgentRunner {
       for await (const message of messages) {
         if ("session_id" in message && typeof message.session_id === "string") session = message.session_id;
         if (message.type === "system" && message.subtype === "init") handlers.onModel?.(message.model);
-        if (message.type === "stream_event" && message.parent_tool_use_id === null) {
+        if (message.type === "user" && "isReplay" in message) {
+          // Offered only once this Claude Code has shown it repeats what it reads: without that, a turn couldn't tell when to end.
+          if (message.uuid === first)
+            handlers.steerable?.(async (text) => {
+              if (over) return false;
+              unread.add(input.send(text));
+              return true;
+            });
+          else if (message.uuid) unread.delete(message.uuid);
+        } else if (message.type === "stream_event" && message.parent_tool_use_id === null) {
           const event = message.event;
           if (event.type === "content_block_delta" && event.delta.type === "text_delta") handlers.onText(event.delta.text);
         } else if (message.type === "assistant" && message.parent_tool_use_id === null) {
@@ -158,7 +201,12 @@ export class ClaudeRunner implements AgentRunner {
           }
         } else if (message.type === "result") {
           if (signal.aborted) return { status: "interrupted", sessionId: session };
-          if (message.subtype === "success" && !message.is_error) return { status: "completed", sessionId: session };
+          if (message.subtype === "success" && !message.is_error) {
+            if (!unread.size) return { status: "completed", sessionId: session };
+            // Something was added just as it finished: Claude Code goes on with that, and ends again.
+            handlers.onText("\n\n");
+            continue;
+          }
           const error = message.subtype === "success" ? message.result : message.errors.join("\n");
           return { status: "failed", sessionId: session, error: explainError(error || message.subtype, typeof this.source === "function" ? undefined : this.source.executable()) };
         }
@@ -170,6 +218,8 @@ export class ClaudeRunner implements AgentRunner {
       if (signal.aborted) return { status: "interrupted", sessionId: session };
       return { status: "failed", sessionId: session, error: cause instanceof Error ? cause.message : String(cause) };
     } finally {
+      over = true;
+      input.end();
       signal.removeEventListener("abort", abort);
     }
   }

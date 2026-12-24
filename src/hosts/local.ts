@@ -1,6 +1,7 @@
 import type { AgentRunner, Ceiling, Level, ModelOption, Provider, TurnResult, Usage } from "../agents/types.js";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, rmdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { githubRepo, trackChanges } from "../changes.js";
@@ -75,6 +76,16 @@ export class LocalHost implements AgentHost {
 
   async projects(): Promise<string[]> {
     return this.folders.list().map((project) => project.name);
+  }
+
+  inProject(project: string, path: string): string | undefined {
+    const full = path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
+    const folder = this.folders.get(project)?.path;
+    if (folder && `${full}/`.startsWith(`${folder}/`)) return `${project}${full.slice(folder.length)}`;
+    if (!this.worktrees || !full.startsWith(`${this.worktrees}/`)) return undefined;
+    // `<threadId>/<project>/…`
+    const rest = full.slice(this.worktrees.length + 1).split("/").slice(1).join("/");
+    return `${rest}/`.startsWith(`${project}/`) ? rest : undefined;
   }
 
   async cloneProject(spec: string): Promise<string> {

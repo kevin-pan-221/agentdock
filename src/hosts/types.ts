@@ -21,6 +21,8 @@ export interface AgentHost {
   /** The most this machine lets agents do; for other machines, what its connector reported. */
   readonly allows: Ceiling;
   projects(): Promise<string[]>;
+  /** A path inside a project, or a worktree of it, from the project's name on ("web/src/a.ts"); undefined for one that's elsewhere. */
+  inProject(project: string, path: string): string | undefined;
   runTurn(provider: Provider, turn: HostTurn): Promise<TurnResult>;
   models(provider: Provider): Promise<ModelOption[]>;
   /** Makes a new directory in the machine's projects folder; rejects with why it can't. */

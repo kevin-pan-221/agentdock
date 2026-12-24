@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { shortPath, toDiscord } from "../src/discord/format.js";
 
-const project = "webapp";
+/** As a host answers for a project kept in one folder. */
+const inside = (folder: string) => (path: string) => (`${path}/`.startsWith(`${folder}/`) ? path.slice(folder.lastIndexOf("/") + 1) : undefined);
+const inProject = inside("/Users/me/Desktop/Projects/webapp");
 
 test("tables become lists Discord can show", () => {
   const table = [
@@ -14,7 +16,7 @@ test("tables become lists Discord can show", () => {
     "Done.",
   ].join("\n");
   assert.equal(
-    toDiscord(table, { project }),
+    toDiscord(table, { inProject }),
     [
       "**Suggested Remediation Priority**",
       "- **P0 - Critical** · Revoke & rotate exposed API keys · `webapp/repo/render.yaml`",
@@ -27,15 +29,16 @@ test("tables become lists Discord can show", () => {
 
 test("local file links and paths start at the project", () => {
   assert.equal(
-    toDiscord("Keys are in [`server/config.js`](file:///Users/me/Desktop/Projects/webapp/repo/server/config.js#L26-L27):", { project }),
+    toDiscord("Keys are in [`server/config.js`](file:///Users/me/Desktop/Projects/webapp/repo/server/config.js#L26-L27):", { inProject }),
     "Keys are in `webapp/repo/server/config.js:26-27`:",
   );
   assert.equal(
-    toDiscord("Edited /Users/me/Desktop/Projects/webapp/repo/server/index.js and ran tests.", { project }),
+    toDiscord("Edited /Users/me/Desktop/Projects/webapp/repo/server/index.js and ran tests.", { inProject }),
     "Edited webapp/repo/server/index.js and ran tests.",
   );
-  assert.equal(shortPath("file:///home/amy/code/other/x.ts#L3", project), "~/code/other/x.ts:3");
-  assert.equal(shortPath("/Users/me/Desktop/Projects/webapp", project), "webapp");
+  assert.equal(shortPath("file:///home/amy/code/other/x.ts#L3", inProject), "~/code/other/x.ts:3");
+  assert.equal(shortPath("/Users/me/Desktop/Projects/webapp", inProject), "webapp");
+  assert.equal(toDiscord("In ~/Movies/webapp/a.mp4, /Users/me/Movies/webapp and [here](/Users/me/Movies/webapp/b.mp4)", { inProject }), "In ~/Movies/webapp/a.mp4, /Users/me/Movies/webapp and `~/Movies/webapp/b.mp4`", "another folder of that name");
 });
 
 test("@names become mentions, longest name first, and code is left alone", () => {
@@ -59,7 +62,7 @@ test("remote URLs survive project path shortening in plain text, Markdown and au
     ["agentdock", "HTTPS://example.com/owner/agentdock/issues/4"],
   ]) {
     for (const link of [url!, `[issue](${url})`, `<${url}>`, `\`${url}\``]) {
-      assert.equal(toDiscord(`${link} and /home/amy/code/${project}/src/a.ts`, { project }),
+      assert.equal(toDiscord(`${link} and /home/amy/code/${project}/src/a.ts`, { inProject: inside(`/home/amy/code/${project}`) }),
         `${link} and ${project}/src/a.ts`);
     }
   }
@@ -68,7 +71,7 @@ test("remote URLs survive project path shortening in plain text, Markdown and au
 test("URLs keep @names and local-file links still shorten beside them", () => {
   const url = "https://example.com/@lee/agentdock/issues/4";
   assert.equal(toDiscord(`${url} [file](/home/amy/agentdock/src/a.ts#L3) @lee`, {
-    project: "agentdock", mentions: [{ name: "lee", mention: "<@1>" }],
+    inProject: inside("/home/amy/agentdock"), mentions: [{ name: "lee", mention: "<@1>" }],
   }), `${url} \`agentdock/src/a.ts:3\` <@1>`);
 });
 

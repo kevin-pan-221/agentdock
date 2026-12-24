@@ -123,6 +123,7 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
       online: true,
       allows: "full",
       projects: async () => projects,
+      inProject: () => undefined,
       models: async () => [],
       usage: async () => undefined,
       createProject: async (name: string) => (projects.push(name), name),

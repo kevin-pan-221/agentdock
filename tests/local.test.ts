@@ -39,6 +39,15 @@ test("a thread's worktree is a branch of the repo, found again by its project na
   assert.match(git("branch", "--list", "agentdock/123").toString(), /agentdock\/123/);
   assert.equal(await host.worktree("notes", "123"), "it isn't a git repository");
 
+  for (const [path, short] of [
+    [join(home, "repos", "api", "src/a.ts"), "api/src/a.ts"],
+    [join(home, "repos", "api"), "api"],
+    [join(home, "worktrees", "123-claude", "api", "a.ts"), "api/a.ts"],
+    [join(home, "Movies", "api", "clip.mp4"), undefined],
+    [join(home, "repos", "api-old", "a.ts"), undefined],
+    ["~/Movies/api", undefined],
+  ] as const) assert.equal(host.inProject("api", path), short, path);
+
   writeFileSync(join(home, "worktrees", "123", "api", "draft.txt"), "not committed");
   assert.equal(await host.removeWorktree("api", "123"), "it has uncommitted changes");
   rmSync(join(home, "worktrees", "123", "api", "draft.txt"));

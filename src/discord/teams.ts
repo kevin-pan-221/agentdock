@@ -60,6 +60,8 @@ export class Teams {
     const team = (await this.router.teamIn(thread)) ?? (await this.lately(thread));
     const now = [name, ...team.filter((other) => other !== name)];
     this.store.setSetting(`team:${thread.id}`, JSON.stringify(now));
+    // A new lead isn't held to a `/finalize` from before it; its next request says so.
+    if (this.store.setting(`finalizing:${thread.id}`)) this.store.setSetting(`finalizing:${thread.id}`, "over");
     await this.router.supervise(thread, agent, now);
     return say(`**${agent.name}** supervises this thread now, and keeps its shared note.`);
   }

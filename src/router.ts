@@ -23,7 +23,7 @@ export interface Requester {
   /** What they said right after it, already part of the request's text: any files come along. */
   also?: Message[];
 }
-import { clip, LEVEL_NAMES, type Level } from "./agents/types.js";
+import { clip, LEVEL_NAMES, PROVIDERS, type Level } from "./agents/types.js";
 import { isAliasName, type Aliases } from "./discord/aliases.js";
 import { threadTitle } from "./discord/mentions.js";
 import type { Log } from "./log.js";
@@ -116,10 +116,14 @@ interface ActiveTurn {
   activeAt?: number;
   /** Its reply mentions the bot whose agent it answers, which goes on with that and reports again. */
   answersHelper?: boolean;
-  /** Passes a person's follow-up into the running turn, for agents that can take one (Codex). */
+  /** Passes a message into the running turn, for agents that can take one (Claude Code, Codex). */
   steer?: (text: string) => Promise<boolean>;
-  /** Messages the agent already has, besides its request: the ones it posted and the ones steered into it. */
+  /** Messages the agent already has, besides its request: the ones it posted. */
   known: string[];
+  /** Messages steered into it. It has read them once it finishes; a turn that failed may not have. */
+  steered: string[];
+  /** Leads replaced while it worked, by ID, and who took over: what it hands them goes there. */
+  replaced: Map<string, Agent>;
 }
 
 /** A first ping that arrived before its agent knew which directory to use. */
@@ -184,9 +188,15 @@ export function mergeQueue(queue: WaitingForProject[]): WaitingForProject {
     ...(person ?? last),
     ...merged,
     ...(origin ? { origin } : {}),
-    parts: queue.map(({ text, userId, from, replyTo, system }) => ({ text, userId, from, replyTo, system })),
+    parts: queue.flatMap((queued) => queued.parts ?? [{ text: queued.text, userId: queued.userId, from: queued.from, replyTo: queued.replyTo, system: queued.system }]),
   };
 }
+
+/** As much of a message as is passed on to another agent. */
+const handed = (text: string) => (text.length > 6_000 ? `${text.slice(0, 6_000)}…` : text);
+
+/** How a prompt names another agent on the same bot. */
+const onThisBot = (agent: Agent) => `${agent.name} (an agent on this bot)`;
 
 /** How a helper reports back to whoever handed it work, once; that agent speaks to the person. */
 function reportBack(to: string, subject: string): string {
@@ -742,8 +752,11 @@ export class Router {
 
   private async ping(thread: AnyThreadChannel, agent: Agent, message: Message, text: string, requester: Requester) {
     const reply = (content: string) => message.reply({ content, allowedMentions: NO_MENTIONS }).catch(() => {});
+    // A report to a lead that was replaced goes to whoever leads now.
+    if (message.author.bot && isReport(text) && this.store.setting(`replaced:${thread.id}:${agent.id}`)) agent = this.supervisor(thread.id) ?? agent;
     const refusal = this.refusal(agent, requester);
     if (refusal) return reply(refusal);
+    if (!message.author.bot) text += this.reopened(thread.id);
     // Another person's agent brought this one in: it says what it needs, for the person who started the chain.
     const handedOver: Partial<WaitingForProject> = message.author.bot
       ? {
@@ -778,14 +791,21 @@ export class Router {
     // them together instead: when the last helper reports, after a while, or with anything urgent.
     // Finalizing, a lead handles each report as it comes, so blockers get answered at once.
     const finalizing = this.store.setting(`finalizing:${thread.id}`) === "1";
-    if (!finalizing && !this.active.has(key) && ping.from && !ping.system && !UNSETTLED.test(ping.text.slice(0, 400)) && this.helpersOut(thread.id, agent.id)) {
+    const together = !finalizing && ping.from && !ping.system && !UNSETTLED.test(ping.text.slice(0, 400)) && this.helpersOut(thread.id, agent.id);
+    // Out of usage, it would only fail: what agents send it waits until it's back. Another bot's
+    // brief goes ahead, so its agent hears of the failure, and a person's word, as they may know better.
+    // shortcut: in memory, like all held reports, so a restart forgets them; persist if that bites.
+    const out = ping.from && (!ping.messages?.length || isReport(ping.text)) ? outOfUsage(this.store, agent.id) : undefined;
+    if (!this.active.has(key) && (together || out)) {
+      if (out) clearTimeout(held?.timer);
+      if (out && !held) void thread.send({ content: `-# **${agent.name}** is out of usage for ${formatDuration(out)}, so this waits until then.`, allowedMentions: NO_MENTIONS }).catch(() => {});
       const timer =
-        held?.timer ??
+        (out ? undefined : held?.timer) ??
         setTimeout(() => {
           const pings = this.held.get(key)?.pings ?? [];
           this.held.delete(key);
           if (pings.length) void this.deliver(thread, agent, mergeQueue(pings), reply, queued).catch((error: unknown) => console.error("Passing on held reports failed", error));
-        }, HOLD_REPORTS_MS);
+        }, out ? Math.min(out + 60_000, 2 ** 31 - 1) : HOLD_REPORTS_MS);
       timer.unref?.();
       this.held.set(key, { pings: [...(held?.pings ?? []), ping], timer });
       this.log("held", { thread: thread.id, agent: agent.id, from: ping.from, reports: (held?.pings.length ?? 0) + 1 });
@@ -843,11 +863,15 @@ export class Router {
         await reply("-# Starting over with this included.");
         return;
       }
-      // A person's words reach an agent that can take them mid-turn now, not after the work they're about.
-      const steerable = turn.steer && !ping.from && !ping.directory && !turn.restarting && !turn.abort.signal.aborted && !ping.messages?.some((sent) => sent.attachments?.size);
-      if (steerable && (await turn.steer!(`(AgentDock: ${ping.messages?.[0]?.member?.displayName ?? "someone"} adds, while you work:) ${ping.text}`))) {
-        this.log("steered", { thread: thread.id, agent: agent.id, chars: ping.text.length, busyMs: Date.now() - turn.started });
-        turn.known.push(...(ping.messages ?? []).map((sent) => sent.id));
+      // What a person says reaches an agent that can take it mid-turn now, not after the work it's
+      // about. So does AgentDock's own word, and more from the agent on this bot it already works
+      // for; any other agent's message waits, as this turn's reply wouldn't answer it.
+      const heard = !ping.from || ping.system || (!ping.messages?.length && !ping.parts && [turn.ping, ...(turn.ping.parts ?? [])].some((part) => part.from === ping.from));
+      const steerable = turn.steer && heard && !ping.directory && !turn.restarting && !turn.abort.signal.aborted && !ping.messages?.some((sent) => sent.attachments?.size);
+      const who = ping.system ? "" : ` ${ping.from ?? ping.messages?.[0]?.member?.displayName ?? "someone"} adds, while you work:`;
+      if (steerable && (await turn.steer!(`(AgentDock:${who}) ${ping.text}`))) {
+        this.log("steered", { thread: thread.id, agent: agent.id, from: ping.from ?? "person", chars: ping.text.length, busyMs: Date.now() - turn.started });
+        turn.steered.push(...(ping.messages ?? []).map((sent) => sent.id), ...(ping.carried ?? []));
         void acknowledge(ping.messages);
         return;
       }
@@ -1272,8 +1296,9 @@ export class Router {
    * Passes a reply to another agent on this bot that it mentioned, in the same thread and for the
    * same person. Agents on one bot can't hear each other through Discord (a bot ignores its own
    * messages), so this is how they work together; it stops after a few hand-offs in a row.
+   * Returns what the sender has to hear when a brief of its can't be done.
    */
-  private async handOver(thread: AnyThreadChannel, from: Agent, to: Agent, said: string, ping: WaitingForProject, posted: string[], alongside: boolean) {
+  private async handOver(thread: AnyThreadChannel, from: Agent, to: Agent, said: string, ping: WaitingForProject, posted: string[], alongside: boolean): Promise<string | void> {
     const note = (content: string) => thread.send({ content: `-# ${content}`, allowedMentions: NO_MENTIONS }).catch(() => {});
     const most = this.maxHandOffs(thread.id);
     const count = this.handOff(thread.id);
@@ -1285,8 +1310,13 @@ export class Router {
           allowedMentions: count === most + 1 ? { parse: [], users: [ping.userId] } : NO_MENTIONS,
         })
         .catch(() => {}));
-    if (this.store.agentOff(to.id)) return note(`Not passing this to **${to.name}**: it's turned off.`);
+    if (this.store.agentOff(to.id)) return void (await note(`Not passing this to **${to.name}**: it's turned off.`));
     if (!this.host.online) return;
+    const out = outOfUsage(this.store, to.id);
+    if (out && !this.active.has(`${thread.id}:${to.id}`) && !this.delegated.has(`${thread.id}:${to.id}>${from.id}`)) {
+      await note(`Not passing this to **${to.name}**: it's out of usage for ${formatDuration(out)}.`);
+      return `${to.name} is out of usage for ${formatDuration(out)}, so it didn't get what you just handed it. If the work needs that, do it yourself or hand it to another agent; don't mention ${to.name} until then.`;
+    }
     await note(`Passed to **${to.name}**.`);
     if (!this.delegated.delete(`${thread.id}:${to.id}>${from.id}`)) {
       this.delegated.set(`${thread.id}:${from.id}>${to.id}`, true);
@@ -1294,8 +1324,8 @@ export class Router {
     }
     this.log("handoff", { thread: thread.id, from: from.id, to: to.id, chars: said.length, inARow: this.handoffsInARow(thread.id) });
     const next: WaitingForProject = {
-      text: said.length > 6_000 ? `${said.slice(0, 6_000)}…` : said,
-      from: `${from.name} (an agent on this bot)`,
+      text: handed(said),
+      from: onThisBot(from),
       replyTo: this.atName(thread.guildId, from),
       // The goal stays the person's request, however many agents the work passes through.
       origin: ping.origin ?? (ping.from ? undefined : { userId: ping.userId, text: ping.text }),
@@ -1330,7 +1360,7 @@ export class Router {
     if (!session.project && directory) this.store.saveSession((session = { ...session, project: directory }));
     if (!host || !session.project) return;
     const project = session.project;
-    const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], ping, started: Date.now(), steps: 0, known: [] };
+    const turn: ActiveTurn = { abort: new AbortController(), userId: ping.userId, queue: [], ping, started: Date.now(), steps: 0, known: [], steered: [], replaced: new Map() };
     void acknowledge(ping.messages);
     this.active.set(key, turn);
     this.onBusyChange?.();
@@ -1477,6 +1507,7 @@ export class Router {
   private async turn(thread: AnyThreadChannel, agent: Agent, ping: WaitingForProject, session: Session, turn: ActiveTurn, project: string, workIn: string): Promise<void> {
     const key = `${thread.id}:${agent.id}`;
     const host = this.host;
+    const inProject = project === NO_DIRECTORY ? undefined : (path: string) => host.inProject(project, path);
     const seen = ping.messageId;
     const save = (status: SessionStatus, sessionId = session.sessionId) => {
       // One that starts over is given it all again: this try may have ended before the agent read it.
@@ -1568,7 +1599,7 @@ export class Router {
       // agents in the thread, every message does. One that mentions someone also says whom the
       // work is for, so another bot's agent it hands work to works for the same person.
       (text) => {
-        const body = toDiscord(withoutVoiceTags(text), { project: session.project === NO_DIRECTORY ? undefined : session.project, mentions: people.list });
+        const body = toDiscord(withoutVoiceTags(text), { inProject, mentions: people.list });
         const mentions = /<@&?\d+>/.test(body);
         const label = !labelled || mentions || this.store.sessions(thread.id).length > 1 ? `-# ${agentLabel(agent.name, modelName)}${this.supervisor(thread.id)?.id === agent.id ? " · supervisor" : ""}${mentions && forName ? ` · for ${forName}` : ""}\n` : "";
         labelled = true;
@@ -1587,7 +1618,7 @@ export class Router {
     const tap =
       this.supervisor(thread.id)?.id === agent.id
         ? new NoteTap((body) => {
-            const text = maskSecrets(toDiscord(body, { project: session.project === NO_DIRECTORY ? undefined : session.project }));
+            const text = maskSecrets(toDiscord(body, { inProject }));
             void this.changeNote(thread, (note) => {
               const next = { team: note?.team ?? [this.mentionOf(thread.guildId, agent).replace(/^@/, "")], body: text || EMPTY_NOTE };
               // It wrote this, so it isn't shown it again.
@@ -1667,7 +1698,7 @@ export class Router {
         // The card and "@agent status" give the step in plain words; the thread shows what it was.
         onActivity: (summary) => {
           if (over) return;
-          reply.step(maskSecrets(toDiscord(summary, { project: session.project === NO_DIRECTORY ? undefined : session.project })));
+          reply.step(maskSecrets(toDiscord(summary, { inProject })));
           turn.steps = ++steps;
           turn.lastStep = describeStep(summary);
           turn.activeAt = Date.now();
@@ -1681,7 +1712,7 @@ export class Router {
           // Everyone the owner lets use the bot gets the level the owner set, Full included.
           if (autoApproves(level, request)) return Promise.resolve("allow");
           // The card must show what will run, but paths start at the directory, as in replies.
-          const shown = { ...request, detail: toDiscord(request.detail, { project: session.project === NO_DIRECTORY ? undefined : session.project }) };
+          const shown = { ...request, detail: toDiscord(request.detail, { inProject }) };
           const asked = Date.now();
           return waitForPerson(() => this.prompts.approval(thread, audience([agent.ownerId, ping.userId]), shown, signal), spokenApproval(agent.name, project, shown)).then((decision) => {
             this.log("approval", { thread: thread.id, agent: agent.id, kind: request.kind, decision, waitedMs: Date.now() - asked });
@@ -1709,7 +1740,8 @@ export class Router {
     // Not for work another agent handed over: that reports back to it, and the person hears from the lead.
     // A lead isn't done while its helpers are at work; they hear when the last of it is (see `settled`).
     const leadingKey = `leading:${key}`;
-    const handTo = result.status === "completed" ? this.mentionedSiblings(reply.text, agent, thread.guildId) : [];
+    const mentioned = result.status === "completed" ? this.mentionedSiblings(reply.text, agent, thread.guildId) : [];
+    const handTo = this.siblings(agent).filter((other) => mentioned.some((named) => (turn.replaced.get(named.id) ?? named).id === other.id));
     if (!ping.from && result.status !== "interrupted" && !this.store.setting(leadingKey) && (handTo.length || this.helpersOut(thread.id, agent.id) || this.helpersMentioned(thread, reply.text, ping).briefed.length))
       this.store.setSetting(leadingKey, JSON.stringify({ userId: ping.userId, since: started } satisfies Leading));
     const leads = this.store.setting(leadingKey);
@@ -1742,7 +1774,7 @@ export class Router {
     else if (result.status === "completed") this.store.deleteSetting(`usageBack:${agent.id}`);
     // `seen` stays at the request, so what others said during the turn is in the next one's
     // background; what this agent already has is left out of it by ID instead.
-    if (!turn.restarting) this.store.setSetting(`known:${key}`, turn.known.join(","));
+    if (!turn.restarting) this.store.setSetting(`known:${key}`, [...turn.known, ...(result.status === "completed" ? turn.steered : [])].join(","));
     save(status, result.sessionId ?? session.sessionId);
     this.log("turn end", {
       thread: thread.id,
@@ -1755,7 +1787,11 @@ export class Router {
       handsTo: handTo.map((other) => other.id),
       ...(result.status === "failed" ? { error: clip(result.error ?? "unknown", 200) } : {}),
     });
-    for (const other of handTo) await this.handOver(thread, agent, other, reply.text, ping, posted, handTo.length > 1);
+    if (back && !turn.restarting) await this.standIn(thread, agent, turn, back - Date.now());
+    for (const other of handTo) {
+      const undone = await this.handOver(thread, agent, other, reply.text, ping, posted, handTo.length > 1);
+      if (undone) turn.queue.push({ text: undone, userId: ping.userId, messageId: SnowflakeUtil.generate().toString(), from: "AgentDock", system: true, origin: ping.origin ?? (ping.from ? undefined : { userId: ping.userId, text: ping.text }) });
+    }
     // A helper reports even when it doesn't mention whoever handed it the work; a stopped one doesn't.
     if (!turn.restarting) {
       const report = result.status === "failed" ? `ran out: ${maskSecrets(clip(result.error ?? "unknown error", 300))}` : reply.text;
@@ -1793,7 +1829,81 @@ export class Router {
       this.onBusyChange?.();
     }
     // Pings that came in while the agent worked go to it together, in order.
-    if (turn.queue.length) void this.run(thread, agent, mergeQueue(turn.queue));
+    const newer = this.active.get(key);
+    if (newer) newer.queue.unshift(...turn.queue);
+    else if (turn.queue.length) void this.run(thread, agent, mergeQueue(turn.queue));
+  }
+
+  /** A supervisor that ran out of usage is replaced by another agent already in the thread, which goes on with what it was doing. */
+  private async standIn(thread: AnyThreadChannel, agent: Agent, turn: ActiveTurn, outFor: number): Promise<void> {
+    if (this.supervisor(thread.id)?.id !== agent.id) return;
+    // Antigravity last: it can't take messages while it works, nor look at pictures.
+    const next = this.siblings(agent)
+      .filter((other) => this.store.session(thread.id, other.id) && !this.store.agentOff(other.id) && !outOfUsage(this.store, other.id))
+      .sort((a, b) => PROVIDERS.indexOf(a.provider) - PROVIDERS.indexOf(b.provider))[0];
+    if (!next) return;
+    const name = this.mentionOf(thread.guildId, next).replace(/^@/, "");
+    const team = (await this.teamIn(thread)) ?? [this.mentionOf(thread.guildId, agent).replace(/^@/, "")];
+    await thread
+      .send({ content: `-# **${next.name}** leads this thread now, as **${agent.name}** is out of usage for ${formatDuration(outFor)}. To pick another, tag it with \`take over\`.`, allowedMentions: NO_MENTIONS })
+      .catch(() => {});
+    const unfinished = [turn.ping, ...turn.queue.splice(0)];
+    await this.supervise(thread, next, [name, ...team.filter((other) => other !== name)], { why: `${agent.name} ran out of usage for ${formatDuration(outFor)}.`, unfinished });
+  }
+
+  /**
+   * Moves what a supervisor that was replaced had going to the one that takes over: the reports it
+   * is owed, the ones waiting for it, and who hears when all is done. `stopped` is what cut it off,
+   * if anything did; otherwise the new one hears only if it's at work or something waits for it.
+   */
+  private async passLead(thread: AnyThreadChannel, old: Agent, next: Agent, stopped?: { why: string; unfinished: WaitingForProject[] }): Promise<void> {
+    const id = thread.id;
+    const key = `${id}:${next.id}`;
+    this.store.setSetting(`replaced:${id}:${old.id}`, "1");
+    this.store.deleteSetting(`replaced:${key}`);
+    const leading = this.store.setting(`leading:${id}:${old.id}`);
+    this.store.deleteSetting(`leading:${id}:${old.id}`);
+    if (leading && !this.store.setting(`leading:${key}`)) this.store.setSetting(`leading:${key}`, JSON.stringify({ ...(JSON.parse(leading) as Leading), failed: false } satisfies Leading));
+    const held = this.held.get(`${id}:${old.id}`);
+    clearTimeout(held?.timer);
+    this.held.delete(`${id}:${old.id}`);
+    // Its own report isn't news to it.
+    const waiting = [...(stopped?.unfinished ?? []), ...(held?.pings ?? [])].filter((ping) => ping.from !== onThisBot(next));
+    const running = this.active.get(key);
+    const userId = waiting[0]?.userId ?? running?.userId ?? (leading ? (JSON.parse(leading) as Leading).userId : next.ownerId);
+
+    if (stopped) this.delegated.delete(`${key}>${old.id}`);
+    for (const helper of this.siblings(old)) {
+      const owed = `${id}:${old.id}>${helper.id}`;
+      const open = this.delegated.get(owed);
+      clearTimeout(this.siblingWatch.get(owed));
+      this.siblingWatch.delete(owed);
+      if (!this.delegated.delete(owed) || helper.id === next.id) continue;
+      this.delegated.set(`${key}>${helper.id}`, open!);
+      if (open) this.watchSibling(thread, next, helper, userId);
+      const turn = this.active.get(`${id}:${helper.id}`);
+      if (!turn) continue;
+      turn.replaced.delete(next.id);
+      turn.replaced.set(old.id, next);
+      for (const part of [turn.ping, ...(turn.ping.parts ?? [])]) if (part.from === onThisBot(old)) Object.assign(part, { from: onThisBot(next), replyTo: this.atName(thread.guildId, next) });
+      void turn.steer?.(`(AgentDock:) ${next.name} leads this thread now, instead of ${old.name}: report to ${this.atName(thread.guildId, next)}, not ${this.atName(thread.guildId, old)}.`);
+    }
+    this.briefs.passOn(id, old.id, next.id);
+    for (const [other, awaiting] of this.awaiting) if (other.startsWith(`${id}:`) && awaiting.lead.id === old.id) awaiting.lead = next;
+
+    if (!stopped && !running && !waiting.length) return;
+    const origin = waiting.find((ping) => ping.origin)?.origin;
+    const text = [
+      `${stopped?.why ?? `A person put you in charge instead of ${old.name}.`} You lead this thread now: the other agents report to you, so don't report to ${old.name}. Check where the work stands, keep the others busy, and carry on with the goal.`,
+      ...(origin ? [`The person's request it was working on:\n${handed(origin.text)}`] : []),
+      ...waiting.map((ping) => `${ping.system ? "AgentDock" : (ping.from ?? "The person")} sent ${old.name} this, still to be dealt with:\n${handed(ping.text)}`),
+    ].join("\n\n");
+    const ping: WaitingForProject = { text, userId, messageId: SnowflakeUtil.generate().toString(), from: "AgentDock", system: true, origin: origin ?? waiting.flatMap((sent) => (sent.from ? [] : [{ userId: sent.userId, text: sent.text }]))[0] };
+    await this.begin(thread, next, ping, async () => {}, async () => {
+      // It hears only after this turn, whose reply may still be a report to the old lead.
+      running?.replaced.delete(next.id);
+      running?.replaced.set(old.id, next);
+    });
   }
 
   /** The thread's shared note as it stands in Discord. */
@@ -1842,11 +1952,25 @@ export class Router {
     }
   }
 
-  /** Makes an agent of this bot the thread's supervisor, or updates who's on its team. `team` starts with it. */
-  async supervise(thread: AnyThreadChannel, agent: Agent, team: string[]): Promise<void> {
+  /** Makes an agent of this bot the thread's supervisor, or updates who's on its team. `team` starts with it. `stopped`: what cut the one before off. */
+  async supervise(thread: AnyThreadChannel, agent: Agent, team: string[], stopped?: { why: string; unfinished: WaitingForProject[] }): Promise<void> {
+    const before = this.supervisor(thread.id);
     this.store.setSetting(`supervisor:${thread.id}`, agent.id);
     this.log("supervisor", { thread: thread.id, agent: agent.id, team });
     await this.changeNote(thread, (note) => ({ team, body: note?.body || EMPTY_NOTE }));
+    if (before && before.id !== agent.id) await this.passLead(thread, before, agent, stopped);
+  }
+
+  /**
+   * What a person's request says after `/finalize` is over, once: agents go by the note, which still
+   * says to add nothing. It's over when nobody works on it any more, or when someone takes over.
+   */
+  private reopened(threadId: string): string {
+    const key = `finalizing:${threadId}`;
+    const working = [...this.active.keys(), ...this.held.keys()].some((other) => other.startsWith(`${threadId}:`));
+    if (!this.store.setting(key) || (this.store.setting(key) === "1" && working)) return "";
+    this.store.deleteSetting(key);
+    return "\n\n(AgentDock: this thread was finalized before this. If this asks for more work, finalizing is over: go by the original goal again, including what was cut, and have the shared note say so.)";
   }
 
   /**

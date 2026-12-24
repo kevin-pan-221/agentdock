@@ -29,6 +29,7 @@ export function harness(
     online: options.online ?? true,
     allows: options.allows ?? "full",
     projects: async () => projects,
+    inProject: (project, path) => (path.startsWith(`/work/${project}`) ? path.slice("/work/".length) : undefined),
     models: async () => [{ value: "gpt-6", label: "GPT-6" }],
     cloneProject: async (spec: string) => {
       const name = spec.split("/").at(-1)!;

@@ -5,8 +5,8 @@ import { plainMentions } from "./names.js";
  * become lists, links to local files become short paths, and "@name" becomes a real mention.
  */
 export interface FormatOptions {
-  /** The directory the agent works in; paths are shown from it onward, e.g. `shieldy/src/a.ts`. */
-  project?: string | null;
+  /** Shortens a path in the directory the agent works in, e.g. to `shieldy/src/a.ts`; undefined for any other path. */
+  inProject?: (path: string) => string | undefined;
   /** Names an agent may write after "@", and the mention each becomes. */
   mentions?: { name: string; mention: string }[];
 }
@@ -81,13 +81,13 @@ function prose(line: string, options: FormatOptions): string {
 function localProse(line: string, options: FormatOptions): string {
   let text = line
     // [label](file:///abs/path#L3-L5) or [label](/abs/path) → `short/path:3-5`
-    .replace(/\[([^\]\n]*)\]\(((?:file:\/\/)?\/[^)\s]+)\)/g, (_, _label: string, target: string) => `\`${shortPath(target, options.project)}\``)
+    .replace(/\[([^\]\n]*)\]\(((?:file:\/\/)?\/[^)\s]+)\)/g, (_, _label: string, target: string) => `\`${shortPath(target, options.inProject)}\``)
     // a bare file:///abs/path
-    .replace(/(?<!`)file:\/\/(\/[^\s)>\]`]+)/g, (_, target: string) => `\`${shortPath(target, options.project)}\``);
-  if (options.project) {
+    .replace(/(?<!`)file:\/\/(\/[^\s)>\]`]+)/g, (_, target: string) => `\`${shortPath(target, options.inProject)}\``);
+  const { inProject } = options;
+  if (inProject) {
     // Any other absolute path into the project starts from the project's name.
-    const name = escape(options.project);
-    text = text.replace(new RegExp(String.raw`(?:/[\w.@~+-]+)+/(${name}(?:/[\w.@~+/-]*)?)(?=[\s"'\`),:;]|$)`, "g"), "$1");
+    text = text.replace(/(?<![\w.~/-])~?(?:\/[\w.@~+-]+)+/g, (path) => inProject(path) ?? path);
   }
   // A name only counts whole: "@lee" must not catch the start of "@lee-agents" or "@lee.park".
   for (const { name, mention } of [...(options.mentions ?? [])].sort((a, b) => b.name.length - a.name.length))
@@ -96,7 +96,7 @@ function localProse(line: string, options: FormatOptions): string {
 }
 
 /** `file:///Users/me/code/shieldy/src/a.ts#L3-L5` → `shieldy/src/a.ts:3-5` */
-export function shortPath(target: string, project: string | null | undefined): string {
+export function shortPath(target: string, inProject?: FormatOptions["inProject"]): string {
   let path = target.replace(/^file:\/\//, "");
   try {
     path = decodeURIComponent(path);
@@ -106,11 +106,7 @@ export function shortPath(target: string, project: string | null | undefined): s
   const [file = path, fragment] = path.split("#");
   const lines = fragment?.match(/^L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/);
   const at = lines ? `:${lines[1]}${lines[2] && lines[2] !== lines[1] ? `-${lines[2]}` : ""}` : "";
-  const marker = project ? `/${project}/` : undefined;
-  let short = file;
-  if (marker && file.includes(marker)) short = file.slice(file.lastIndexOf(marker) + 1);
-  else if (project && file.endsWith(`/${project}`)) short = project;
-  else short = file.replace(/^\/(?:Users|home)\/[^/]+\//, "~/");
+  const short = inProject?.(file) ?? file.replace(/^\/(?:Users|home)\/[^/]+\//, "~/");
   return `${short}${at}`;
 }
 

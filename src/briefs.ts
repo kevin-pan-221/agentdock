@@ -66,6 +66,13 @@ export class Briefs {
     return ended;
   }
 
+  /** Another agent leads now, so what a lead's helpers owe is owed to it. */
+  passOn(threadId: string, leadId: string, nextId: string) {
+    const list = this.list(threadId);
+    for (const brief of list) if (brief.leadId === leadId) brief.leadId = nextId;
+    this.save(threadId, list);
+  }
+
   /** Every open brief sent since then, with its thread: what a bot that restarted still waits on. */
   since(time: number): { threadId: string; brief: Brief }[] {
     return this.store.settingsStartingWith("briefs:").flatMap(({ key }) => {

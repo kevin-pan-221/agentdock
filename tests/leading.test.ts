@@ -148,7 +148,7 @@ test("work cut off by the cap on hand-offs isn't called done", async () => {
   }
 });
 
-test("a lead that fails on a helper's report pings the person, once however often it's woken to fail again", async () => {
+test("a lead that runs out on a helper's report pings the person, and later reports wait until it's back", async () => {
   mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   try {
     const lead = bot("helper", ["lee-codex", "lee-claude"]);
@@ -161,7 +161,9 @@ test("a lead that fails on a helper's report pings the person, once however ofte
       await lead.end("failed");
     }
     const failures = lead.sent.filter((message) => message.content?.includes("couldn't finish")) as { content: string; allowedMentions?: { users?: string[] } }[];
-    assert.deepEqual(failures.map((message) => message.allowedMentions?.users), [["amy"], []]);
+    assert.deepEqual(failures.map((message) => message.allowedMentions?.users), [["amy"]], "it isn't woken only to fail again");
+    assert.equal(lead.turns.length, 2);
+    assert.ok(lead.sent.some((message) => /is out of usage for 1h.*this waits until then/.test(message.content ?? "")));
     assert.ok(!lead.voiced.some((said) => said.includes("is done here")), "failed isn't done");
   } finally {
     mock.timers.reset();

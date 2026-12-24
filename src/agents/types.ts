@@ -38,7 +38,7 @@ export interface TurnHandlers {
   onActivity(summary: string): void;
   /** A picture a browser tool returned, such as a screenshot of the page the agent is on. */
   onImage?(image: ToolImage): void;
-  /** Called once a running turn can take more from people (Codex); `send` resolves false when it couldn't. */
+  /** Called once a running turn can take more messages (Claude Code, Codex); `send` resolves false when it couldn't. */
   steerable?(send: (text: string) => Promise<boolean>): void;
   approve(request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision>;
   ask(questions: Question[], signal: AbortSignal): Promise<Answers>;
