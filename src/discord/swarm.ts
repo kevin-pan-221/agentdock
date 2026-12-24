@@ -341,7 +341,7 @@ export function leadNote(helpers: Answer[], out: Answer[], owners: string[] = []
   return [
     `(AgentDock: this is a swarm and you lead it. In and waiting for you: ${names}.${missing}`,
     "First write the plan into the shared note, between [note] and [/note]: the goal, the shared decisions, and which agent owns which part.",
-    "Then, in the same reply, start the agents: mention each by name with its part (what to do, why, what's known, what to send back), so that parts don't overlap or wait on each other.",
+    "Then, in the same reply, start the agents: mention each by name with its part (what to do, why, what's known, what to send back), so that parts don't overlap or wait on each other. Split the main part of the goal first, not extras around it, and give each agent its first two or three pieces, to report on once.",
     "Use them all if the goal splits that far; if it doesn't, use fewer and say why in a line, writing the names of those you leave out without the @. Where their models are shown, give the hardest parts to the strongest.",
     ...(owners.length
       ? [

@@ -431,7 +431,9 @@ test("agents on the same bot hand work to each other by @name, labelled, and rep
   assert.match(h.turns[1]!.prompt, /If it changes what people see or play, run it and look at a screenshot or short clip yourself/);
   assert.match(h.turns[1]!.prompt, /Start with done, blocked \(on what\), looks wrong \(why\) or ran out, then give the branch and commit you pushed, the check you ran/, "a report says how it went, with evidence");
   assert.match(h.turns[0]!.prompt, /count a report as done only when it names a commit on that branch and a check that passed/, "whoever hands out work trusts evidence, not claims");
-  assert.match(h.turns[0]!.prompt, /if the work doesn't split into independent parts, do it yourself and hand others a review or check instead/, "work that doesn't divide stays with one agent, and others review it");
+  assert.match(h.turns[0]!.prompt, /If the work doesn't split into independent parts, do it yourself and hand others one review or check instead/, "work that doesn't divide stays with one agent, and others review it");
+  assert.match(h.turns[0]!.prompt, /Review once per batch, not per piece.*Only work on people's data, accounts or security is reviewed by itself/, "reviews don't eat the lead's usage, but risky work still gets one");
+  assert.match(h.turns[1]!.prompt, /Given several pieces, do them in order, push each, and report after the last, or sooner if you're blocked/);
   assert.match(h.turns[0]!.prompt, /share work with them through git: push a branch and name it, and pull theirs/, "other people's agents are on other machines");
   assert.match(h.turns[0]!.prompt, /written as a brief: what to do, why, what's known or already tried, and what to send back/, "agents are told to hand off with a brief");
   assert.ok(!h.sent.some((message) => /handed off/.test(message.content)), "well under the safety cap");
