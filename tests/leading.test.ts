@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { Collection, type AnyThreadChannel, type Message } from "discord.js";
 import { Prompts } from "../src/discord/prompts.js";
-import { isReport, MAX_HANDOFFS, Router } from "../src/router.js";
+import { isReport, Router } from "../src/router.js";
 import { harness } from "./harness.js";
 
 /** Two people's bots in one thread: each knows the other as a member. */
@@ -32,7 +32,7 @@ const POSTED = Array.from({ length: 40 }, (_, i) => String(600 + i));
 /** What the bot does with a message from the other's that mentions it. Undefined when it doesn't pass it on. */
 async function hear(to: Side, from: Bot, text: string, router = to.router, provider?: string) {
   const { id, name } = BOTS[from];
-  if (router.handOff("thread1") > router.maxHandOffs("thread1")) return undefined;
+  router.handOff("thread1");
   const match = await router.reportArrived("thread1", id, async () => POSTED, provider);
   if (match.drop) return undefined;
   const message = { id: String(nextId++), content: text, author: { id, bot: true, username: name, displayName: name }, member: { displayName: name }, channel: to.thread, reply: async () => {}, react: async () => {}, mentions: { users: new Map() }, reactions: { cache: new Map() } };
@@ -124,25 +124,6 @@ test("the person is pinged once, when the lead and all its helpers are done", as
     await hear(lead, "helper", "<@999> done: menu on b2", undefined, "claude");
     await lead.end();
     assert.deepEqual(pings(), ["-# <@amy> **amy's Codex** is done here, and so is everyone it handed work to."]);
-  } finally {
-    mock.timers.reset();
-  }
-});
-
-test("work cut off by the cap on hand-offs isn't called done", async () => {
-  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
-  try {
-    const lead = bot("helper");
-    await briefed(lead);
-    mock.timers.tick(10 * 60_000);
-    await lead.end();
-    for (let i = 0; i < MAX_HANDOFFS; i++) lead.router.handOff("thread1");
-    await lead.router.reportArrived("thread1", "777", async () => POSTED);
-    lead.router.handOff("thread1");
-    await lead.router.handle({ id: "9000", content: "", author: { id: "777", bot: true, username: "lee-agents", displayName: "lee-agents" }, member: null, channel: lead.thread, reply: async () => {}, react: async () => {}, mentions: { users: new Map() }, reactions: { cache: new Map() } } as unknown as Message, lead.store.agent("codex")!, "more", { id: "amy", member: { roles: ["role"] } as never }, async () => lead.thread as never);
-    await lead.settle();
-    await lead.end();
-    assert.ok(!lead.voiced.some((said) => said.includes("is done here")));
   } finally {
     mock.timers.reset();
   }

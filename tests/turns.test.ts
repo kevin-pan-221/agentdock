@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { ForumChannel, type Message } from "discord.js";
-import { formatDuration, MAX_HANDOFFS } from "../src/router.js";
+import { formatDuration } from "../src/router.js";
 import { registerSecret } from "../src/secrets.js";
 import { SCREENSHOTS_SETTING } from "../src/store.js";
 import { stopTurn } from "../src/discord/commands.js";
@@ -152,7 +152,7 @@ test("an agent stopped while it waits for a directory never starts, and the next
 
 test("a person's message starts the agents' count of hand-offs over; another bot's doesn't", async () => {
   const t = setup();
-  for (let i = 0; i < MAX_HANDOFFS; i++) t.router.handOff("thread1");
+  for (let i = 0; i < 3; i++) t.router.handOff("thread1");
   await t.ask("codex", "go on");
   assert.equal(t.router.handOff("thread1"), 1);
   const bot = { id: "4000", author: { id: "777", bot: true, username: "rob-agents", displayName: "rob-agents" }, channel: t.thread("thread1"), mentions: { users: new Map() }, reply: async () => {}, react: async () => {}, reactions: { cache: new Map() } } as unknown as Message;

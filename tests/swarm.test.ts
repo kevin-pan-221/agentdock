@@ -7,7 +7,7 @@ import { startSwarm } from "../src/discord/commands.js";
 import { Prompts } from "../src/discord/prompts.js";
 import { leadNote, Swarms } from "../src/discord/swarm.js";
 import type { AgentHost, HostTurn } from "../src/hosts/types.js";
-import { MAX_HANDOFFS, Router } from "../src/router.js";
+import { Router } from "../src/router.js";
 import { Store } from "../src/store.js";
 
 const AMY = "300";
@@ -245,9 +245,6 @@ test("a swarm goes from directory to goal to roll call, then its lead plans with
   const thread = s.threadFor("902");
   assert.equal((await s.nic.swarms.goal(thread))?.author.id, AMY);
   assert.equal(s.nic.router.threadDirectory("t1"), "web");
-  assert.equal(s.nic.router.maxHandOffs("t1"), s.amy.router.maxHandOffs("t1"));
-  assert.ok(s.amy.router.maxHandOffs("t1") > MAX_HANDOFFS);
-  assert.equal(s.amy.router.maxHandOffs("elsewhere"), MAX_HANDOFFS);
   const before = s.amy.turns.length;
   await s.say(AMY, "also dark mode");
   assert.equal(s.amy.turns.length, before);

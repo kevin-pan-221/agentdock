@@ -57,14 +57,6 @@ const CONTEXT_PAGES = 5;
 const CONTEXT_CHARS = 12_000;
 /** The newest messages with files, per thread, that agents starting later are given too. */
 const FILE_MESSAGES = 10;
-/**
- * A safety cap, not a working limit: agents hand off as long as they need to and are told to stop
- * on their own. Past this many hand-offs in a row in one thread (this bot's agents passing work to
- * each other, or another bot's agents bringing them in), the chain waits for a person.
- */
-export const MAX_HANDOFFS = 25;
-/** A swarm has more agents reporting back, so it may go on for longer. */
-const MAX_SWARM_HANDOFFS = 100;
 /** What a card shows for a model nobody picked and the agent hasn't named yet. */
 const UNKNOWN_MODEL = "default model";
 /** A follow-up this soon after a turn starts, before any step, restarts the turn with both messages. */
@@ -832,8 +824,6 @@ export class Router {
     const key = `${thread.id}:${lead.id}`;
     const saved = this.store.setting(`leading:${key}`);
     if (!saved || this.active.has(key) || this.held.has(key) || this.helpersOut(thread.id, lead.id)) return;
-    // Cut off by the cap on hand-offs, which they heard of, rather than done.
-    if (this.handoffsInARow(thread.id) > this.maxHandOffs(thread.id)) return;
     this.store.deleteSetting(`leading:${key}`);
     const { userId, since, failed } = JSON.parse(saved) as Leading;
     if (failed || Date.now() - since < DONE_PING_AFTER_MS) return;
@@ -1087,14 +1077,9 @@ export class Router {
   /** Counts a hand-off in this thread, from this bot's agents or another bot's; returns how many in a row. */
   handOff(threadId: string): number {
     const count = this.handoffsInARow(threadId) + 1;
-    // Kept in the store so a restart can't hand agents a fresh run of hand-offs.
+    // Only for the log; agents decide when they're done. In the store so a restart doesn't lose it.
     this.store.setSetting(`handoffs:${threadId}`, String(count));
     return count;
-  }
-
-  /** How many hand-offs in a row a thread may have before a person has to step in. */
-  maxHandOffs(threadId: string): number {
-    return this.store.setting(`goal:${threadId}`) ? MAX_SWARM_HANDOFFS : MAX_HANDOFFS;
   }
 
   private handoffsInARow(threadId: string): number {
@@ -1295,21 +1280,12 @@ export class Router {
   /**
    * Passes a reply to another agent on this bot that it mentioned, in the same thread and for the
    * same person. Agents on one bot can't hear each other through Discord (a bot ignores its own
-   * messages), so this is how they work together; it stops after a few hand-offs in a row.
+   * messages), so this is how they work together, for as long as they keep handing work on.
    * Returns what the sender has to hear when a brief of its can't be done.
    */
   private async handOver(thread: AnyThreadChannel, from: Agent, to: Agent, said: string, ping: WaitingForProject, posted: string[], alongside: boolean): Promise<string | void> {
     const note = (content: string) => thread.send({ content: `-# ${content}`, allowedMentions: NO_MENTIONS }).catch(() => {});
-    const most = this.maxHandOffs(thread.id);
-    const count = this.handOff(thread.id);
-    // The chain ends here without its result, so the person hears, once.
-    if (count > most)
-      return void (await thread
-        .send({
-          content: `-# ${count === most + 1 ? `<@${ping.userId}> ` : ""}Not passing this to **${to.name}**: the agents have handed off ${most} times in a row. Mention me to go on.`,
-          allowedMentions: count === most + 1 ? { parse: [], users: [ping.userId] } : NO_MENTIONS,
-        })
-        .catch(() => {}));
+    this.handOff(thread.id);
     if (this.store.agentOff(to.id)) return void (await note(`Not passing this to **${to.name}**: it's turned off.`));
     if (!this.host.online) return;
     const out = outOfUsage(this.store, to.id);

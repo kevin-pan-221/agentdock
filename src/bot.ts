@@ -288,7 +288,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
       let requester: Requester;
       if (message.author.bot) {
         // Another agent's bot bringing this one in. It acts for the person driving the thread, so
-        // their access applies; and bots may only pass work along so many times in a row.
+        // their access applies.
         if (!mentioned) return;
         // One report is one hand-off, however many of its messages mention this bot: later ones
         // join the report already being collected.
@@ -298,17 +298,7 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
         const person = await drivingPerson(message, client.channels, await swarms.goal(message.channel), mentionName);
         if (!person) return;
         requester = person;
-        const count = router.handOff(message.channelId);
-        const most = router.maxHandOffs(message.channelId);
-        if (count > most) {
-          if (count === most + 1)
-            // Not a ping: the other bot would take a reply that pings it as more work.
-            // The person does hear: the chain ends here without its result.
-            await message
-              .reply({ content: `-# <@${person.id}> The agents have handed off ${most} times in a row here. Someone needs to mention me to go on.`, allowedMentions: { parse: [], users: [person.id], repliedUser: false } })
-              .catch(() => {});
-          return;
-        }
+        router.handOff(message.channelId);
       } else {
         router.personPosted(message.channelId);
         // A plain message in a thread may answer a question or approval card, or "which directory?".

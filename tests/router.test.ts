@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { Collection, type Message } from "discord.js";
 import { Prompts } from "../src/discord/prompts.js";
-import { agentLabel, autoApproves, labelledFor, describeStep, FINALIZE, HOLD_REPORTS_MS, MAX_HANDOFFS, otherAgentBots, Router, untilStopped } from "../src/router.js";
+import { agentLabel, autoApproves, labelledFor, describeStep, FINALIZE, HOLD_REPORTS_MS, otherAgentBots, Router, untilStopped } from "../src/router.js";
 import type { Agent } from "../src/store.js";
 import { amysCodex, harness, type Card } from "./harness.js";
 
@@ -436,7 +436,6 @@ test("agents on the same bot hand work to each other by @name, labelled, and rep
   assert.match(h.turns[1]!.prompt, /Given several pieces, do them in order, push each, and report after the last, or sooner if you're blocked/);
   assert.match(h.turns[0]!.prompt, /share work with them through git: push a branch and name it, and pull theirs/, "other people's agents are on other machines");
   assert.match(h.turns[0]!.prompt, /written as a brief: what to do, why, what's known or already tried, and what to send back/, "agents are told to hand off with a brief");
-  assert.ok(!h.sent.some((message) => /handed off/.test(message.content)), "well under the safety cap");
   assert.ok(h.voiced.some((message) => message.startsWith("-# Claude Code\n")), "with two agents in the thread, replies say whose they are");
   assert.match(h.turns[0]!.prompt, /agents only work when mentioned, so one stops when you stop mentioning it/, "agents are told stopping is just not mentioning");
 });
@@ -517,29 +516,27 @@ test("a thread that finds its directory busy gets its own worktree instead of wa
   assert.deepEqual(h.removed, ["thread2"], "and only once");
 });
 
-test("past the safety cap of hand-offs in a row, the chain waits for a person", async () => {
+test("agents may hand work on however many times they already have", async () => {
   const h = harness(["api"]);
   h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
   h.says.push("Done. @Claude review it");
   await h.ping("amy", "refactor auth");
   await h.settle();
-  // The agents have already passed work back and forth up to the cap since amy last posted.
-  for (let i = 0; i < MAX_HANDOFFS; i++) h.router.handOff("thread1");
+  for (let i = 0; i < 200; i++) h.router.handOff("thread1");
   h.finishers[0]!({ status: "completed", sessionId: "s1" });
   await h.settle();
-  assert.equal(h.turns.length, 1);
-  assert.ok(h.voiced.includes(`-# <@amy> Not passing this to **Claude Code**: the agents have handed off ${MAX_HANDOFFS} times in a row. Mention me to go on.`));
+  assert.deepEqual(h.turns.map((turn) => turn.provider), ["codex", "claude"]);
 
   h.router.personPosted("thread1");
   assert.equal(h.router.handOff("thread1"), 1, "a person posting starts the count over");
 });
 
-test("a restart doesn't start the agents' run of hand-offs over", () => {
+test("a restart doesn't start the count of hand-offs over", () => {
   const h = harness(["api"]);
-  for (let i = 0; i < MAX_HANDOFFS; i++) h.router.handOff("thread1");
+  h.router.handOff("thread1");
   // The hand-off count only touches the store, so the restarted router needs nothing else.
   const restarted = new Router(h.store, {} as never, new Prompts(), h.access, () => "<@999>");
-  assert.equal(restarted.handOff("thread1"), MAX_HANDOFFS + 1);
+  assert.equal(restarted.handOff("thread1"), 2);
   restarted.personPosted("thread1");
   assert.equal(restarted.handOff("thread1"), 1);
 });
