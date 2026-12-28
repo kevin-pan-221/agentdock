@@ -262,6 +262,10 @@ export async function runBot(settings: BotSettings, home: string): Promise<void>
     }
   });
 
+  client.on(Events.MessageUpdate, (_before, message) => {
+    if (message.guild && message.author.bot && message.author.id !== client.user?.id) swarms.hearEdit(message).catch((error: unknown) => console.error("Reading an edited answer failed", error));
+  });
+
   client.on(Events.MessageCreate, async (message) => {
     // Discord's own notices ("Amy pinned a message", a new thread name) come as empty messages from whoever did it.
     if (!message.guild || !client.user || message.webhookId || message.system) return;

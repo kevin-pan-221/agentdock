@@ -22,6 +22,8 @@ const OWNER = /^-# owner:<@(\d+)>$/m;
 /** Under a bot's answer when it can't see the repository: who to invite. */
 const LOGIN = /^-# github:([A-Za-z\d-]{1,39})$/m;
 const NO_ACCESS = "no access to the repo";
+/** Under the same answer while its bot waits for that invitation: it corrects the answer once it's in. */
+const CHECKING = "-# Checking again for a minute, in case it gets invited.";
 
 /** What a swarm does on GitHub, with this machine's login. */
 export interface GitHub {
@@ -59,7 +61,7 @@ interface Said {
 
 export class Swarms {
   /** Roll calls under way: who has answered, what else the person said meanwhile, and how to end the wait. */
-  private readonly calling = new Map<string, { answers: Map<string, Answer[]>; logins: Map<string, string>; owners: Map<string, string>; more: Said[]; heard(): void }>();
+  private readonly calling = new Map<string, { answers: Map<string, Answer[]>; logins: Map<string, string>; checking: Set<string>; owners: Map<string, string>; more: Said[]; heard(): void }>();
 
   constructor(
     private readonly store: Store,
@@ -69,8 +71,8 @@ export class Swarms {
     /** This bot's user ID. */
     private readonly me: () => string,
     private readonly github: GitHub,
-    /** How long to wait for other bots, and, shorter, how long one may spend copying the repository first. */
-    private readonly waits = { answersMs: 15_000, copyMs: 10_000 },
+    /** How long to wait for other bots; how long one may spend copying the repository first (shorter); how long it looks for an invitation to it, and how often. */
+    private readonly waits = { answersMs: 15_000, copyMs: 10_000, inviteMs: 60_000, retryMs: 2_000 },
   ) {}
 
   /** Opens a swarm's thread in `channel` with whoever asked in it, and asks where the work goes. */
@@ -138,10 +140,17 @@ export class Swarms {
     if (answers.length) call?.answers.set(message.author.id, answers);
     const login = LOGIN.exec(message.content)?.[1];
     if (login) call?.logins.set(message.author.id, login);
+    if (message.content.includes(CHECKING)) call?.checking.add(message.author.id);
+    else call?.checking.delete(message.author.id);
     const owner = OWNER.exec(message.content)?.[1];
     if (owner) call?.owners.set(message.author.id, owner);
     call?.heard();
     return true;
+  }
+
+  /** Another bot's message was edited: it may be its answer to a roll call, corrected. */
+  async hearEdit(message: Message): Promise<void> {
+    if (message.content.startsWith(HERE)) await this.hear(message);
   }
 
   /** Who a swarm in this thread works for, once this bot has checked the goal is theirs; undefined in other threads. */
@@ -189,17 +198,33 @@ export class Swarms {
     const others = this.others(thread.guild);
     const answers = new Map<string, Answer[]>();
     const logins = new Map<string, string>();
+    const checking = new Set<string>();
     const owners = new Map<string, string>();
+    /** Bots invited to the repository, and whether that worked. */
+    const invites = new Map<string, Promise<boolean>>();
+    let made: string | undefined;
     let over!: () => void;
     const done = new Promise<void>((resolve) => (over = resolve));
     const heard = () => {
-      if (!this.setup(thread.id) || [...others.keys()].every((bot) => answers.has(bot))) over();
+      if (!this.setup(thread.id)) return over();
+      // At once, so the bot can say it's in after all. Only into a repo this swarm made: someone's
+      // existing code isn't shared with others by itself.
+      if (made)
+        for (const [bot, login] of logins) {
+          if (invites.has(bot)) continue;
+          const invite = this.github.invite(made, login).catch(() => false);
+          invites.set(bot, invite);
+          void invite.then((worked) => {
+            if (!worked) checking.delete(bot);
+            heard();
+          });
+        }
+      if ([...others.keys()].every((bot) => answers.has(bot) && !(made && checking.has(bot)))) over();
     };
     // Set before anything is waited for, so neither a second message nor a quick answer is missed.
-    this.calling.set(thread.id, { answers, logins, owners, more, heard });
+    this.calling.set(thread.id, { answers, logins, checking, owners, more, heard });
     let timer: NodeJS.Timeout | undefined;
     let asking: Message;
-    let made: string | undefined;
     try {
       const project = this.router.threadDirectory(thread.id)!;
       let repo = project === NO_DIRECTORY ? undefined : await this.github.repo(project).catch(() => undefined);
@@ -225,9 +250,8 @@ export class Swarms {
     }
     const off = !this.setup(thread.id);
     const own = this.store.agents().filter((agent) => agent.id !== lead.id).map((agent) => this.ownAnswer(agent, thread.guild, message.author.id, message.member));
-    // Only into a repo this swarm made: someone's existing code isn't shared with others by itself.
     const invited = new Set<string>();
-    if (made && !off) for (const [bot, login] of logins) if (await this.github.invite(made, login).catch(() => false)) invited.add(bot);
+    for (const [bot, invite] of invites) if (await invite) invited.add(bot);
     const theirs = (bot: string, names: string[]) =>
       (answers.get(bot) ?? names.map((other) => ({ name: other, in: false, why: "no answer" }))).map((answer) =>
         invited.has(bot) && answer.why === NO_ACCESS ? { name: answer.name, in: true, why: "invited to the repo" } : answer,
@@ -249,6 +273,7 @@ export class Swarms {
     const member: GuildMember | null = await thread.guild.members.fetch(userId).catch(() => null);
     let answers = this.store.agents().map((agent) => this.ownAnswer(agent, thread.guild, userId, member));
     let login: string | undefined;
+    const able = answers;
     const first = this.store.agents().find((_, index) => answers[index]!.in);
     if (first) {
       const spec = takeDirectory(message.content).directory ?? "";
@@ -276,10 +301,18 @@ export class Swarms {
       this.store.setSetting(`goal:${thread.id}`, goal.id);
     }
     const owner = this.store.agents()[0]?.ownerId;
-    if (answers.length)
-      await thread
-        .send({ content: [HERE, ...answers.map(shown), ...(login ? [`-# github:${login}`] : []), ...(owner ? [`-# owner:<@${owner}>`] : [])].join("\n"), allowedMentions: NO_PINGS })
-        .catch(() => {});
+    if (!answers.length) return;
+    const answer = (...more: string[]) => ({ content: [HERE, ...answers.map(shown), ...more, ...(owner ? [`-# owner:<@${owner}>`] : [])].join("\n"), allowedMentions: NO_PINGS });
+    const sent = await thread.send(answer(...(login ? [`-# github:${login}`, CHECKING] : []))).catch(() => undefined);
+    if (!login || !first || !sent) return;
+    // The invitation comes only after this answer, so left alone it would go on saying there's no access.
+    const until = Date.now() + this.waits.inviteMs;
+    while (!this.router.threadDirectory(thread.id) && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, this.waits.retryMs));
+      await this.router.joinDirectory(thread, first, message.content, userId, async () => {}).catch(() => {});
+    }
+    if (this.router.threadDirectory(thread.id)) answers = able;
+    await sent.edit(answer()).catch(() => {});
   }
 
   /**

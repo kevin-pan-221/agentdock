@@ -76,6 +76,7 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
       },
       send: async (message: { content?: string; reply?: { messageReference: string }; allowedMentions?: { users?: string[] }; embeds?: unknown[] }) => post(author, message.content ?? "", message),
     }) as unknown as AnyThreadChannel;
+  const seenBy = (id: string, sent: Sent) => Object.assign(Object.create(sent) as object, { channel: threadFor(id) }) as unknown as Message;
   function post(author: string, content: string, more: { reply?: { messageReference: string }; allowedMentions?: { users?: string[] }; embeds?: unknown[]; files?: string[] } = {}): Sent {
     const bot = author.startsWith("9");
     const sent: Sent = {
@@ -95,14 +96,19 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
       reactions: { cache: new Map() },
       react: async (emoji: string) => void ((sent.reacted as string[]) ??= []).push(emoji),
       reply: async ({ content: text }: { content: string }) => void (sent.replies as string[]).push(text),
-      edit: async (update: { content?: string }) => void (update.content !== undefined && ((sent.content = update.content), (sent.editedTimestamp = 1))),
+      edit: async (update: { content?: string }) => {
+        if (update.content === undefined) return;
+        sent.content = update.content;
+        sent.editedTimestamp = 1;
+        for (const { id, swarms } of bots) if (id !== author) working.push(swarms.hearEdit(seenBy(id, sent)));
+      },
       delete: async () => {},
       pin: async () => void (sent.pinned = true),
     };
     posted.push(sent);
     for (const { id, swarms } of bots)
       if (id !== author) {
-        const seen = Object.assign(Object.create(sent) as object, { channel: threadFor(id) }) as unknown as Message;
+        const seen = seenBy(id, sent);
         working.push(bot ? swarms.hear(seen) : swarms.answer(seen));
       }
     return sent;
@@ -165,7 +171,7 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
         login: async () => github.login,
         invite: async (repo, login) => (github.invites.push(`${repo} ${login}`), true),
       },
-      { answersMs, copyMs },
+      { answersMs, copyMs, inviteMs: 60, retryMs: 10 },
     );
     bots.push({ id, swarms });
     return { id, store, access, aliases, router, swarms, turns, finish, clones, github, slowClone: (wait: () => Promise<void>) => void (cloning = wait) };
@@ -329,12 +335,31 @@ test("a new directory goes on GitHub for the other bots, and those that can't se
   await s.say(AMY, "Go");
   assert.deepEqual(s.amy.github.published, ["fresh"]);
   assert.ok(s.from("901").some((content) => content.includes("private GitHub repo, `amy/fresh`")));
-  assert.deepEqual(s.nic.clones, ["amy/fresh"], "Nic's bot tried the repo before saying it can't");
-  assert.match(s.from("902").find((content) => content.startsWith("🙋"))!, /^-# github:nic-gh$/m);
+  assert.equal(s.nic.clones[0], "amy/fresh", "Nic's bot tried the repo before saying it can't");
+  assert.doesNotMatch(s.from("902").find((content) => content.startsWith("🙋"))!, /Checking again/, "it stopped looking");
   assert.deepEqual(s.amy.github.invites, ["amy/fresh nic-gh"]);
   const who = s.from("901").find((content) => content.includes("Who's in"))!;
   assert.match(who, /✅ @nic-codex · invited to the repo/);
   assert.match(s.amy.turns[0]!.prompt, /@nic-codex \(invited to the repo\)/);
+
+  // Once the invitation is there, the bot gets the repo and corrects its answer before the lead starts.
+  const later = server();
+  later.nic.github.login = "nic-gh";
+  let first = "";
+  later.nic.slowClone(async () => {
+    first ||= later.from("902").find((content) => content.startsWith("🙋")) ?? "";
+    if (!later.amy.github.invites.length) throw new Error("no access");
+  });
+  await later.open();
+  await later.say(AMY, "new fresh");
+  await later.say(AMY, "Go");
+  assert.match(first, /❌ @nic-codex · no access to the repo\n[^]*-# github:nic-gh\n-# Checking again/);
+  const here = later.from("902").filter((content) => content.startsWith("🙋"));
+  assert.equal(here.length, 1);
+  assert.match(here[0]!, /✅ @nic-claude\n✅ @nic-codex\n-# owner:/);
+  assert.match(later.from("901").find((content) => content.includes("Who's in"))!, /✅ @nic-codex\n/, "the lead waited for that");
+  assert.equal(later.nic.router.threadDirectory("t1"), "fresh");
+  assert.deepEqual(later.amy.github.invites, ["amy/fresh nic-gh"], "invited once");
 
   // A bot that can already get it gives no login and isn't invited.
   const open = server();
