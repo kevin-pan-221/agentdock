@@ -55,6 +55,8 @@ export interface TurnResult {
   /** The agent's session ID, to continue the conversation on the next turn. */
   sessionId: string | null;
   error?: string;
+  /** The provider refuses what the session holds, so every later turn in it would fail the same way. */
+  broken?: boolean;
 }
 
 /**

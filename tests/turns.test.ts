@@ -89,6 +89,47 @@ test("whoever asked is pinged when a long turn ends, and not for a short one or 
   }
 });
 
+test("an agent whose session broke goes again in a new one, once, with the thread so far", async () => {
+  const error = '{"type":"error","error":{"message":"input_image image_url must be valid base64","type":"invalid_request_error"},"status":400}';
+  const t = setup(["api"], { recordSent: true });
+  t.says.push("Built the cages");
+  await t.ask("codex", "build the cages");
+  await t.end("completed");
+  const breaks = async () => {
+    t.finishers.at(-1)!({ status: "failed", sessionId: "s", error, broken: true });
+    await t.settle();
+  };
+  t.says.push("", "Restyled them");
+  await t.ask("codex", "now make them prettier");
+  assert.equal(t.turns[1]!.sessionId, "s");
+  assert.doesNotMatch(t.turns[1]!.prompt, /Built the cages/, "its session has that");
+  await breaks();
+  assert.equal(t.turns.length, 3);
+  const { sessionId, prompt } = t.turns[2]!;
+  assert.equal(sessionId, null);
+  assert.match(prompt, /^\[AgentDock: you're/);
+  assert.match(prompt, /Built the cages[^]*now make them prettier[^]*earlier session in this thread was lost/);
+  assert.match(t.notes(), /session here broke, so it starts a new one/);
+  assert.doesNotMatch(t.notes(), /couldn't finish/);
+  await t.end("completed");
+  assert.match(t.voiced.join("\n"), /Restyled them/);
+  assert.equal(t.store.session("thread1", "codex")?.sessionId, "s");
+
+  // One that had begun isn't run twice, and nor is a new session that breaks too: the next request starts fresh.
+  await t.ask("codex", "add doors");
+  t.turns[3]!.handlers.onActivity("Running `make`");
+  await breaks();
+  assert.equal(t.turns.length, 4);
+  assert.match(t.notes(), /couldn't finish:[^]*Ask again and it starts a new one/);
+  assert.equal(t.store.session("thread1", "codex")?.sessionId, null);
+  t.says.push("");
+  await t.ask("codex", "add doors again");
+  assert.equal(t.turns[4]!.sessionId, null);
+  assert.match(t.turns[4]!.prompt, /Restyled them/, "it's given the thread again");
+  await breaks();
+  assert.equal(t.turns.length, 5, "a new session that breaks isn't tried again");
+});
+
 test("the briefing is sent once per session", async () => {
   const t = setup();
   await t.ask("codex", "go");

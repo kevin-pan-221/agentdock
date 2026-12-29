@@ -121,6 +121,24 @@ test("CodexRunner runs a turn over the app-server protocol", async () => {
   }
 });
 
+test("CodexRunner says when a picture in the thread's history breaks it, and not for other failures", async () => {
+  const script = fileURLToPath(new URL("./fixtures/fake-codex.mjs", import.meta.url));
+  const runner = new CodexRunner(new CodexAppServer(process.execPath, [script]), undefined);
+  try {
+    for (const [error, broken] of [
+      ['{"type":"error","error":{"message":"input_image image_url must be valid base64","type":"invalid_request_error"},"status":400}', true],
+      ["You've hit your usage limit.", undefined],
+    ] as const) {
+      const result = await runner.runTurn({ sessionId: null, cwd: "/tmp", prompt: `fail: ${error}`, handlers: recorder().handlers, signal: new AbortController().signal });
+      assert.equal(result.status, "failed");
+      assert.equal(result.error, error);
+      assert.equal(result.broken, broken);
+    }
+  } finally {
+    await runner.close();
+  }
+});
+
 test("CodexRunner explains when Codex can't start", async () => {
   const runner = new CodexRunner(new CodexAppServer("/nonexistent/codex"), undefined);
   const { handlers } = recorder();

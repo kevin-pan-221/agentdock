@@ -71,6 +71,9 @@ export const FINALIZE =
   "3. Get everything onto the thread's shared branch so it builds and runs as one. " +
   "4. Run it as a person would; for anything people see or play, look at a screenshot or short clip yourself. " +
   "5. Finish with one message for the person: how to run it, what works, and what's known broken. If you keep the shared note, update it to match.)";
+/** Ends the request of an agent whose session broke, so its new one goes on rather than starting over. */
+const LOST_SESSION =
+  "(AgentDock: your earlier session in this thread was lost, so you don't remember it. What you did is in the messages above and in your working directory: check both, and go on from there.)";
 /** A report that needs the lead now rather than with the others. */
 const UNSETTLED = /\b(blocked|looks wrong|ran out|couldn'?t|can'?t|failed|question)\b/i;
 /** A thread's worktree unused this long is removed, if nothing in it is uncommitted. */
@@ -1552,17 +1555,20 @@ export class Router {
     };
     people.list.push(...known);
     if (files.problems.length) void thread.send({ content: `-# Not passed on: ${files.problems.join("; ")}.`, allowedMentions: NO_MENTIONS }).catch(() => {});
-    const withFiles = [
-      asked,
-      ...(files.saved.length ? [`Attached, in your working directory: ${files.saved.map((path) => `\`${path}\``).join(", ")}`] : []),
-      ...(earlier.length ? [`Files people sent earlier in this thread, in your working directory too: ${earlier.join(", ")}. Read the ones your work depends on.`] : []),
-    ].join("\n\n");
-    // A new session learns once where its replies go, so it writes for Discord from the start.
     const call = this.inCall?.(thread.guildId);
     const voiceKey = call && `${thread.id}:${agent.id}:${call}`;
-    const heard = voiceKey && !this.toldVoice.has(voiceKey) ? `\n\n${VOICE_NOTE}` : "";
-    if (voiceKey) this.toldVoice.add(voiceKey);
-    const prompt = `${session.sessionId ? withFiles : `${this.briefing(agent, thread, project)}\n\n${withFiles}`}${heard}`;
+    const promptOf = (asked: string, earlier: string[]) => {
+      const withFiles = [
+        asked,
+        ...(files.saved.length ? [`Attached, in your working directory: ${files.saved.map((path) => `\`${path}\``).join(", ")}`] : []),
+        ...(earlier.length ? [`Files people sent earlier in this thread, in your working directory too: ${earlier.join(", ")}. Read the ones your work depends on.`] : []),
+      ].join("\n\n");
+      const heard = voiceKey && !(session.sessionId && this.toldVoice.has(voiceKey)) ? `\n\n${VOICE_NOTE}` : "";
+      if (voiceKey) this.toldVoice.add(voiceKey);
+      // A new session learns once where its replies go, so it writes for Discord from the start.
+      return `${session.sessionId ? withFiles : `${this.briefing(agent, thread, project)}\n\n${withFiles}`}${heard}`;
+    };
+    const prompt = promptOf(asked, earlier);
     /** Whether anything the agent said was heard in a voice call, so its card offers to skip it. */
     let heardInCall = false;
     /** The model as the agent reports it once it starts, for the label on its messages. */
@@ -1645,7 +1651,7 @@ export class Router {
 
     // Set once the turn is over, so a runner that gave up late can't post into a finished reply.
     let over = false;
-    const working = host.runTurn(agent.provider, {
+    const work = (prompt: string) => host.runTurn(agent.provider, {
       project: workIn,
       model,
       effort,
@@ -1701,7 +1707,24 @@ export class Router {
             : waitForPerson(() => this.prompts.questions(thread, audience([ping.userId, agent.ownerId]), questions, signal), spokenQuestions(agent.name, questions)),
       },
     });
-    const result = await untilStopped(working, turn.abort.signal, STOP_GRACE_MS, { status: "interrupted", sessionId: session.sessionId });
+    const attempt = (prompt: string) => untilStopped(work(prompt), turn.abort.signal, STOP_GRACE_MS, { status: "interrupted", sessionId: session.sessionId });
+    let result = await attempt(prompt);
+    // Its session would fail every later turn too. One that had done nothing yet goes again in a new
+    // one; one that had might do it twice, so it says it failed and the next request starts fresh.
+    const again = result.broken && session.sessionId && !steps && !reply.text && !turn.steered.length && !turn.abort.signal.aborted;
+    if (result.broken) {
+      this.log("session broken", { thread: thread.id, agent: agent.id, again: Boolean(again), error: clip(result.error ?? "unknown", 200) });
+      session = { ...session, sessionId: null, seenMessageId: null };
+      this.store.deleteSetting(`known:${key}`);
+    }
+    if (again) {
+      save("working");
+      await thread
+        .send({ content: `-# **${agent.name}**'s session here broke, so it starts a new one from this thread's latest messages.`, allowedMentions: NO_MENTIONS })
+        .catch(() => {});
+      const background = await this.withContext(thread, agent, session, ping);
+      result = await attempt(`${promptOf(background, await this.earlierFiles(thread, agent, session, ping, workIn))}\n\n${LOST_SESSION}`);
+    }
     over = true;
     const changes = changed?.();
     // The note is up to date before anyone this reply mentions starts on its work.
@@ -1732,7 +1755,7 @@ export class Router {
       const tell = leading ? (leading.failed ? undefined : leading.userId) : long ? ping.userId : undefined;
       if (leading) this.store.setSetting(leadingKey, JSON.stringify({ ...leading, failed: true } satisfies Leading));
       await thread.send({
-        content: `${tell ? `<@${tell}> ` : ""}**${agent.name} couldn't finish:** ${maskSecrets(clip(result.error ?? "unknown error", 1500))}`,
+        content: `${tell ? `<@${tell}> ` : ""}**${agent.name} couldn't finish:** ${maskSecrets(clip(result.error ?? "unknown error", 1500))}${result.broken ? "\n-# Its session here broke. Ask again and it starts a new one from this thread's latest messages." : ""}`,
         allowedMentions: { parse: [], users: tell ? [tell] : [] },
       });
     }
@@ -1751,7 +1774,7 @@ export class Router {
     // `seen` stays at the request, so what others said during the turn is in the next one's
     // background; what this agent already has is left out of it by ID instead.
     if (!turn.restarting) this.store.setSetting(`known:${key}`, [...turn.known, ...(result.status === "completed" ? turn.steered : [])].join(","));
-    save(status, result.sessionId ?? session.sessionId);
+    save(status, result.broken ? null : (result.sessionId ?? session.sessionId));
     this.log("turn end", {
       thread: thread.id,
       agent: agent.id,
@@ -2041,13 +2064,19 @@ export class Router {
     return JSON.parse(this.store.setting(`files:${threadId}`) ?? "[]") as { id: string; channelId: string }[];
   }
 
+  /** Messages an agent's session holds besides those up to the last one it was given. */
+  private knownTo({ threadId, agentId, sessionId }: Session): string[] {
+    return (sessionId && this.store.setting(`known:${threadId}:${agentId}`)?.split(",")) || [];
+  }
+
   /**
    * Saves files sent in the thread since this agent last looked where it works, which may be a
    * folder of its own, and returns them as its prompt lists them. Only from people who may use it.
    */
   private async earlierFiles(thread: AnyThreadChannel, agent: Agent, session: Session, ping: WaitingForProject, workIn: string): Promise<string[]> {
-    const seen = session.seenMessageId ? BigInt(session.seenMessageId) : 0n;
-    const given = new Set([...(ping.messages ?? []).map((message) => message.id), ...(this.store.setting(`known:${thread.id}:${agent.id}`)?.split(",") ?? [])]);
+    // Without a session it has read nothing, whatever it was given before.
+    const seen = session.sessionId && session.seenMessageId ? BigInt(session.seenMessageId) : 0n;
+    const given = new Set([...(ping.messages ?? []).map((message) => message.id), ...this.knownTo(session)]);
     const lines: string[] = [];
     for (const { id, channelId } of this.fileMessages(thread.id)) {
       if (BigInt(id) <= seen || BigInt(id) > BigInt(ping.messageId) || given.has(id)) continue;
@@ -2069,8 +2098,9 @@ export class Router {
    * another can see that agent's replies and the people's messages in between.
    */
   private async withContext(thread: AnyThreadChannel, agent: Agent, session: Session, ping: WaitingForProject): Promise<string> {
-    const seen = session.seenMessageId ? BigInt(session.seenMessageId) : 0n;
-    const known = this.store.setting(`known:${thread.id}:${agent.id}`)?.split(",") ?? [];
+    // Without a session it has read nothing, whatever it was given before.
+    const seen = session.sessionId && session.seenMessageId ? BigInt(session.seenMessageId) : 0n;
+    const known = this.knownTo(session);
     const carried = new Set([...(ping.messages ?? []).map((message) => message.id), ...(ping.carried ?? []), ...known]);
     const background: Message[] = [];
     let before = ping.messageId;

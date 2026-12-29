@@ -58,7 +58,7 @@ test("an agent can post files from inside its directory, but nothing outside it,
   const chart = readShared(dir, "out/chart.png");
   assert.equal(typeof chart === "string" ? chart : chart.name, "chart.png");
   assert.equal(typeof readShared(dir, join(dir, "out/chart.png")), "object", "an absolute path inside works too");
-  assert.equal(readShared(dir, "../x"), "there's no such file");
+  assert.equal(readShared(dir, "../no-such-file"), "there's no such file");
   assert.equal(readShared(dir, join(outside, "notes.txt")), "it's outside this thread's directory");
   assert.equal(readShared(dir, "link.txt"), "it's outside this thread's directory", "a symlink out is still outside");
   assert.equal(readShared(dir, ".env"), "hidden files aren't shared");

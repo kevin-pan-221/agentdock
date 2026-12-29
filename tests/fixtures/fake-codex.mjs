@@ -33,6 +33,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   else if (message.method === "turn/start") {
     send({ id: message.id, result: { turn: { id: "u1" } } });
+    const [, failure] = message.params.input[0].text.split("fail: ");
+    if (failure) return send({ method: "turn/completed", params: { threadId: "t1", turn: { id: "u1", status: "failed", error: { message: failure } } } });
     send({ method: "item/agentMessage/delta", params: { threadId: "t1", delta: `resumes=${resumes} ${settings}` } });
     if (message.params.model) send({ method: "item/agentMessage/delta", params: { threadId: "t1", delta: `model=${message.params.model} ` } });
     send({ method: "item/started", params: { threadId: "t1", item: { type: "commandExecution", id: "c1", command: "ls" } } });

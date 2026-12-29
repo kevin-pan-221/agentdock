@@ -24,6 +24,12 @@ interface ThreadListener {
 class RpcError extends Error {}
 
 /**
+ * A picture in the thread's history that OpenAI refuses ("input_image image_url must be valid
+ * base64"). Turns start with text alone, so it's one Codex sends again each time.
+ */
+const BAD_PICTURE = /input_image|image_url|image data/i;
+
+/**
  * Speaks the Codex app-server protocol (JSON lines over stdio) to the user's own Codex CLI,
  * which keeps its own login. One process serves every Codex task; events are routed by thread.
  */
@@ -280,10 +286,11 @@ export class CodexRunner implements AgentRunner {
             const turn = (params.turn ?? {}) as { id?: string; status?: string; error?: { message?: string } | null };
             if (turnId && turn.id && turn.id !== turnId) return;
             const status = turn.status === "completed" ? "completed" : turn.status === "interrupted" ? "interrupted" : "failed";
+            const error = turn.error?.message ?? "Codex could not finish this turn.";
             finish({
               status,
               sessionId: thread,
-              ...(status === "failed" ? { error: turn.error?.message ?? "Codex could not finish this turn." } : {}),
+              ...(status === "failed" ? { error, ...(BAD_PICTURE.test(error) ? { broken: true } : {}) } : {}),
             });
           }
         },
