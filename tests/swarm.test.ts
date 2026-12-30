@@ -7,6 +7,7 @@ import { startSwarm } from "../src/discord/commands.js";
 import { Prompts } from "../src/discord/prompts.js";
 import { leadNote, Swarms } from "../src/discord/swarm.js";
 import type { AgentHost, HostTurn } from "../src/hosts/types.js";
+import type { Usage } from "../src/agents/types.js";
 import { Router } from "../src/router.js";
 import { Store } from "../src/store.js";
 
@@ -131,7 +132,8 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
       projects: async () => projects,
       inProject: () => undefined,
       models: async () => [],
-      usage: async () => undefined,
+      usage: async () => undefined as Usage | undefined,
+      machine: async () => undefined as string | undefined,
       createProject: async (name: string) => (projects.push(name), name),
       cloneProject: async (repo: string) => {
         clones.push(repo);
@@ -144,10 +146,10 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
         turns.push(turn);
         return new Promise((resolve) => finish.push(() => resolve({ status: "completed", sessionId: "s" })));
       },
-    } as unknown as AgentHost;
+    };
     const access = new Access(() => owner, store);
     const aliases = new Aliases(store, () => Object.values(ROLES).find((role) => role.botId === id)!.name);
-    const router = new Router(store, host, new Prompts(), access, () => `<@${id}>`, aliases);
+    const router = new Router(store, host as unknown as AgentHost, new Prompts(), access, () => `<@${id}>`, aliases);
     const github = {
       repos: new Map([["web", "nova/web"]]),
       published: [] as string[],
@@ -174,7 +176,7 @@ function server({ answersMs = 200, copyMs = 100 } = {}) {
       { answersMs, copyMs, inviteMs: 60, retryMs: 10 },
     );
     bots.push({ id, swarms });
-    return { id, store, access, aliases, router, swarms, turns, finish, clones, github, slowClone: (wait: () => Promise<void>) => void (cloning = wait) };
+    return { id, store, host, access, aliases, router, swarms, turns, finish, clones, github, slowClone: (wait: () => Promise<void>) => void (cloning = wait) };
   }
   const amy = bot("901", AMY, ["11", "12"], ["api", "web"]);
   const nic = bot("902", NIC, ["21", "22"], ["web"]);
@@ -527,6 +529,39 @@ test("the lead is told who is in, who isn't and why", () => {
   assert.doesNotMatch(note, /@bubby/, "an @ would start it");
   assert.doesNotMatch(note, /belong to/, "no owners to ask, no line about them");
   assert.match(leadNote([{ name: "nic-codex", in: true }], [], ["Nic"]), /belong to Nic\. Only an owner can switch their agent to a stronger model/);
+});
+
+test("the lead hears each agent's model, usage and strengths, and what each machine has", async () => {
+  const s = server();
+  s.amy.host.machine = async () => "Apple M4, 16 GB memory; has Unity 6000.7.1f1";
+  s.nic.host.machine = async () => "Intel i9, 32 GB memory; has Unity 6000.7.0f1 and Blender 4.5.18";
+  s.nic.host.usage = async () => ({ windows: [{ label: "5-hour", usedPercent: 40 }] });
+  s.nic.store.saveAgent({ ...s.nic.store.agent("codex")!, model: "gpt-6.3-astra" });
+  s.nic.store.setAgentStrengths("claude", "good at tests");
+  s.amy.store.setAgentStrengths("codex", "good at plans");
+  await s.open();
+  await s.say(AMY, "web");
+  await s.say(AMY, "Build a game");
+  const who = s.from("901").find((content) => content.includes("Who's in"))!;
+  assert.match(who, /✅ @amy-codex · leads · good at plans/);
+  assert.match(who, /✅ @nic-codex · gpt-6\.3-astra · 60% usage left · good at 3D, modeling and visuals/);
+  assert.match(who, /✅ @nic-claude · 60% usage left · good at tests/);
+  const prompt = s.amy.turns[0]!.prompt;
+  assert.match(prompt, /You: good at plans\./);
+  assert.match(prompt, /@amy-claude, @amy-codex: Apple M4, 16 GB memory; has Unity 6000\.7\.1f1\./);
+  assert.match(prompt, /@nic-claude, @nic-codex: Intel i9, 32 GB memory; has Unity 6000\.7\.0f1 and Blender 4\.5\.18\./);
+  assert.match(prompt, /Use versions that every machine working with them has/);
+});
+
+test("a bot whose agents aren't open to someone doesn't tell them about its machine", async () => {
+  const s = server();
+  s.nic.access.audience = "me";
+  s.nic.host.machine = async () => "Intel i9";
+  await s.open();
+  await s.say(AMY, "web");
+  await s.say(AMY, "Build a game");
+  assert.ok(s.from("902").some((content) => content.includes("not open to you")));
+  assert.ok(!s.from("902").some((content) => content.includes("Intel")));
 });
 
 test("a goal that's only a file starts the swarm, and files sent during the roll call come along", async () => {

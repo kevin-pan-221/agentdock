@@ -154,6 +154,16 @@ export class Store {
     else this.deleteSetting(`effort:${agentId}`);
   }
 
+  /** What the owner says this agent is good at; undefined when they haven't. */
+  agentStrengths(agentId: string): string | undefined {
+    return this.setting(`strengths:${agentId}`);
+  }
+
+  setAgentStrengths(agentId: string, strengths: string) {
+    if (strengths) this.setSetting(`strengths:${agentId}`, strengths);
+    else this.deleteSetting(`strengths:${agentId}`);
+  }
+
   setSetting(key: string, value: string) {
     this.db
       .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")

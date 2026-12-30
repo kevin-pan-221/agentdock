@@ -29,6 +29,8 @@ export interface AgentHost {
   createProject(name: string): Promise<string>;
   /** Copies a GitHub repo ("owner/name" or its link) into the projects folder; rejects with why it can't. */
   cloneProject(spec: string): Promise<string>;
+  /** Its chip, memory, system and apps, in a line for other people's agents to read. */
+  machine?(): Promise<string>;
   /** undefined when the agent's CLI doesn't report usage. */
   usage(provider: Provider): Promise<Usage | undefined>;
   /** Saves files people attached into the project, returning their paths relative to it. */

@@ -100,6 +100,70 @@ test("ClaudeRunner takes messages while it works, and a turn ends only once they
   assert.equal(await steer!("too late"), false, "it queues for the next turn instead");
 });
 
+/** Claude Code with something in the background: starts it, says so, then answers AgentDock's question with each of `answers`. */
+function background(answers: string[], after?: { says: string }, quietMs = 20) {
+  const asked: string[] = [];
+  const runner = new ClaudeRunner(
+    undefined,
+    ({ prompt, options }) =>
+      (async function* () {
+        const input = prompt[Symbol.asyncIterator]();
+        const says = (text: string) => fake({ type: "stream_event", parent_tool_use_id: null, session_id: "s1", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+        const done = fake({ type: "result", subtype: "success", is_error: false, result: "", session_id: "s1" });
+        const tasks = (...descriptions: string[]) => fake({ type: "system", subtype: "background_tasks_changed", session_id: "s1", tasks: [...descriptions.map((description) => ({ description })), { description: "a watcher", ambient: true }] });
+        await input.next();
+        yield tasks("Run the checks");
+        yield says("Waiting for the checks.");
+        yield done;
+        for (const answer of answers) {
+          const { value } = await input.next();
+          asked.push(value!.message.content as string);
+          yield fake({ ...value!, isReplay: true, session_id: "s1" });
+          yield says(answer);
+          yield done;
+        }
+        yield tasks();
+        if (after) {
+          yield says(after.says);
+          yield done;
+        }
+        await new Promise((_, reject) => options!.abortController!.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+      })(),
+    quietMs,
+  );
+  const { log, handlers } = recorder();
+  return { asked, log, run: (signal = new AbortController().signal) => runner.runTurn({ sessionId: null, cwd: "/tmp", prompt: "go", handlers, signal }) };
+}
+
+test("ClaudeRunner keeps the turn open for background work the agent waits for", async () => {
+  const waits = background(["WAIT."], { says: " They pass." });
+  assert.equal((await waits.run()).status, "completed");
+  assert.match(waits.asked[0]!, /Run the checks/);
+  assert.doesNotMatch(waits.asked[0]!, /a watcher/, "not work");
+  assert.equal(waits.log.text, "Waiting for the checks. They pass.", "the question and its answer stay out of the thread");
+  assert.deepEqual(waits.log.activity, ["Waiting for Run the checks"]);
+
+  const silent = background(["WAIT"]);
+  assert.equal((await silent.run()).status, "completed", "nothing came once it was over");
+});
+
+test("ClaudeRunner ends a turn whose background work nobody waits for, and keeps what it says instead of an answer", async () => {
+  const server = background(["Done"]);
+  assert.equal((await server.run()).status, "completed");
+  assert.equal(server.log.text, "Waiting for the checks.");
+
+  const chatty = background(["It's a dev server.", "Still a dev server."]);
+  assert.equal((await chatty.run()).status, "completed", "asked twice at most");
+  assert.equal(chatty.log.text, "Waiting for the checks.\n\nIt's a dev server.\n\nStill a dev server.");
+});
+
+test("stopping a turn that waits for background work stops it", async () => {
+  const stop = new AbortController();
+  const waits = background(["WAIT"], undefined, 60_000);
+  setTimeout(() => stop.abort(), 20);
+  assert.equal((await waits.run(stop.signal)).status, "interrupted");
+});
+
 test("CodexRunner runs a turn over the app-server protocol", async () => {
   const script = fileURLToPath(new URL("./fixtures/fake-codex.mjs", import.meta.url));
   const runner = new CodexRunner(new CodexAppServer(process.execPath, [script]), undefined);

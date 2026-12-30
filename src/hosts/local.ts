@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { githubRepo, trackChanges } from "../changes.js";
 import { NO_DIRECTORY } from "../directories.js";
 import { readShared, saveAttachments, type Attachment } from "../files.js";
+import { describeMachine } from "../machine.js";
 import type { Projects } from "../projects.js";
 import type { AgentHost, HostTurn } from "./types.js";
 
@@ -106,6 +107,10 @@ export class LocalHost implements AgentHost {
 
   async models(provider: Provider): Promise<ModelOption[]> {
     return (await this.runners[provider]?.models?.()) ?? [];
+  }
+
+  machine(): Promise<string> {
+    return describeMachine();
   }
 
   async usage(provider: Provider): Promise<Usage | undefined> {

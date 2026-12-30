@@ -35,6 +35,14 @@ function messageStream() {
   };
 }
 
+/**
+ * Asked when a turn would end with something still running in the background. It stops with the
+ * turn, so a check the agent meant to hear back from would be lost with its work; a dev server
+ * needn't hold the turn open. Only the agent knows which it is.
+ */
+const stillRunning = (tasks: string[]) =>
+  `(AgentDock: your turn is about to end, and that stops what you left running in the background: ${clip(tasks.join("; "), 300)}. Is your work waiting for it? Answer with one word and no tools: WAIT to keep the turn open until it finishes, or DONE to end now.)`;
+
 /** The SDK, loaded when first needed, and the user's own `claude` for it to drive, looked up each time since it can move. */
 export interface ClaudeInstall {
   load: () => Promise<Pick<ClaudeSdk, "query">>;
@@ -62,6 +70,8 @@ export class ClaudeRunner implements AgentRunner {
     private readonly model: string | undefined,
     /** Tests pass a stand-in for the SDK's `query`. */
     private readonly source: ClaudeInstall | QueryFn,
+    /** How long a turn that waited stays open once its background work is over, for Claude Code to go on with it. */
+    private readonly quietMs = 30_000,
   ) {}
 
   private query(params: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }): AsyncIterable<SDKMessage> {
@@ -135,6 +145,28 @@ export class ClaudeRunner implements AgentRunner {
     /** What was added since, until Claude Code has read it. */
     const unread = new Set<string>();
     let over = false;
+    /** What runs in the background, as Claude Code last listed it. */
+    let running: string[] = [];
+    /** The latest `stillRunning`, and what was said since it was read; its answer isn't for the thread. */
+    let question: string | undefined;
+    let answer: string | undefined;
+    /** Questions answered with something else. */
+    let unanswered = 0;
+    /** It said WAIT and hasn't gone on yet. If nothing comes after its background work ends, the turn is over. */
+    let waiting = false;
+    let quiet: NodeJS.Timeout | undefined;
+    let ended = false;
+    const waitedOut = () => {
+      clearTimeout(quiet);
+      quiet = setTimeout(() => {
+        ended = true;
+        abortController.abort();
+      }, this.quietMs);
+    };
+    const passOn = () => {
+      if (answer) handlers.onText(`\n\n${answer}`);
+      answer = undefined;
+    };
 
     const canUseTool: CanUseTool = async (toolName, input, { signal: toolSignal, suggestions, decisionReason }) => {
       if (toolName === "AskUserQuestion") return answerQuestions(input, (questions) => handlers.ask(questions, toolSignal));
@@ -173,7 +205,12 @@ export class ClaudeRunner implements AgentRunner {
       });
       for await (const message of messages) {
         if ("session_id" in message && typeof message.session_id === "string") session = message.session_id;
-        if (message.type === "system" && message.subtype === "init") handlers.onModel?.(message.model);
+        if (message.type === "system" && message.subtype === "init") {
+          handlers.onModel?.(message.model);
+          // It goes on, so it isn't quiet, however long its first words take.
+          waiting = false;
+          clearTimeout(quiet);
+        }
         if (message.type === "user" && "isReplay" in message) {
           // Offered only once this Claude Code has shown it repeats what it reads: without that, a turn couldn't tell when to end.
           if (message.uuid === first)
@@ -183,10 +220,19 @@ export class ClaudeRunner implements AgentRunner {
               return true;
             });
           else if (message.uuid) unread.delete(message.uuid);
+          if (message.uuid && message.uuid === question) answer = "";
+        } else if (message.type === "system" && message.subtype === "background_tasks_changed") {
+          running = message.tasks.filter((task) => !task.ambient).map((task) => task.description);
+          if (waiting && !running.length) waitedOut();
         } else if (message.type === "stream_event" && message.parent_tool_use_id === null) {
+          waiting = false;
+          clearTimeout(quiet);
           const event = message.event;
-          if (event.type === "content_block_delta" && event.delta.type === "text_delta") handlers.onText(event.delta.text);
+          if (event.type !== "content_block_delta" || event.delta.type !== "text_delta") continue;
+          if (answer === undefined) handlers.onText(event.delta.text);
+          else answer += event.delta.text;
         } else if (message.type === "assistant" && message.parent_tool_use_id === null) {
+          if (message.message.content.some((block) => block.type === "tool_use")) passOn();
           for (const block of message.message.content) {
             if (block.type === "tool_use") toolNames.set(block.id, block.name);
             if (block.type === "tool_use" && block.name !== "AskUserQuestion")
@@ -202,23 +248,42 @@ export class ClaudeRunner implements AgentRunner {
         } else if (message.type === "result") {
           if (signal.aborted) return { status: "interrupted", sessionId: session };
           if (message.subtype === "success" && !message.is_error) {
-            if (!unread.size) return { status: "completed", sessionId: session };
-            // Something was added just as it finished: Claude Code goes on with that, and ends again.
-            handlers.onText("\n\n");
+            const said = /^\W*(wait|done)\W*$/i.exec(answer ?? "")?.[1]?.toLowerCase();
+            if (said) answer = undefined;
+            else if (answer !== undefined) {
+              unanswered++;
+              passOn();
+            }
+            if (unread.size) {
+              // Something was added just as it finished: Claude Code goes on with that, and ends again.
+              handlers.onText("\n\n");
+              continue;
+            }
+            if (said === "wait") {
+              waiting = true;
+              handlers.onActivity(`Waiting for ${clip(running.join("; "), 150) || "background work"}`);
+              if (!running.length) waitedOut();
+              continue;
+            }
+            if (said === "done" || !running.length || unanswered > 1) return { status: "completed", sessionId: session };
+            question = input.send(stillRunning(running));
+            unread.add(question);
             continue;
           }
           const error = message.subtype === "success" ? message.result : message.errors.join("\n");
           return { status: "failed", sessionId: session, error: explainError(error || message.subtype, typeof this.source === "function" ? undefined : this.source.executable()) };
         }
       }
-      return signal.aborted
-        ? { status: "interrupted", sessionId: session }
-        : { status: "failed", sessionId: session, error: "Claude Code ended without a result." };
+      if (signal.aborted) return { status: "interrupted", sessionId: session };
+      if (ended) return { status: "completed", sessionId: session };
+      return { status: "failed", sessionId: session, error: "Claude Code ended without a result." };
     } catch (cause) {
       if (signal.aborted) return { status: "interrupted", sessionId: session };
+      if (ended) return { status: "completed", sessionId: session };
       return { status: "failed", sessionId: session, error: cause instanceof Error ? cause.message : String(cause) };
     } finally {
       over = true;
+      clearTimeout(quiet);
       input.end();
       signal.removeEventListener("abort", abort);
     }

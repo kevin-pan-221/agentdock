@@ -3,18 +3,24 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  LabelBuilder,
   MessageFlags,
+  ModalBuilder,
   RoleSelectMenuBuilder,
   StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
   UserSelectMenuBuilder,
   type ChatInputCommandInteraction,
   type Interaction,
   type Message,
   type MessageActionRowComponentBuilder,
   type MessageComponentInteraction,
+  type ModalSubmitInteraction,
 } from "discord.js";
 import type { Audience } from "../access.js";
 import { EFFORTS, HAS_EFFORT, LEVEL_NAMES, LEVELS, type Level, type ModelOption, type Usage } from "../agents/types.js";
+import { cleanStrengths, STRENGTHS_MAX, usualStrengths } from "../agents/strengths.js";
 import { SCREENSHOTS_SETTING, type Agent } from "../store.js";
 import { agentNames, type CommandContext } from "./commands.js";
 
@@ -68,10 +74,26 @@ export class AgentsPanel {
     await message.reply({ content: "-# Opens just for you.", components: [row(button)], allowedMentions: NONE }).catch(() => {});
   }
 
-  /** Handles the panel's menus and buttons; false when the interaction isn't one of them. */
+  /** Handles the panel's menus, buttons and form; false when the interaction isn't one of them. */
   async handle(interaction: Interaction): Promise<boolean> {
+    if (interaction.isModalSubmit() && interaction.customId.startsWith("panel:strengths:")) return this.saveStrengths(interaction);
     if (!interaction.isMessageComponent() || !interaction.customId.startsWith("panel:")) return false;
     return this.handleComponent(interaction);
+  }
+
+  /** The form behind an agent's "Good at…" button. */
+  private async saveStrengths(interaction: ModalSubmitInteraction): Promise<boolean> {
+    const { store, access } = this.context;
+    const agent = store.agent(interaction.customId.split(":")[2] ?? "");
+    if (!agent || !access.isOwner(interaction.user.id)) {
+      await interaction.reply({ content: agent ? "Only the bot's owner can change its settings." : "That agent isn't set up on this bot any more.", flags: MessageFlags.Ephemeral });
+      return true;
+    }
+    const strengths = cleanStrengths(interaction.fields.getTextInputValue("strengths"));
+    store.setAgentStrengths(agent.id, strengths);
+    await interaction.deferUpdate();
+    await interaction.editReply({ ...(await this.agentView(agent, strengths ? "Leads read that when they split work." : "Leads go by what its model is known for.")), allowedMentions: NONE });
+    return true;
   }
 
   private async handleComponent(interaction: MessageComponentInteraction): Promise<boolean> {
@@ -124,6 +146,12 @@ export class AgentsPanel {
       const agent = id ? store.agent(id) : undefined;
       if (!agent) {
         await interaction.reply({ content: "That agent isn't set up on this bot any more.", flags: MessageFlags.Ephemeral });
+        return true;
+      }
+      if (action === "strengths" && interaction.isButton()) {
+        const input = new TextInputBuilder().setCustomId("strengths").setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(STRENGTHS_MAX).setPlaceholder(usualStrengths(agent.provider, router.modelName(agent)) ?? "good at 3D and UI, slow at tests").setValue(store.agentStrengths(agent.id) ?? "");
+        const label = new LabelBuilder().setLabel("Good at, and not").setDescription("The agent that leads a swarm reads this. Empty goes back to the default.").setTextInputComponent(input);
+        await interaction.showModal(new ModalBuilder().setCustomId(`panel:strengths:${agent.id}`).setTitle(agent.name.slice(0, 45)).addLabelComponents(label));
         return true;
       }
       let note: string | undefined;
@@ -270,7 +298,7 @@ export class AgentsPanel {
     if (agent.model && !options.some((option) => option.value === agent.model)) options.push({ label: agent.model, value: agent.model, description: "Current" });
     const isDefault = defaultAgent(store.setting("defaultAgent"), store.agents())?.id === agent.id;
     return {
-      content: [router.agentStatus(agent), ...(note ? ["", `-# ${note}`] : [])].join("\n").slice(0, 1900),
+      content: [router.agentStatus(agent), `**For leads:** ${router.strengths(agent) ?? "nothing said about what it's good at"}`, ...(note ? ["", `-# ${note}`] : [])].join("\n").slice(0, 1900),
       components: [
         row(
           new StringSelectMenuBuilder()
@@ -299,6 +327,7 @@ export class AgentsPanel {
           ...(HAS_EFFORT.includes(agent.provider)
             ? [new ButtonBuilder().setCustomId(`panel:effort:${agent.id}`).setLabel(`Effort: ${store.agentEffort(agent.id) ?? "default"}`).setStyle(ButtonStyle.Secondary)]
             : []),
+          new ButtonBuilder().setCustomId(`panel:strengths:${agent.id}`).setLabel("Good at…").setStyle(ButtonStyle.Secondary),
         ),
       ],
     };

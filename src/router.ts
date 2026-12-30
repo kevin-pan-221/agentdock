@@ -23,6 +23,7 @@ export interface Requester {
   /** What they said right after it, already part of the request's text: any files come along. */
   also?: Message[];
 }
+import { usualStrengths } from "./agents/strengths.js";
 import { clip, LEVEL_NAMES, PROVIDERS, type Level } from "./agents/types.js";
 import { isAliasName, type Aliases } from "./discord/aliases.js";
 import { threadTitle } from "./discord/mentions.js";
@@ -643,6 +644,38 @@ export class Router {
     const host = this.host;
     if (!host?.online) throw new Error("its machine is offline");
     return host.usage(agent.provider);
+  }
+
+  /** What this machine has, for whoever splits work between machines; undefined when it can't say. */
+  async machine(): Promise<string | undefined> {
+    return this.host?.online ? this.host.machine?.().catch(() => undefined) : undefined;
+  }
+
+  /** What an agent is good at: its owner's words, else what its model is known for. */
+  strengths(agent: Agent): string | undefined {
+    return this.store.agentStrengths(agent.id) ?? usualStrengths(agent.provider, this.modelName(agent));
+  }
+
+  /**
+   * An agent for whoever gives it work: its model, how much usage is left and what it's good at.
+   * Asks its CLI, as its owner may have changed the model since; what takes longer than `waitMs`
+   * goes by what's known.
+   */
+  async profile(agent: Agent, waitMs = 6_000): Promise<string[]> {
+    let left: string | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.all([
+        this.listModels(agent).catch(() => {}),
+        this.usage(agent).then(
+          (usage) => void (left = usageLeft(usage, this.modelName(agent))),
+          () => {},
+        ),
+      ]),
+      new Promise((resolve) => (timer = setTimeout(resolve, waitMs))),
+    ]);
+    clearTimeout(timer);
+    return [this.modelName(agent), left, this.strengths(agent)].filter((part) => part !== undefined);
   }
 
   /** One agent at a glance: where it runs, its settings, and what it's doing. */
@@ -1888,6 +1921,7 @@ export class Router {
     const origin = waiting.find((ping) => ping.origin)?.origin;
     const text = [
       `${stopped?.why ?? `A person put you in charge instead of ${old.name}.`} You lead this thread now: the other agents report to you, so don't report to ${old.name}. Check where the work stands, keep the others busy, and carry on with the goal.`,
+      ...(this.store.setting(`roll:${id}`) ? [`When the swarm started: ${this.store.setting(`roll:${id}`)}`] : []),
       ...(origin ? [`The person's request it was working on:\n${handed(origin.text)}`] : []),
       ...waiting.map((ping) => `${ping.system ? "AgentDock" : (ping.from ?? "The person")} sent ${old.name} this, still to be dealt with:\n${handed(ping.text)}`),
     ].join("\n\n");
@@ -2272,6 +2306,7 @@ export function autoApproves(level: Level, request: Pick<ApprovalRequest, "kind"
 export function describeStep(summary: string): string {
   const step = summary.trim();
   if (/^(using|calling) /i.test(step)) return "using a tool";
+  if (/^waiting for /i.test(step)) return "waiting for something it left running";
   if (/search(ing)? the web|web ?search|fetch|https?:\/\//i.test(step)) return "looking something up online";
   if (/^(edit|write|multiedit|notebookedit|editing|change|apply|delete |move )/i.test(step)) return "editing files";
   if (/^(read|view|open|cat|head|tail|less)\b|view_file|read_file/i.test(step)) return "reading files";
@@ -2283,6 +2318,19 @@ export function describeStep(summary: string): string {
 
 function tagIds(forum: ForumChannel, names: string[]): string[] {
   return forum.availableTags.filter((tag) => names.includes(tag.name)).map((tag) => tag.id);
+}
+
+/** The usage an agent has left in its tightest limit, and when it's back if that's little. */
+export function usageLeft(usage: Usage | undefined, model = "", now = Date.now()): string | undefined {
+  // Some limits are for one model only: "Weekly (Opus)".
+  const limits = (usage?.windows ?? []).filter(({ label, resetsAt }) => {
+    const only = /\((.+)\)$/.exec(label)?.[1];
+    return (!only || model.toLowerCase().includes(only.toLowerCase())) && !(resetsAt && resetsAt <= now);
+  });
+  const tightest = limits.sort((a, b) => b.usedPercent - a.usedPercent)[0];
+  if (!tightest) return undefined;
+  const left = Math.round(100 - Math.max(0, Math.min(100, tightest.usedPercent)));
+  return `${left}% usage left${left <= 30 && tightest.resetsAt ? ` for ${formatDuration(tightest.resetsAt - now)}` : ""}`;
 }
 
 export function formatDuration(ms: number): string {
