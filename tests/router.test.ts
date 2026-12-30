@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { Collection, type Message } from "discord.js";
 import { Prompts } from "../src/discord/prompts.js";
-import { agentLabel, autoApproves, labelledFor, describeStep, FINALIZE, HOLD_REPORTS_MS, otherAgentBots, Router, untilStopped } from "../src/router.js";
+import { agentLabel, autoApproves, labelledFor, describeStep, FINALIZE, otherAgentBots, Router, untilStopped } from "../src/router.js";
 import type { Agent } from "../src/store.js";
 import { amysCodex, harness, type Card } from "./harness.js";
 
@@ -984,7 +984,7 @@ test("a helper that never answers a brief: a note in the thread, and the lead he
   assert.ok(h.logged.some(({ event, fields }) => event === "check-in" && fields.state === "silent"));
 });
 
-test("a lead hears other people's agents' done reports together, and a silent one doesn't hold the rest", async () => {
+test("a lead hears each report from other people's agents at once, mid-task too, and a silent one is chased", async () => {
   const pair = (firstMs: number) => {
     const h = withHelper(firstMs);
     const bot = (id: string, username: string) => [id, { id, user: { bot: true, username }, roles: { cache: new Collection() } }] as const;
@@ -1019,11 +1019,15 @@ test("a lead hears other people's agents' done reports together, and a silent on
   both.finishers[0]!({ status: "completed", sessionId: "s" });
   await both.wait();
   await report(both, "777", "lee-agents", "done: store on b/S1");
-  assert.equal(both.turns.length, 1, "held while rob-agents still works");
-  assert.ok(both.logged.some((entry) => entry.event === "held"));
+  assert.equal(both.turns.length, 2, "though rob-agents still works");
+  assert.match(both.turns[1]!.prompt, /store on b\/S1/);
+  const steered: string[] = [];
+  both.turns[1]!.handlers.steerable?.(async (text) => (steered.push(text), true));
+  await report(both, "778", "rob-agents", "which port should the UI use?");
+  assert.deepEqual(steered, [], "a question waits, as this turn's reply wouldn't answer it");
   await report(both, "778", "rob-agents", "done: UI on b/U1");
-  assert.equal(both.turns.length, 2, "the last report brings the held one");
-  assert.match(both.turns[1]!.prompt, /store on b\/S1[\s\S]*UI on b\/U1/);
+  assert.match(steered.join(), /rob-agents[^:]* adds, while you work:\) done: UI on b\/U1/);
+  assert.equal(both.turns.length, 2, "one turn takes both");
 
   const quiet = pair(0);
   await quiet.ping("amy", "build the shop");
@@ -1036,7 +1040,7 @@ test("a lead hears other people's agents' done reports together, and a silent on
   quiet.finishers[1]!({ status: "completed", sessionId: "s" });
   await quiet.wait();
   await report(quiet, "778", "rob-agents", "done: UI on b/U1");
-  assert.equal(quiet.turns.length, 3, "a helper gone silent doesn't hold the others' reports");
+  assert.equal(quiet.turns.length, 3);
   assert.match(quiet.turns[2]!.prompt, /UI on b\/U1/);
 });
 
@@ -1326,74 +1330,54 @@ test("agents handed work in one reply each get a worktree and work at once; one 
 
   h.finishers[claudeTurn]!({ status: "completed", sessionId: "s2" });
   await h.settle();
-  assert.equal(h.turns.length, 3, "the lead hears once Antigravity reports too");
+  assert.equal(h.turns[3]?.project, "api", "the lead stays in the thread's folder");
+  const steered: string[] = [];
+  h.turns[3]!.handlers.steerable?.(async (text) => (steered.push(text), true));
   h.finishers[3 - claudeTurn]!({ status: "completed", sessionId: "s3" });
   await h.settle();
-  assert.equal(h.turns[3]?.project, "api", "the lead stays in the thread's folder");
-  assert.match(h.turns[3]!.prompt, /UI done\.[\s\S]*API done on its branch|API done on its branch[\s\S]*UI done\./, "both reports in one turn");
+  assert.equal(h.turns.length, 4);
+  assert.match(`${h.turns[3]!.prompt}${steered.join()}`, /UI done\.[\s\S]*API done on its branch|API done on its branch[\s\S]*UI done\./, "both reports in one turn");
   h.finishers[3]!({ status: "completed", sessionId: "s1" });
   await h.settle();
   assert.equal(h.turns[4]?.provider, "claude");
   assert.equal(h.turns[4]?.project, `api@${h.thread.id}-claude`, "a helper keeps its worktree, where its session is");
 });
 
-test("an idle lead hears helpers' done reports together, but at once when one is stuck or a person speaks", async () => {
-  const team = (says: string[]) => {
+test("a lead hears a helper's report at once: idle, it starts on it; working, it gets it mid-task, or next if it can't", async () => {
+  for (const accepts of [true, false]) {
     const h = harness(["api"], { worktrees: true });
     h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
     h.store.saveAgent({ id: "antigravity", ownerId: "amy", provider: "antigravity", name: "Antigravity", model: null });
     h.store.saveSession({ threadId: h.thread.id, agentId: "codex", project: "api", sessionId: null, status: "done", seenMessageId: null });
-    h.says.push("@Claude Code take the API, @Antigravity take the UI.", ...says);
-    return h;
-  };
-  const started = async (h: ReturnType<typeof team>) => {
+    const helpers = { claude: "API done.", antigravity: "UI done." } as const;
+    h.says.push("@Claude Code take the API, @Antigravity take the UI.", "", "");
     await h.ping("amy", "build the feature");
     await h.settle();
     h.finishers[0]!({ status: "completed", sessionId: "s1" });
     await h.settle();
-    return h.turns.findIndex((turn) => turn.provider === "claude");
-  };
+    const finish = async (id: keyof typeof helpers) => {
+      const at = h.turns.findIndex((turn) => turn.provider === id);
+      h.turns[at]!.handlers.onText(helpers[id]);
+      h.finishers[at]!({ status: "completed", sessionId: `s-${id}` });
+      await h.settle();
+    };
 
-  mock.timers.enable({ apis: ["setTimeout"] });
-  try {
-    const waiting = team(["UI still going", "API done."]);
-    const claude = await started(waiting);
-    waiting.finishers[claude]!({ status: "completed", sessionId: "s2" });
-    await waiting.settle();
-    assert.equal(waiting.turns.length, 3);
-    assert.ok(waiting.logged.some((entry) => entry.event === "held"));
-    mock.timers.tick(HOLD_REPORTS_MS);
-    await waiting.settle();
-    assert.equal(waiting.turns[3]?.provider, "codex", "a helper that takes long doesn't keep the rest from the lead for good");
-    assert.match(waiting.turns[3]!.prompt, /API done\./);
-
-    const stopped = team(["UI going", "API done."]);
-    stopped.finishers[await started(stopped)]!({ status: "completed", sessionId: "s2" });
-    await stopped.settle();
-    await stopped.ping("amy", "stop");
-    await stopped.settle();
-    mock.timers.tick(HOLD_REPORTS_MS);
-    await stopped.settle();
-    assert.ok(!stopped.turns.slice(3).some((turn) => turn.provider === "codex"), "a stopped lead isn't woken by what was held");
-  } finally {
-    mock.timers.reset();
+    await finish("claude");
+    assert.equal(h.turns[3]?.provider, "codex", "though Antigravity still works");
+    assert.match(h.turns[3]!.prompt, /API done\./);
+    const steered: string[] = [];
+    h.turns[3]!.handlers.steerable?.(async (text) => (steered.push(text), accepts));
+    await finish("antigravity");
+    assert.match(steered.join(), /Antigravity[^:]* adds, while you work:\) UI done\./);
+    assert.equal(h.logged.some(({ event, fields }) => event === "steered" && fields.report), accepts);
+    h.finishers[3]!({ status: "completed", sessionId: "s1" });
+    await h.settle();
+    assert.equal(h.turns.length, accepts ? 4 : 5, "it hears it once");
+    if (!accepts) assert.match(h.turns[4]!.prompt, /UI done\./);
   }
-
-  const stuck = team(["UI going", "Blocked on the schema: which table holds orders?"]);
-  stuck.finishers[await started(stuck)]!({ status: "completed", sessionId: "s2" });
-  await stuck.settle();
-  assert.equal(stuck.turns[3]?.provider, "codex", "a stuck helper reaches the lead at once");
-
-  const asked = team(["UI going", "API done."]);
-  asked.finishers[await started(asked)]!({ status: "completed", sessionId: "s2" });
-  await asked.settle();
-  assert.equal(asked.turns.length, 3);
-  await asked.ping("amy", "how's it going?");
-  await asked.settle();
-  assert.match(asked.turns[3]!.prompt, /API done\.[\s\S]*how's it going\?/, "a person's word brings what was held with it");
 });
 
-test("/finalize gives the lead the finalize brief with what was held, and from then on it hears each report at once", async () => {
+test("/finalize gives the lead the finalize brief, and only from someone who may use it", async () => {
   const team = () => {
     const h = harness(["api"], { worktrees: true });
     h.store.saveAgent({ id: "claude", ownerId: "amy", provider: "claude", name: "Claude Code", model: null });
@@ -1420,24 +1404,11 @@ test("/finalize gives the lead the finalize brief with what was held, and from t
     return lead;
   };
 
-  const held = team();
-  held.finishers[await started(held)]!({ status: "completed", sessionId: "s2" });
-  await held.settle();
-  assert.equal(held.turns.length, 3, "held while Antigravity works");
-  assert.equal((await finalize(held)).id, "codex", "the agent the thread answers with leads it");
-  assert.equal(held.turns[3]?.provider, "codex");
-  assert.ok(held.turns[3]!.prompt.includes(FINALIZE));
-  assert.match(held.turns[3]!.prompt, /API done\./, "with the report that was held");
-
-  const early = team();
-  const claude = await started(early);
-  await finalize(early);
-  early.finishers[3]!({ status: "completed", sessionId: "s1" });
-  await early.settle();
-  early.finishers[claude]!({ status: "completed", sessionId: "s2" });
-  await early.settle();
-  assert.equal(early.turns[4]?.provider, "codex", "a report reaches a finalizing lead at once, though Antigravity still works");
-  assert.match(early.turns[4]!.prompt, /API done\./);
+  const h = team();
+  await started(h);
+  assert.equal((await finalize(h)).id, "codex", "the agent the thread answers with leads it");
+  assert.equal(h.turns[3]?.provider, "codex");
+  assert.ok(h.turns[3]!.prompt.includes(FINALIZE));
 
   const shut = team();
   await started(shut);

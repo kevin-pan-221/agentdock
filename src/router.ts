@@ -61,8 +61,6 @@ const FILE_MESSAGES = 10;
 const UNKNOWN_MODEL = "default model";
 /** A follow-up this soon after a turn starts, before any step, restarts the turn with both messages. */
 const RESTART_WITHIN_MS = 20_000;
-/** How long a lead's helpers' "done" reports wait for the rest of its helpers before it hears them anyway. */
-export const HOLD_REPORTS_MS = 2 * 60_000;
 /** What `/finalize` tells a thread's lead. */
 export const FINALIZE =
   "(AgentDock: finalize. Get to a usable version of this as soon as you can. Stop adding: no new features or parts. " +
@@ -74,8 +72,6 @@ export const FINALIZE =
 /** Ends the request of an agent whose session broke, so its new one goes on rather than starting over. */
 const LOST_SESSION =
   "(AgentDock: your earlier session in this thread was lost, so you don't remember it. What you did is in the messages above and in your working directory: check both, and go on from there.)";
-/** A report that needs the lead now rather than with the others. */
-const UNSETTLED = /\b(blocked|looks wrong|ran out|couldn'?t|can'?t|failed|question)\b/i;
 /** A thread's worktree unused this long is removed, if nothing in it is uncommitted. */
 const WORKTREE_IDLE_MS = 3 * 24 * 60 * 60_000;
 /** Past this, whoever asked gets pinged when the agent finishes, so they can walk away. */
@@ -138,6 +134,8 @@ interface WaitingForProject {
   parts?: QueuedPart[];
   /** From AgentDock itself (a check-in on a helper), not from a person or an agent. */
   system?: boolean;
+  /** An agent on this bot reporting on work it was handed, which needs no answer. */
+  report?: boolean;
   /** The directory the request named up front (`dir:web`, `repo:owner/web`), for a thread that has none yet. */
   directory?: string;
   /** Messages whose words this request already carries (the rest of a report, a lead's reply), kept out of its background. */
@@ -255,7 +253,7 @@ export class Router {
   private readonly briefs: Briefs;
   /** Set while the bot shuts down, which ends turns without anyone having stopped them. */
   private closing = false;
-  /** Helpers' reports kept from an idle lead until the rest of its helpers report, by thread and lead. */
+  /** What agents sent one that's out of usage, kept until it has usage again, by thread and agent. */
   private readonly held = new Map<string, { pings: WaitingForProject[]; timer: ReturnType<typeof setTimeout> }>();
   /** When to look at a helper after a brief and again while it works, and how long it may be quiet before its lead and the person hear. */
   checkIns = { firstMs: 3 * 60_000, againMs: 10 * 60_000, stuckMs: 20 * 60_000 };
@@ -782,25 +780,18 @@ export class Router {
   ) {
     const key = `${thread.id}:${agent.id}`;
     const held = this.held.get(key);
-    // Woken by each "done" while others still work, a lead spends a turn just noting it; it hears
-    // them together instead: when the last helper reports, after a while, or with anything urgent.
-    // Finalizing, a lead handles each report as it comes, so blockers get answered at once.
-    const finalizing = this.store.setting(`finalizing:${thread.id}`) === "1";
-    const together = !finalizing && ping.from && !ping.system && !UNSETTLED.test(ping.text.slice(0, 400)) && this.helpersOut(thread.id, agent.id);
     // Out of usage, it would only fail: what agents send it waits until it's back. Another bot's
     // brief goes ahead, so its agent hears of the failure, and a person's word, as they may know better.
-    // shortcut: in memory, like all held reports, so a restart forgets them; persist if that bites.
+    // shortcut: in memory, so a restart forgets them; persist if that bites.
     const out = ping.from && (!ping.messages?.length || isReport(ping.text)) ? outOfUsage(this.store, agent.id) : undefined;
-    if (!this.active.has(key) && (together || out)) {
-      if (out) clearTimeout(held?.timer);
-      if (out && !held) void thread.send({ content: `-# **${agent.name}** is out of usage for ${formatDuration(out)}, so this waits until then.`, allowedMentions: NO_MENTIONS }).catch(() => {});
-      const timer =
-        (out ? undefined : held?.timer) ??
-        setTimeout(() => {
-          const pings = this.held.get(key)?.pings ?? [];
-          this.held.delete(key);
-          if (pings.length) void this.deliver(thread, agent, mergeQueue(pings), reply, queued).catch((error: unknown) => console.error("Passing on held reports failed", error));
-        }, out ? Math.min(out + 60_000, 2 ** 31 - 1) : HOLD_REPORTS_MS);
+    if (!this.active.has(key) && out) {
+      clearTimeout(held?.timer);
+      if (!held) void thread.send({ content: `-# **${agent.name}** is out of usage for ${formatDuration(out)}, so this waits until then.`, allowedMentions: NO_MENTIONS }).catch(() => {});
+      const timer = setTimeout(() => {
+        const pings = this.held.get(key)?.pings ?? [];
+        this.held.delete(key);
+        if (pings.length) void this.deliver(thread, agent, mergeQueue(pings), reply, queued).catch((error: unknown) => console.error("Passing on held reports failed", error));
+      }, Math.min(out + 60_000, 2 ** 31 - 1));
       timer.unref?.();
       this.held.set(key, { pings: [...(held?.pings ?? []), ping], timer });
       this.log("held", { thread: thread.id, agent: agent.id, from: ping.from, reports: (held?.pings.length ?? 0) + 1 });
@@ -857,13 +848,14 @@ export class Router {
         return;
       }
       // What a person says reaches an agent that can take it mid-turn now, not after the work it's
-      // about. So does AgentDock's own word, and more from the agent on this bot it already works
-      // for; any other agent's message waits, as this turn's reply wouldn't answer it.
-      const heard = !ping.from || ping.system || (!ping.messages?.length && !ping.parts && [turn.ping, ...(turn.ping.parts ?? [])].some((part) => part.from === ping.from));
+      // about. So do AgentDock's own word, a helper's report, and more from the agent on this bot it
+      // already works for; any other agent's message waits, as this turn's reply wouldn't answer it.
+      const report = ping.report || (ping.messages?.[0]?.author?.bot && isReport(ping.text));
+      const heard = !ping.from || ping.system || report || (!ping.messages?.length && !ping.parts && [turn.ping, ...(turn.ping.parts ?? [])].some((part) => part.from === ping.from));
       const steerable = turn.steer && heard && !ping.directory && !turn.restarting && !turn.abort.signal.aborted && !ping.messages?.some((sent) => sent.attachments?.size);
       const who = ping.system ? "" : ` ${ping.from ?? ping.messages?.[0]?.member?.displayName ?? "someone"} adds, while you work:`;
       if (steerable && (await turn.steer!(`(AgentDock:${who}) ${ping.text}`))) {
-        this.log("steered", { thread: thread.id, agent: agent.id, from: ping.from ?? "person", chars: ping.text.length, busyMs: Date.now() - turn.started });
+        this.log("steered", { thread: thread.id, agent: agent.id, from: ping.from ?? "person", ...(report ? { report: true } : {}), chars: ping.text.length, busyMs: Date.now() - turn.started });
         turn.steered.push(...(ping.messages ?? []).map((sent) => sent.id), ...(ping.carried ?? []));
         void acknowledge(ping.messages);
         return;
@@ -1297,7 +1289,8 @@ export class Router {
       return `${to.name} is out of usage for ${formatDuration(out)}, so it didn't get what you just handed it. If the work needs that, do it yourself or hand it to another agent; don't mention ${to.name} until then.`;
     }
     await note(`Passed to **${to.name}**.`);
-    if (!this.delegated.delete(`${thread.id}:${to.id}>${from.id}`)) {
+    const report = this.delegated.delete(`${thread.id}:${to.id}>${from.id}`);
+    if (!report) {
       this.delegated.set(`${thread.id}:${from.id}>${to.id}`, true);
       this.watchSibling(thread, from, to, ping.userId);
     }
@@ -1313,6 +1306,7 @@ export class Router {
       // The reply is the brief, so its messages stay out of the background.
       carried: posted,
       ...(alongside ? { alongside } : {}),
+      ...(report ? { report } : {}),
     };
     await this.begin(thread, to, next, note, async () => note(`**${to.name}** will see it when it's done.`));
   }

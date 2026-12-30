@@ -42,7 +42,6 @@ test("a supervisor that runs out of usage is replaced at once, by one that hears
   const t = await team();
   t.listen();
   t.says.push("Shots done.");
-  t.store.setSetting(`finalizing:${t.thread.id}`, "1"); // hears each report as it comes
   await t.end("antigravity");
   assert.equal(t.count("codex"), 2, "Codex reviews the report");
   await t.end("codex", OUT);
@@ -61,7 +60,6 @@ test("a supervisor that runs out of usage is replaced at once, by one that hears
 test("the report a lead ran out on goes to the one that takes over", async () => {
   const t = await team();
   t.listen();
-  t.store.setSetting(`finalizing:${t.thread.id}`, "1");
   t.says.push("All five shots are in the folder.");
   await t.end("claude");
   assert.equal(t.count("codex"), 2);
@@ -97,6 +95,7 @@ test("with nobody to take over, reports wait for the lead, and a brief to an age
   const other = await team();
   await other.end("antigravity");
   await other.end("claude");
+  await other.end("codex");
   await other.end("codex");
   other.store.setSetting("usageBack:claude", String(Date.now() + 60 * 60_000));
   other.says.push("@Claude Code recut it.");
@@ -134,13 +133,14 @@ test("take over moves what the old lead was owed, tells a new lead at work, and 
   const codex = t.count("codex");
   await t.end("antigravity");
   assert.equal(t.count("codex"), codex, "the report goes to the new lead");
+  assert.match(t.told.at(-1)!, /Antigravity \(an agent on this bot\) adds, while you work/);
   await t.end("claude");
-  assert.match(t.turns[t.last("claude")]!.prompt, /Antigravity \(an agent on this bot\) handed you this/);
   assert.equal(t.count("codex"), codex, "nor does the new lead report to the old one");
 
   const idle = await team();
   await idle.end("antigravity");
   await idle.end("claude");
+  await idle.end("codex");
   await idle.end("codex");
   const turns = idle.turns.length;
   await idle.takeOver("claude");
